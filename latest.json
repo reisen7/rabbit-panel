@@ -1,0 +1,30 @@
+{
+  "version": "v2.3.7",
+  "version_number": "2.3.7",
+  "release_url": "https://github.com/reisen7/rabbit-panel/releases/tag/v2.3.7",
+  "release_name": "v2.3.7",
+  "release_notes": "### 安全\n\n- **移除固定默认密码 `admin/admin`**：全新部署首次启动时为 `admin` 账户随机生成 16 位初始密码（约 90 bits 熵），打印在启动日志中，并备份到 `./data/secrets.env`（0600）防止错过日志后被锁在门外。首次登录后强制修改密码（沿用既有机制），改密成功后初始密码自动从 `secrets.env` 中移除，不留长期明文凭证。\n- 支持 `ADMIN_PASSWORD` 环境变量自行指定初始密码（至少 8 位），方便自动化部署；指定时不再随机生成、不写入 `secrets.env`、不打印日志。\n- `secrets.env` 中的 `INITIAL_ADMIN_PASSWORD` 是一次性备份而非配置项，启动时不再注入进程环境变量，避免凭证存活期变长及重置 `auth.db` 后新旧密码不一致。\n- Worker 节点不再创建本地管理员账户（面板登录只在 Master 上进行）。\n\n### 修复\n\n- 登录验证码字符集修复：`g/h/i/k` 没有字形定义会渲染成无法辨认的椭圆（与 0/O 形状相同），导致验证码难以识别；同时排除像素形状雷同的 `Z/2`、`S/5` 组合。修复后验证码字符均为清晰可辨的字符。\n\n### 升级注意\n\n- 已有部署升级后行为完全不变（仅在 users 表为空的全新安装时生效）；建议尚未改密的老用户尽快修改密码。\n\n**Full Changelog**: https://github.com/reisen7/rabbit-panel/compare/v2.3.6...v2.3.7\n",
+  "published_at": "2026-12-04T11:48:15Z",
+  "docker_image": "reisen7/rabbit-panel",
+  "docker_tag": "latest",
+  "docker_tags": [
+    "v2.3.7",
+    "2.3.7",
+    "latest"
+  ],
+  "assets": {
+    "linux-amd64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.7/rabbit-panel-linux-amd64-v2.3.7",
+    "linux-arm64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.7/rabbit-panel-linux-arm64-v2.3.7",
+    "linux-armv7": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.7/rabbit-panel-linux-armv7-v2.3.7",
+    "windows-amd64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.7/rabbit-panel-windows-amd64-v2.3.7.exe",
+    "windows-arm64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.7/rabbit-panel-windows-arm64-v2.3.7.exe",
+    "sha256sums": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.7/sha256sums.txt"
+  },
+  "sha256": {
+    "linux-amd64": "c7c86d62e344d1d2b26404ff57fa0e0dc564f61b51f43bcedb685947e58baaa3",
+    "linux-arm64": "07ee74d6b09ee3950fff44d433f8bd5a066ae3c49839ce464c46c45f7e41a3f0",
+    "linux-armv7": "672f927df41f5b6abf17f2683f438f53fd3bb25c2eef24bfd1c5ba915c6b6586",
+    "windows-amd64": "76b486698f00fc23f1e2a8022898d3e77f9086f5094a064128afc37ef944137a",
+    "windows-arm64": "980c4505be5f6a9e834d62d9b21c2ff53ec96c00b97a3c5007557a23cac2237a"
+  }
+}
