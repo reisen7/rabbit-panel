@@ -111,7 +111,7 @@ Environment variables `MODE` (master/worker), `JWT_SECRET`, `NODE_SECRET`, `MAST
 
 ## Important Notes
 
-- Default credentials: `admin` / `admin` (password must be changed on first login)
+- Username is `admin`; the initial password is randomly generated on first boot (printed in the startup log, backed up to `data/secrets.env` until changed) or set via `ADMIN_PASSWORD` (password must be changed on first login)
 - Default port: `3958`
 - Docker socket must be mounted into the container/binary for container management
 - Time sync between Master and Worker nodes must be within 1 hour (node auth uses JWT with 1-hour tolerance)

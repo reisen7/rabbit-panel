@@ -134,6 +134,15 @@ func NewApp(buildInfo service.BuildInfo) (*App, error) {
 	}
 	app.SQLiteRepo = sqliteRepo
 
+	// 首次启动引导：创建初始管理员（随机密码，日志可见 + secrets.env 备份）。
+	// Worker 只暴露节点内部 API，面板登录在 Master 上，不建本地用户，
+	// 避免 worker 日志里出现一条永远用不到的初始密码 banner。
+	if mode != "worker" {
+		if err := EnsureInitialAdmin(sqliteRepo, "./data"); err != nil {
+			return nil, err
+		}
+	}
+
 	// SSH 服务（凭证加密存储 + 用户名/密码终端）
 	sshService, err := service.NewSshService(sqliteRepo, "./data")
 	if err != nil {

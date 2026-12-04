@@ -50,6 +50,13 @@ func applyEnvLines(content string) int {
 		if !validEnvKey(key) {
 			continue
 		}
+		// INITIAL_ADMIN_PASSWORD 是程序写出的一次性备份而非配置输入：
+		// 注入环境变量会让它活得比预期久，更糟的是 auth.db 重置重建时，
+		// 引导逻辑读 ADMIN_PASSWORD（不同键不受影响），而文件里的旧密码行
+		// 会让 persistSecret 跳过写入，造成日志密码与文件备份不一致。
+		if key == initialAdminPasswordKey {
+			continue
+		}
 		if len(value) >= 2 {
 			if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
 				value = value[1 : len(value)-1]

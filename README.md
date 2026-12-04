@@ -46,22 +46,28 @@
 
 ## 界面预览
 
-|                首页                 |               容器管理                |                镜像管理                |
-| :---------------------------------: | :-----------------------------------: | :------------------------------------: |
+| 首页                                                                       | 容器管理                                                       | 镜像管理                                                       |
+|:--------------------------------------------------------------------------:|:--------------------------------------------------------------:|:--------------------------------------------------------------:|
 | <img src=".doc/images/image.png" width="340" alt="仪表盘首页（节点拓扑）"> | <img src=".doc/images/image-1.png" width="340" alt="容器管理"> | <img src=".doc/images/image-2.png" width="340" alt="镜像管理"> |
 
-|               网络管理               |             Compose 管理              |               节点管理                |
-| :----------------------------------: | :-----------------------------------: | :-----------------------------------: |
+| 网络管理                                                       | Compose 管理                                                       | 节点管理                                                       |
+|:--------------------------------------------------------------:|:------------------------------------------------------------------:|:--------------------------------------------------------------:|
 | <img src=".doc/images/image-8.png" width="340" alt="网络管理"> | <img src=".doc/images/image-3.png" width="340" alt="Compose 管理"> | <img src=".doc/images/image-4.png" width="340" alt="节点管理"> |
 
-|              Docker 配置              |              智能体配置              |              AI 智能助手              |
-| :----------------------------------: | :-----------------------------------: | :-----------------------------------: |
+| Docker 配置                                                           | 智能体配置                                                       | AI 智能助手                                                           |
+|:---------------------------------------------------------------------:|:----------------------------------------------------------------:|:---------------------------------------------------------------------:|
 | <img src=".doc/images/image-7.png" width="340" alt="Docker 配置管理"> | <img src=".doc/images/image-5.png" width="340" alt="智能体配置"> | <img src=".doc/images/image-6.png" width="340" alt="AI 智能助手对话"> |
 
 ## 快速开始
 
 > [!IMPORTANT]
-> 默认账号：`admin`　默认密码：`admin`
+> 账号固定为 `admin`，**初始密码默认每次部署随机生成**
+>
+> - Docker 部署：`docker logs rabbit-panel`查看首次启动日志中的初始密码
+> - 二进制部署：`journalctl -u rabbit-panel | grep -A3 初始管理员密码`
+> - 也可直接查看数据目录备份：`cat /opt/rabbit-panel/data/secrets.env`
+> - 想自行指定初始密码时设置环境变量 `ADMIN_PASSWORD`（至少 8 位）：`docker run` 加 `-e ADMIN_PASSWORD=你的密码`，Compose 部署加 `ADMIN_PASSWORD=你的密码` 前缀或在 `.env` 文件中写入
+>
 > **首次登录强制修改密码**，请部署后立即设置高强度密码
 
 ### Docker（推荐）
@@ -100,6 +106,7 @@ docker compose -f docker-compose.worker.yml up -d   # Worker
 ```
 
 > [!IMPORTANT]
+>
 > - Worker 的 `JWT_SECRET`、`NODE_SECRET` 必须与 Master一致，Master 与 Worker 的系统时间差不能超过 1 小时。
 > - Worker 的 `MASTER_URL` 写 `http://master-ip:3958`；Master 启用了 HTTPS 时改为 `https://`（未写协议时按 Worker 自身 TLS 状态推断）。
 > - `NODE_ADDRESS` 写 `IP:端口` 即可，Worker 会自动补协议前缀。
@@ -171,34 +178,34 @@ EOF
 
 ## 环境变量
 
-| 变量 | 说明 |
-| --- | --- |
-| `MODE` | `master`（默认）或 `worker` |
-| `HOST` / `PORT` | 监听地址与端口，默认 `0.0.0.0` / `3958` |
-| `DOCKER_HOST` | Docker 守护进程地址，未设置时沿用 Docker CLI 当前 context（默认本机 socket） |
-| `JWT_SECRET` | 登录令牌密钥。Master / 单机可不设：**首次启动自动生成并保存到 `./data/secrets.env`（0600 权限），之后每次启动从文件读回**——重启不掉登录态、密钥固定。设置时至少 32 个字符且不能是示例值，可用 `openssl rand -hex 32` 生成。Worker 必填 |
-| `NODE_SECRET` | 节点通信密钥，规则同 `JWT_SECRET`。Worker 必填，且与 Master 一致；Master 端未设置时同样自动持久化，配置 Worker 前用 `cat ./data/secrets.env` 查看即可 |
-| `MASTER_URL` | Worker 连接的 Master 面板地址，如 `http://x.x.x.x:3958`；Master 启用 HTTPS 时写 `https://x.x.x.x:3958` |
-| `NODE_NAME` / `NODE_ADDRESS` | Worker 显示名称（如 `worker-1`）/ Master 能访问到的 Worker 地址（如 `x.x.x.x:10001`）。`NODE_ADDRESS` 可留空，此时自动探测通往 Master 的本机出口 IP；**Docker 部署必须显式设置**否则探到的是容器 IP，Master 无法回连 |
-| `RABBIT_UPDATE_CHECK_DISABLED` | 设为 `true` 跳过更新检查，界面不显示更新提示 |
-| `RABBIT_UPDATE_MANIFEST_MIRROR_URL` | 更新清单镜像源，默认 jsDelivr，设为 `off` 禁用。jsDelivr 对分支内容最长缓存约 12 小时，新版本提示可能延迟 |
-| `RABBIT_UPDATE_DOWNLOAD_PROXY` | 可选，GitHub 下载加速前缀（如 `https://ghfast.top/`），仅对 github.com 下载地址生效。二进制仍会校验 sha256，缺少 sha256 的清单会拒绝更新 |
+| 变量                                | 说明                                                                                                                                                                                                                                   |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MODE`                              | `master`（默认）或 `worker`                                                                                                                                                                                                            |
+| `HOST` / `PORT`                     | 监听地址与端口，默认 `0.0.0.0` / `3958`                                                                                                                                                                                                |
+| `DOCKER_HOST`                       | Docker 守护进程地址，未设置时沿用 Docker CLI 当前 context（默认本机 socket）                                                                                                                                                           |
+| `JWT_SECRET`                        | 登录令牌密钥。Master / 单机可不设：**首次启动自动生成并保存到 `./data/secrets.env`（0600 权限），之后每次启动从文件读回**——重启不掉登录态、密钥固定。设置时至少 32 个字符且不能是示例值，可用 `openssl rand -hex 32` 生成。Worker 必填 |
+| `NODE_SECRET`                       | 节点通信密钥，规则同 `JWT_SECRET`。Worker 必填，且与 Master 一致；Master 端未设置时同样自动持久化，配置 Worker 前用 `cat ./data/secrets.env` 查看即可                                                                                  |
+| `MASTER_URL`                        | Worker 连接的 Master 面板地址，如 `http://x.x.x.x:3958`；Master 启用 HTTPS 时写 `https://x.x.x.x:3958`                                                                                                                                 |
+| `NODE_NAME` / `NODE_ADDRESS`        | Worker 显示名称（如 `worker-1`）/ Master 能访问到的 Worker 地址（如 `x.x.x.x:10001`）。`NODE_ADDRESS` 可留空，此时自动探测通往 Master 的本机出口 IP；**Docker 部署必须显式设置**否则探到的是容器 IP，Master 无法回连                   |
+| `RABBIT_UPDATE_CHECK_DISABLED`      | 设为 `true` 跳过更新检查，界面不显示更新提示                                                                                                                                                                                           |
+| `RABBIT_UPDATE_MANIFEST_MIRROR_URL` | 更新清单镜像源，默认 jsDelivr，设为 `off` 禁用。jsDelivr 对分支内容最长缓存约 12 小时，新版本提示可能延迟                                                                                                                              |
+| `RABBIT_UPDATE_DOWNLOAD_PROXY`      | 可选，GitHub 下载加速前缀（如 `https://ghfast.top/`），仅对 github.com 下载地址生效。二进制仍会校验 sha256，缺少 sha256 的清单会拒绝更新                                                                                               |
 
 ## HTTPS
 
 面板默认以 HTTP 启动。设置 `TLS_ENABLED=true` 启用 HTTPS；未提供证书时（`TLS_SELF_SIGNED` 默认 `true`），首次启动会在 `./data/certs/` 生成一张 10 年有效的自签证书（浏览器提示不受信任属正常现象）。
 
-| 变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `TLS_ENABLED` | `false` | 设为 `true` 启用 HTTPS |
-| `TLS_CERT_FILE` | `./data/certs/server.crt` | 证书路径（PEM，可含证书链） |
-| `TLS_KEY_FILE` | `./data/certs/server.key` | 私钥路径（PEM） |
-| `TLS_SELF_SIGNED` | `true` | 证书缺失 / 过期 / `TLS_HOSTS` 变化时自动生成自签证书 |
-| `TLS_HOSTS` | 空 | 自签证书需覆盖的额外域名或 IP，逗号分隔（默认已含 `localhost`、`127.0.0.1`、`::1`、主机名与本机网卡 IP） |
-| `HTTP_PORT` | 空 | 额外监听该端口，把 HTTP 301 跳转到 HTTPS（`/api/health` 直接返回 `OK`） |
-| `TLS_REDIRECT_PORT` | 同 `PORT` | 跳转目标使用的**对外** HTTPS 端口，`-p 8443:3958` 这类映射必须设置 |
-| `NODE_TLS_INSECURE` | `false` | 访问其它节点时跳过证书校验（自签场景） |
-| `NODE_CA_FILE` | 空 | 访问其它节点时额外信任的 CA 证书路径 |
+| 变量                | 默认值                    | 说明                                                                                                     |
+| ------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `TLS_ENABLED`       | `false`                   | 设为 `true` 启用 HTTPS                                                                                   |
+| `TLS_CERT_FILE`     | `./data/certs/server.crt` | 证书路径（PEM，可含证书链）                                                                              |
+| `TLS_KEY_FILE`      | `./data/certs/server.key` | 私钥路径（PEM）                                                                                          |
+| `TLS_SELF_SIGNED`   | `true`                    | 证书缺失 / 过期 / `TLS_HOSTS` 变化时自动生成自签证书                                                     |
+| `TLS_HOSTS`         | 空                        | 自签证书需覆盖的额外域名或 IP，逗号分隔（默认已含 `localhost`、`127.0.0.1`、`::1`、主机名与本机网卡 IP） |
+| `HTTP_PORT`         | 空                        | 额外监听该端口，把 HTTP 301 跳转到 HTTPS（`/api/health` 直接返回 `OK`）                                  |
+| `TLS_REDIRECT_PORT` | 同 `PORT`                 | 跳转目标使用的**对外** HTTPS 端口，`-p 8443:3958` 这类映射必须设置                                       |
+| `NODE_TLS_INSECURE` | `false`                   | 访问其它节点时跳过证书校验（自签场景）                                                                   |
+| `NODE_CA_FILE`      | 空                        | 访问其它节点时额外信任的 CA 证书路径                                                                     |
 
 **自签证书**：证书随数据卷持久化，重启不会重新生成，修改 `TLS_HOSTS` 后自动重签。
 
@@ -262,7 +269,7 @@ cd backend && go test ./...     # 后端测试
 ## 常见问题
 
 **忘记管理员密码？**
-停止面板，删除数据目录下的 `auth.db`（Docker 部署位于挂载的 `data` 卷内），重启后自动重建 `admin / admin`。该操作会清空所有用户与登录会话。
+若尚未修改过初始密码，查看数据目录下的 `secrets.env`（`INITIAL_ADMIN_PASSWORD` 行）。已改密忘记的：停止面板，删除数据目录下的 `auth.db`（Docker 部署位于挂载的 `data` 卷内），重启后会生成新的随机初始密码并打印到启动日志。该操作会清空所有用户与登录会话。
 
 **二进制部署报 docker.sock 权限错误？**
 确保运行用户可访问 `/var/run/docker.sock`（将用户加入 `docker` 组），或设置 `DOCKER_HOST` 指向可访问的 Docker 守护进程。

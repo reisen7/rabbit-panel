@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 type IAuthRepository interface {
 	// User operations
 	CreateUser(username, password string) error
+	CreateUserWithFlags(username, passwordHash string, needChangePassword bool) error
 	GetUser(username string) (*UserRecord, error)
 	GetUserByID(id int) (*UserRecord, error)
 	GetAllUsers() ([]*UserRecord, error)
@@ -65,14 +67,15 @@ type ChatHistoryRecord struct {
 // SQLiteRepository SQLite 数据库实现
 type SQLiteRepository struct {
 	db           *sql.DB
+	dataDir      string
 	sessions     map[string]*SessionRecord
 	sessionMutex sync.RWMutex
 }
 
 // NewSQLiteRepository 创建 SQLite 仓库实例
 func NewSQLiteRepository(dbPath string) (*SQLiteRepository, error) {
-	// Ensure data directory exists
-	dir := "./data"
+	// 数据目录随 dbPath 走（生产为 ./data），测试可指向临时目录完全隔离
+	dir := filepath.Dir(dbPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, fmt.Errorf("创建数据目录失败: %w", err)
 	}
@@ -84,6 +87,7 @@ func NewSQLiteRepository(dbPath string) (*SQLiteRepository, error) {
 
 	repo := &SQLiteRepository{
 		db:       db,
+		dataDir:  dir,
 		sessions: make(map[string]*SessionRecord),
 	}
 
@@ -158,28 +162,6 @@ func (r *SQLiteRepository) initTables() error {
 		return fmt.Errorf("创建镜像收藏表失败: %w", err)
 	}
 
-	// Check if default admin user exists
-	var count int
-	err = r.db.QueryRow("SELECT COUNT(*) FROM users").Scan(&count)
-	if err != nil {
-		return fmt.Errorf("查询用户数失败: %w", err)
-	}
-
-	if count == 0 {
-		hashedPassword, err := bcrypt.GenerateFromPassword([]byte("admin"), bcrypt.DefaultCost)
-		if err != nil {
-			return fmt.Errorf("生成密码哈希失败: %w", err)
-		}
-		_, err = r.db.Exec(
-			"INSERT INTO users (username, password_hash, need_change_password) VALUES (?, ?, ?)",
-			"admin", string(hashedPassword), 1,
-		)
-		if err != nil {
-			return fmt.Errorf("创建默认用户失败: %w", err)
-		}
-		log.Println("已创建默认管理员账户: admin/admin")
-	}
-
 	return nil
 }
 
@@ -194,6 +176,19 @@ func (r *SQLiteRepository) CreateUser(username, password string) error {
 	_, err = r.db.Exec(
 		"INSERT INTO users (username, password_hash, need_change_password) VALUES (?, ?, ?)",
 		username, string(hashedPassword), 0,
+	)
+	return err
+}
+
+// CreateUserWithFlags 以指定哈希与改密标记创建用户，供首次启动引导使用。
+func (r *SQLiteRepository) CreateUserWithFlags(username, passwordHash string, needChangePassword bool) error {
+	flag := 0
+	if needChangePassword {
+		flag = 1
+	}
+	_, err := r.db.Exec(
+		"INSERT INTO users (username, password_hash, need_change_password) VALUES (?, ?, ?)",
+		username, passwordHash, flag,
 	)
 	return err
 }
@@ -222,7 +217,69 @@ func (r *SQLiteRepository) UpdatePassword(username, newPasswordHash string) erro
 		"UPDATE users SET password_hash = ?, need_change_password = 0, updated_at = CURRENT_TIMESTAMP WHERE username = ?",
 		newPasswordHash, username,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	// 密码一经修改，初始密码即刻作废，备份文件里不再保留这条明文凭证。
+	// 清理失败不影响改密结果，仅留一条警告。
+	if err := removeInitialPasswordBackup(r.dataDir); err != nil {
+		log.Printf("警告: 清理初始密码备份失败（%v），请手动检查 %s", err, filepath.Join(r.dataDir, "secrets.env"))
+	}
+	return nil
+}
+
+// initialAdminPasswordKey 与 config 包引导逻辑约定写入 secrets.env 的键名。
+const initialAdminPasswordKey = "INITIAL_ADMIN_PASSWORD"
+
+// removeInitialPasswordBackup 从 dataDir/secrets.env 中剔除初始密码行。
+// 文件或键不存在视为成功（无需清理）；重写用临时文件 + 重命名保证原子性。
+func removeInitialPasswordBackup(dataDir string) error {
+	path := filepath.Join(dataDir, "secrets.env")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+
+	var kept []string
+	found := false
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		key, _, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok && key == initialAdminPasswordKey {
+			found = true
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if !found {
+		return nil
+	}
+
+	// 末尾保留单个换行，剔除 Split 产生的空尾巴行
+	content := strings.TrimRight(strings.Join(kept, "\n"), "\n")
+	if content != "" {
+		content += "\n"
+	}
+
+	tmp, err := os.CreateTemp(dataDir, "secrets.env.*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // 重命名后是空操作
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
 // UserExists 检查用户是否存在
@@ -404,4 +461,10 @@ func (r *SQLiteRepository) ClearChatHistory() error {
 // DB 返回底层数据库连接（用于初始化聊天历史表等）
 func (r *SQLiteRepository) DB() *sql.DB {
 	return r.db
+}
+
+// Close 关闭底层数据库连接。生产进程随生命周期常驻无需调用，
+// 主要供测试释放文件句柄（Windows 上句柄未关时临时目录无法清理）。
+func (r *SQLiteRepository) Close() error {
+	return r.db.Close()
 }

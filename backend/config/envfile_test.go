@@ -101,6 +101,20 @@ func TestLoadEnvFile_ReadsDataSecretsFile(t *testing.T) {
 	}
 }
 
+// INITIAL_ADMIN_PASSWORD 是一次性凭证备份而非配置项，绝不能注入进程环境：
+// 否则 auth.db 重置后的引导会把旧密码当新密码复用（.banner 与文件不一致）。
+func TestApplyEnvLines_SkipsInitialAdminPassword(t *testing.T) {
+	os.Unsetenv(initialAdminPasswordKey)
+
+	n := applyEnvLines(initialAdminPasswordKey + "=should-not-load\n")
+	if n != 0 {
+		t.Fatalf("expected 0 loaded, got %d", n)
+	}
+	if got := os.Getenv(initialAdminPasswordKey); got != "" {
+		t.Fatalf("initial admin password must never enter process env, got %q", got)
+	}
+}
+
 func TestLoadEnvFile_MissingFileSilent(t *testing.T) {
 	old := envFilePath
 	envFilePath = filepath.Join(t.TempDir(), "nonexistent.env")

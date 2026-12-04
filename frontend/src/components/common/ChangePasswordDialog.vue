@@ -90,7 +90,7 @@ function validate(): boolean {
   errors.confirmPassword = ''
 
   if (!form.oldPassword) {
-    errors.oldPassword = isForced.value ? '请输入当前密码（默认为 admin）' : '请输入旧密码'
+    errors.oldPassword = isForced.value ? '请输入初始密码（见启动日志或 data/secrets.env）' : '请输入旧密码'
   }
 
   if (!form.newPassword) {
@@ -173,7 +173,7 @@ watch(visible, (newVal) => {
 
       <Alert v-if="isForced" variant="warning">
         <AlertTriangle class="size-4" />
-        <AlertDescription>首次登录需要修改默认密码以确保账户安全，请先输入当前密码（默认为 admin）</AlertDescription>
+        <AlertDescription>首次登录需要修改初始密码以确保账户安全。初始密码请查看启动日志（docker logs）或数据目录下的 data/secrets.env</AlertDescription>
       </Alert>
 
       <form class="space-y-4" @submit.prevent="handleSubmit">
@@ -184,7 +184,7 @@ watch(visible, (newVal) => {
               id="old-password"
               v-model="form.oldPassword"
               :type="showOldPassword ? 'text' : 'password'"
-              :placeholder="isForced ? '请输入当前密码（默认为 admin）' : '请输入旧密码'"
+              :placeholder="isForced ? '请输入初始密码' : '请输入旧密码'"
               autocomplete="current-password"
               class="pr-9"
               @input="errors.oldPassword = ''"
