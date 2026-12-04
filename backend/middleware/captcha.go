@@ -76,8 +76,12 @@ func (m *CaptchaManager) cleanup() {
 
 // Generate 生成验证码，返回 captcha ID 和图片 base64
 func (m *CaptchaManager) Generate() (string, string, error) {
-	// 生成随机字符
-	charSet := "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+	// 字符集的三条约束：
+	// 1. 必须有字形定义——不在 getCharPattern 里的字符会落入 default 椭圆，
+	//    渲染得和 0/O 一样无法辨认（g/h/i/k 就是这样被排除的）；
+	// 2. 排除与数字形状雷同的字母：Z≈2、S≈5、O/o≈0、I/l≈1；
+	// 3. 排除没有字形定义的数字 0/1（顺带避开字母混淆组）。
+	charSet := "ABCDEFGHJKLMNPQRTUVWXYabcdefjmnpqrstuvwxy23456789"
 	code := make([]byte, m.length)
 	if _, err := rand.Read(code); err != nil {
 		return "", "", err
@@ -116,6 +120,17 @@ func (m *CaptchaManager) Generate() (string, string, error) {
 	imgBase64 := base64.StdEncoding.EncodeToString(buf.Bytes())
 
 	return captchaID, imgBase64, nil
+}
+
+// SeedForTest 注入已知答案的验证码。仅用于测试——生产代码不应调用，
+// 它绕过验证码的防自动化目的。与 Generate 的产物遵守同样的一次性语义。
+func (m *CaptchaManager) SeedForTest(captchaID, code string) {
+	m.Lock()
+	m.codes[captchaID] = &CaptchaCode{
+		Code:     code,
+		ExpireAt: time.Now().Add(m.timeout),
+	}
+	m.Unlock()
 }
 
 // Verify 验证验证码，返回是否正确
