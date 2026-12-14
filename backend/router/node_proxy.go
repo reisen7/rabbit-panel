@@ -67,10 +67,8 @@ func (r *Router) containerNodeProxy() gin.HandlerFunc {
 		target := &url.URL{Scheme: scheme, Host: host}
 		proxy := httputil.NewSingleHostReverseProxy(target)
 		proxy.FlushInterval = -1
-		// 节点间调用使用统一 TLS 配置（支持自签证书：NODE_TLS_INSECURE / NODE_CA_FILE）
-		transport := service.NodeTransport()
-		transport.ForceAttemptHTTP2 = false
-		proxy.Transport = transport
+		// 节点间调用复用单例 Transport（已关闭 HTTP/2 尝试并支持自签证书：NODE_TLS_INSECURE / NODE_CA_FILE）
+		proxy.Transport = service.NodeTransport()
 		originalDirector := proxy.Director
 		proxy.Director = func(req *http.Request) {
 			originalDirector(req)

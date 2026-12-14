@@ -122,3 +122,51 @@ func TestUpdatePasswordWithoutBackupFile(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSQLiteWALAndConcurrentWrites(t *testing.T) {
+	dir := t.TempDir()
+	repo := newTestRepo(t, dir)
+
+	var journalMode string
+	if err := repo.DB().QueryRow("PRAGMA journal_mode;").Scan(&journalMode); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.EqualFold(journalMode, "wal") {
+		t.Fatalf("expected WAL journal_mode, got %q", journalMode)
+	}
+
+	var busyTimeout int
+	if err := repo.DB().QueryRow("PRAGMA busy_timeout;").Scan(&busyTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if busyTimeout < 5000 {
+		t.Fatalf("expected busy_timeout >= 5000, got %d", busyTimeout)
+	}
+
+	if stats := repo.DB().Stats(); stats.MaxOpenConnections != 1 {
+		t.Fatalf("expected MaxOpenConnections=1, got %d", stats.MaxOpenConnections)
+	}
+
+	// 并发写入与读取压测：在单写连接 + WAL + busy_timeout 下不应出现 SQLITE_BUSY
+	errCh := make(chan error, 40)
+	for g := 0; g < 8; g++ {
+		go func() {
+			for i := 0; i < 5; i++ {
+				if err := repo.SaveChatMessage("user", "concurrent message"); err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := repo.GetChatHistory(10); err != nil {
+					errCh <- err
+					return
+				}
+			}
+			errCh <- nil
+		}()
+	}
+	for g := 0; g < 8; g++ {
+		if err := <-errCh; err != nil {
+			t.Fatalf("concurrent sqlite operation failed: %v", err)
+		}
+	}
+}

@@ -2042,11 +2042,15 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	defer func() {
 		_ = os.Remove(tmpPath)
 	}()
+	if err := tmpFile.Chmod(mode); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
 	if _, err := tmpFile.Write(data); err != nil {
 		_ = tmpFile.Close()
 		return err
 	}
-	if err := tmpFile.Chmod(mode); err != nil {
+	if err := tmpFile.Sync(); err != nil {
 		_ = tmpFile.Close()
 		return err
 	}

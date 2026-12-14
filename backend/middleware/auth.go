@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -215,28 +216,39 @@ func ParseUserToken(tokenString string, jwtSecret []byte) (*JWTClaims, error) {
 // maxRequests: max requests per window
 // window: time window duration
 func RateLimitMiddleware(maxRequests int, window time.Duration) gin.HandlerFunc {
-	type record struct {
-	count       int
-	windowStart time.Time
+	return RateLimitMiddlewareWithContext(context.Background(), maxRequests, window)
 }
+
+// RateLimitMiddlewareWithContext 创建可随 ctx 优雅退出的限流中间件，避免清理协程与 Ticker 泄漏。
+func RateLimitMiddlewareWithContext(ctx context.Context, maxRequests int, window time.Duration) gin.HandlerFunc {
+	type record struct {
+		count       int
+		windowStart time.Time
+	}
 
 	var (
 		mu      sync.Mutex
 		records = make(map[string]*record)
-		ticker  = time.NewTicker(window)
 	)
 
 	// Cleanup old records periodically
 	go func() {
-		for range ticker.C {
-			mu.Lock()
-			now := time.Now()
-			for ip, rec := range records {
-				if now.Sub(rec.windowStart) > window*2 {
-					delete(records, ip)
+		ticker := time.NewTicker(window)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				mu.Lock()
+				now := time.Now()
+				for ip, rec := range records {
+					if now.Sub(rec.windowStart) > window*2 {
+						delete(records, ip)
+					}
 				}
+				mu.Unlock()
 			}
-			mu.Unlock()
 		}
 	}()
 

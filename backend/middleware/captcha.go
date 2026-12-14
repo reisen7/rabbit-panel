@@ -22,9 +22,11 @@ type CaptchaCode struct {
 // CaptchaManager 验证码管理器
 type CaptchaManager struct {
 	sync.RWMutex
-	codes   map[string]*CaptchaCode
-	timeout time.Duration
-	length  int
+	codes    map[string]*CaptchaCode
+	timeout  time.Duration
+	length   int
+	stopCh   chan struct{}
+	stopOnce sync.Once
 }
 
 var (
@@ -45,6 +47,7 @@ func InitCaptcha(length int, timeout time.Duration) {
 			codes:   make(map[string]*CaptchaCode),
 			timeout: timeout,
 			length:  length,
+			stopCh:  make(chan struct{}),
 		}
 		// 启动清理 goroutine
 		go defaultCaptchaManager.cleanup()
@@ -57,18 +60,41 @@ func GetCaptchaManager() *CaptchaManager {
 	return defaultCaptchaManager
 }
 
+// Stop 停止验证码过期清理协程，供进程优雅退出时调用。
+func (m *CaptchaManager) Stop() {
+	if m == nil || m.stopCh == nil {
+		return
+	}
+	m.stopOnce.Do(func() {
+		close(m.stopCh)
+	})
+}
+
+// StopCaptcha 停止默认验证码管理器的后台清理协程。
+func StopCaptcha() {
+	if defaultCaptchaManager != nil {
+		defaultCaptchaManager.Stop()
+	}
+}
+
 // cleanup 定期清理过期验证码
 func (m *CaptchaManager) cleanup() {
 	ticker := time.NewTicker(m.timeout)
-	for range ticker.C {
-		m.Lock()
-		now := time.Now()
-		for key, code := range m.codes {
-			if now.After(code.ExpireAt) {
-				delete(m.codes, key)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.stopCh:
+			return
+		case <-ticker.C:
+			m.Lock()
+			now := time.Now()
+			for key, code := range m.codes {
+				if now.After(code.ExpireAt) {
+					delete(m.codes, key)
+				}
 			}
+			m.Unlock()
 		}
-		m.Unlock()
 	}
 }
 

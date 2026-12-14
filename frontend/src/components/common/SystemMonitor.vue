@@ -23,50 +23,50 @@ function getProgressClass(percent: number): string {
 </script>
 
 <template>
-  <div class="hidden md:flex items-center gap-4 lg:gap-6">
+  <div class="hidden md:flex items-center gap-3 xl:gap-4 2xl:gap-5 shrink-0">
     <!-- CPU -->
-    <div class="flex items-center gap-2">
+    <div class="flex items-center gap-1.5 shrink-0">
       <span class="text-xs text-muted-foreground whitespace-nowrap">{{ t('system.cpu') }}</span>
       <Progress
         :model-value="systemStore.stats.cpu"
-        class="h-1.5 w-14 lg:w-20"
+        class="hidden xl:block h-1.5 w-14 2xl:w-16"
         :indicator-class="getProgressClass(systemStore.stats.cpu)"
       />
-      <span class="text-xs font-medium tabular-nums text-foreground min-w-[42px] text-right">
+      <span class="text-xs font-medium tabular-nums text-foreground min-w-[38px] text-right whitespace-nowrap">
         {{ systemStore.stats.cpu.toFixed(1) }}%
       </span>
     </div>
 
     <!-- Memory -->
-    <div class="flex items-center gap-2">
+    <div class="flex items-center gap-1.5 shrink-0">
       <span class="text-xs text-muted-foreground whitespace-nowrap">{{ t('system.memory') }}</span>
       <Progress
         :model-value="systemStore.stats.memory"
-        class="h-1.5 w-14 lg:w-20"
+        class="hidden xl:block h-1.5 w-14 2xl:w-16"
         :indicator-class="getProgressClass(systemStore.stats.memory)"
       />
-      <span class="text-xs font-medium tabular-nums text-foreground min-w-[42px] text-right">
+      <span class="text-xs font-medium tabular-nums text-foreground min-w-[38px] text-right whitespace-nowrap">
         {{ systemStore.stats.memory.toFixed(1) }}%
       </span>
     </div>
 
     <!-- Disk -->
-    <div class="flex items-center gap-2">
+    <div class="flex items-center gap-1.5 shrink-0">
       <span class="text-xs text-muted-foreground whitespace-nowrap">{{ t('system.disk') }}</span>
       <Progress
         :model-value="systemStore.stats.disk"
-        class="h-1.5 w-14 lg:w-20"
+        class="hidden xl:block h-1.5 w-14 2xl:w-16"
         :indicator-class="getProgressClass(systemStore.stats.disk)"
       />
-      <span class="text-xs font-medium tabular-nums text-foreground min-w-[42px] text-right">
+      <span class="text-xs font-medium tabular-nums text-foreground min-w-[38px] text-right whitespace-nowrap">
         {{ systemStore.stats.disk.toFixed(1) }}%
       </span>
     </div>
 
-    <!-- Server Time -->
-    <div class="hidden xl:flex items-center gap-2 pl-2 border-l border-border">
+    <!-- Server Time (shown only on 2xl wide screens, never wraps) -->
+    <div class="hidden 2xl:flex items-center gap-1.5 pl-3 border-l border-border shrink-0 whitespace-nowrap">
       <span class="text-xs text-muted-foreground whitespace-nowrap">{{ t('system.serverTime') }}</span>
-      <span class="text-xs font-medium font-mono tabular-nums text-foreground">
+      <span class="text-xs font-medium font-mono tabular-nums text-foreground whitespace-nowrap">
         {{ systemStore.stats.time || '--:--:--' }}
       </span>
     </div>

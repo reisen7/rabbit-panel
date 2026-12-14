@@ -415,15 +415,15 @@ onUnmounted(() => {
 
       <!-- Main Body -->
       <div class="flex-1 flex flex-col min-w-0">
-        <header class="h-14 shrink-0 flex items-center justify-between px-3 md:px-6 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-          <div class="flex items-center gap-2.5 md:gap-3 min-w-0">
-            <Button v-if="isMobile" variant="outline" size="icon-sm" @click="toggleDrawer">
+        <header class="h-14 shrink-0 flex items-center justify-between gap-3 px-3 md:px-5 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
+          <div class="flex items-center gap-2 lg:gap-2.5 min-w-0 flex-1 overflow-hidden">
+            <Button v-if="isMobile" variant="outline" size="icon-sm" class="shrink-0" @click="toggleDrawer">
               <Menu />
             </Button>
             <SystemMonitor />
             <Select v-if="nodesStore.isMasterMode" v-model="selectedNodeId">
-              <SelectTrigger size="sm" class="hidden sm:flex w-[160px] md:w-[180px]">
-                <SelectValue />
+              <SelectTrigger size="sm" class="hidden lg:flex w-[124px] xl:w-[148px] shrink-0">
+                <SelectValue class="truncate" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem
@@ -436,12 +436,16 @@ onUnmounted(() => {
                 </SelectItem>
               </SelectContent>
             </Select>
-            <Badge variant="outline" class="rounded-full font-mono text-xs">
+            <Badge
+              variant="outline"
+              class="hidden sm:inline-flex shrink-0 whitespace-nowrap max-w-[116px] truncate rounded-full font-mono text-xs"
+              :title="updateStore.info?.current_version || 'dev'"
+            >
               {{ updateStore.info?.current_version || 'dev' }}
             </Badge>
           </div>
 
-          <div class="flex items-center gap-1.5 md:gap-2 shrink-0">
+          <div class="flex items-center gap-1.5 shrink-0">
             <Tooltip>
               <TooltipTrigger as-child>
                 <Button variant="outline" size="icon-sm" class="rounded-full" @click="openGitHub">

@@ -30,6 +30,10 @@ type NodeService struct {
 
 	mu    sync.RWMutex
 	nodes map[string]*model.NodeInfo
+
+	workerMu     sync.Mutex
+	workerCancel context.CancelFunc
+	workerWg     sync.WaitGroup
 }
 
 // NewNodeService 创建节点服务
@@ -231,13 +235,13 @@ func nodeHostOnly(id string) string {
 	return id
 }
 
-// UpdateHeartbeat 更新节点心跳。节点尚未注册时忽略，等待下一次注册。
-func (s *NodeService) UpdateHeartbeat(nodeID string, resources model.SystemStats, containers int) {
+// UpdateHeartbeat 更新节点心跳。节点尚未注册时返回 false，由 Worker 触发重新注册。
+func (s *NodeService) UpdateHeartbeat(nodeID string, resources model.SystemStats, containers int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	node, ok := s.nodes[nodeID]
 	if !ok {
-		return
+		return false
 	}
 	node.CPU = resources.CPU
 	node.Memory = resources.Memory
@@ -245,6 +249,7 @@ func (s *NodeService) UpdateHeartbeat(nodeID string, resources model.SystemStats
 	node.Containers = containers
 	node.LastSeen = time.Now()
 	node.Status = model.NodeStatusOnline
+	return true
 }
 
 // GetAllNodes 获取所有节点（返回结构体副本，避免读锁下写入及返回内部指针产生竞态）
@@ -409,7 +414,9 @@ func (s *NodeService) ensureLocalNode() {
 	cpu, _ := tool.GetCPUUsage()
 	mem, _ := tool.GetMemoryUsage()
 	disk, _ := tool.GetDiskUsage()
-	containers, _ := s.dockerRepo.ContainerList(context.Background(), types.ContainerListOptions{All: true})
+	listCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	containers, _ := s.dockerRepo.ContainerList(listCtx, types.ContainerListOptions{All: true})
+	cancel()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

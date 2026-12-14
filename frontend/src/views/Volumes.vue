@@ -117,7 +117,7 @@ async function handlePrune() {
     const result = await volumeStore.pruneVolumes()
     const count = result.volumesDeleted?.length || 0
     const size = formatBytes(result.spaceReclaimed || 0)
-    toast.success(t('volumes.pruneSuccess').replace('{count}', String(count)).replace('{size}', size))
+    toast.success(t('volumes.pruneSuccess', { count, size }))
   } catch {
     // Error is handled by request interceptor
   }

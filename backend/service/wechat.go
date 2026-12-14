@@ -32,6 +32,7 @@ const (
 	ilinkClientVersion = "131584"
 	wechatTextLimit    = 2000
 	wechatHistoryLimit = 20
+	wechatAgentTimeout = 3 * time.Minute
 )
 
 var errSessionExpired = errors.New("wechat session expired")
@@ -117,11 +118,12 @@ type updatesBody struct {
 // WeChatService 用 iLink Bot API 把微信消息接到智能体。
 // 扫码登录拿到 bot_token，长轮询 getupdates，再用入站 context_token 回复。
 type WeChatService struct {
-	agent      agentRunner
-	path       string
-	apiBase    string
-	qrEvery    time.Duration
-	httpClient *http.Client
+	agent        agentRunner
+	path         string
+	apiBase      string
+	qrEvery      time.Duration
+	agentTimeout time.Duration
+	httpClient   *http.Client
 
 	mu             sync.Mutex
 	store          wechatStore
@@ -135,6 +137,7 @@ type WeChatService struct {
 
 	pollMu     sync.Mutex
 	pollCancel context.CancelFunc
+	pollWg     sync.WaitGroup
 	pollLoopMu sync.Mutex
 	online     bool
 }
@@ -148,13 +151,14 @@ func NewWeChatService(agent *AgentService) *WeChatService {
 
 func newWeChatService(agent agentRunner, path string) *WeChatService {
 	service := &WeChatService{
-		agent:      agent,
-		path:       path,
-		apiBase:    defaultILinkBase,
-		qrEvery:    2 * time.Second,
-		httpClient: &http.Client{},
-		store:      newWeChatStore(),
-		seen:       map[int64]time.Time{},
+		agent:        agent,
+		path:         path,
+		apiBase:      defaultILinkBase,
+		qrEvery:      2 * time.Second,
+		agentTimeout: wechatAgentTimeout,
+		httpClient:   &http.Client{},
+		store:        newWeChatStore(),
+		seen:         map[int64]time.Time{},
 	}
 	service.load()
 	return service
@@ -405,7 +409,11 @@ func (s *WeChatService) startPoller() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.pollCancel = cancel
-	go s.pollLoop(ctx)
+	s.pollWg.Add(1)
+	go func() {
+		defer s.pollWg.Done()
+		s.pollLoop(ctx)
+	}()
 }
 
 func (s *WeChatService) stopPoller() {
@@ -415,6 +423,30 @@ func (s *WeChatService) stopPoller() {
 	s.pollMu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+}
+
+// Close 优雅关闭微信通道：取消扫码轮询与消息长轮询，等待 notifystop 发送完成。
+func (s *WeChatService) Close(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	qrCancel := s.qrCancel
+	s.qrCancel = nil
+	s.mu.Unlock()
+	if qrCancel != nil {
+		qrCancel()
+	}
+	s.stopPoller()
+	done := make(chan struct{})
+	go func() {
+		s.pollWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
@@ -470,14 +502,25 @@ func (s *WeChatService) pollLoop(ctx context.Context) {
 			continue
 		}
 		backoff = time.Second
+		dirty := false
 		if updates.Buf != "" && updates.Buf != cursor {
-			s.setCursor(updates.Buf)
+			if s.setCursorInMemory(updates.Buf) {
+				dirty = true
+			}
 		}
 		for _, msg := range updates.Msgs {
 			if ctx.Err() != nil {
-				return
+				break
 			}
-			s.handleIncoming(ctx, msg)
+			if s.handleIncoming(ctx, msg) {
+				dirty = true
+			}
+		}
+		if dirty {
+			s.flushStore()
+		}
+		if ctx.Err() != nil {
+			return
 		}
 	}
 }
@@ -504,41 +547,50 @@ func (s *WeChatService) allowsBoundUser(userID string) bool {
 	return bound != "" && userID == bound
 }
 
-func (s *WeChatService) handleIncoming(ctx context.Context, msg wireMessage) {
+func (s *WeChatService) handleIncoming(ctx context.Context, msg wireMessage) bool {
+	dirty := false
 	userID := msg.FromUserID
 	if msg.MessageType == 2 {
 		userID = msg.ToUserID
 	}
 	if userID == "" {
-		return
+		return false
 	}
 	if !s.allowsBoundUser(userID) {
 		log.Printf("[WeChat] 拒绝非绑定账号的消息")
-		return
+		return false
 	}
 	if msg.ContextToken != "" {
-		s.rememberContext(userID, msg.ContextToken)
+		if s.rememberContextInMemory(userID, msg.ContextToken) {
+			dirty = true
+		}
 	}
 	if msg.MessageType != 1 || msg.GroupID != "" || msg.MessageState == 1 {
-		return
+		return dirty
 	}
 	if msg.MessageID != 0 && !s.markSeen(msg.MessageID) {
-		return
+		return dirty
 	}
 	text := messageText(msg)
 	if strings.TrimSpace(text) == "" {
 		_ = s.reply(ctx, userID, "目前只支持文字消息。")
-		return
+		return dirty
 	}
 	if s.agent == nil {
 		_ = s.reply(ctx, userID, "智能体暂时无法回复，请稍后再试。")
-		return
+		return dirty
 	}
-	reply, err := s.agent.Complete(ctx, text, s.history(userID))
+	timeout := s.agentTimeout
+	if timeout <= 0 {
+		timeout = wechatAgentTimeout
+	}
+	agentCtx, cancel := context.WithTimeout(ctx, timeout)
+	reply, err := s.agent.Complete(agentCtx, text, s.history(userID))
+	cancel()
 	if err != nil {
 		log.Printf("[WeChat] agent: %v", err)
 		_ = s.reply(ctx, userID, "智能体暂时无法回复，请稍后再试。")
-		return
+		return dirty
 	}
 	reply = strings.TrimSpace(reply)
 	if reply == "" {
@@ -546,9 +598,10 @@ func (s *WeChatService) handleIncoming(ctx context.Context, msg wireMessage) {
 	}
 	if err := s.reply(ctx, userID, reply); err != nil {
 		log.Printf("[WeChat] send: %v", err)
-		return
+		return dirty
 	}
-	s.appendHistory(userID, text, reply)
+	s.appendHistoryInMemory(userID, text, reply)
+	return true
 }
 
 func (s *WeChatService) reply(ctx context.Context, userID, text string) error {
@@ -717,14 +770,22 @@ func (s *WeChatService) load() {
 }
 
 func (s *WeChatService) persistLocked() error {
-	if err := os.MkdirAll(dirOf(s.path), 0o755); err != nil {
+	if err := os.MkdirAll(dirOf(s.path), 0o700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(s.store, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, data, 0o600)
+	return atomicWriteFile(s.path, data, 0o600)
+}
+
+func (s *WeChatService) flushStore() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.persistLocked(); err != nil {
+		log.Printf("[WeChat] save store: %v", err)
+	}
 }
 
 func (s *WeChatService) creds() (string, string, string) {
@@ -747,31 +808,27 @@ func (s *WeChatService) replyCreds(userID string) (string, string, string) {
 	return base, s.store.Token, s.store.ContextTokens[userID]
 }
 
-func (s *WeChatService) setCursor(cursor string) {
+func (s *WeChatService) setCursorInMemory(cursor string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.store.Cursor == cursor {
-		return
+		return false
 	}
 	s.store.Cursor = cursor
-	if err := s.persistLocked(); err != nil {
-		log.Printf("[WeChat] save cursor: %v", err)
-	}
+	return true
 }
 
-func (s *WeChatService) rememberContext(userID, token string) {
+func (s *WeChatService) rememberContextInMemory(userID, token string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.store.ContextTokens == nil {
 		s.store.ContextTokens = map[string]string{}
 	}
 	if s.store.ContextTokens[userID] == token {
-		return
+		return false
 	}
 	s.store.ContextTokens[userID] = token
-	if err := s.persistLocked(); err != nil {
-		log.Printf("[WeChat] save context: %v", err)
-	}
+	return true
 }
 
 func (s *WeChatService) history(userID string) []model.ChatMessage {
@@ -783,7 +840,7 @@ func (s *WeChatService) history(userID string) []model.ChatMessage {
 	return out
 }
 
-func (s *WeChatService) appendHistory(userID, userText, reply string) {
+func (s *WeChatService) appendHistoryInMemory(userID, userText, reply string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.store.History == nil {
@@ -797,9 +854,6 @@ func (s *WeChatService) appendHistory(userID, userText, reply string) {
 		items = items[len(items)-wechatHistoryLimit:]
 	}
 	s.store.History[userID] = items
-	if err := s.persistLocked(); err != nil {
-		log.Printf("[WeChat] save history: %v", err)
-	}
 }
 
 func (s *WeChatService) markSeen(id int64) bool {

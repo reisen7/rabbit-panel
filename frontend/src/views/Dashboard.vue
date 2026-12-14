@@ -226,7 +226,7 @@ function updateGaugeChart() {
           offsetCenter: [0, '-10%'],
           fontSize: 28,
           fontWeight: 'bold',
-          formatter: '{value}%',
+          formatter: (val: number) => `${Number(val).toFixed(1)}%`,
           color: colors.strongText,
         },
         data: [{ value: diskValue, name: `${t('system.disk')} ${t('system.usage')}` }],

@@ -7,12 +7,13 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net/http"
 	"os"
 	"os/exec"
@@ -62,8 +63,8 @@ func (r *Router) Register() {
 	authOrNodeMW := middleware.AuthOrNodeMiddleware(app.JWTSecret, app.NodeSecret, "/api/auth/login", "/api/health")
 
 	// Public routes (no auth, with rate limiting on login)
-	engine.GET("/api/auth/captcha", middleware.RateLimitMiddleware(30, time.Minute), r.handleCaptcha)
-	engine.POST("/api/auth/login", middleware.RateLimitMiddleware(5, time.Minute), r.handleLogin)
+	engine.GET("/api/auth/captcha", middleware.RateLimitMiddlewareWithContext(app.Context(), 30, time.Minute), r.handleCaptcha)
+	engine.POST("/api/auth/login", middleware.RateLimitMiddlewareWithContext(app.Context(), 5, time.Minute), r.handleLogin)
 	engine.GET("/api/health", r.handleHealth)
 
 	// 容器/镜像/系统只读端点：仅在 worker 模式下接受来自 Master 的节点认证；
@@ -454,7 +455,9 @@ func (r *Router) handleLogin(c *gin.Context) {
 }
 
 func (r *Router) handleHealth(c *gin.Context) {
-	_, err := r.app.DockerRepo.Ping(context.Background())
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	_, err := r.app.DockerRepo.Ping(ctx)
 	if err != nil {
 		c.Status(http.StatusServiceUnavailable)
 		return
@@ -520,7 +523,7 @@ func (r *Router) handleGetCurrentUser(c *gin.Context) {
 // === Container Handlers ===
 
 func (r *Router) handleContainersList(c *gin.Context) {
-	containers, err := r.app.ContainerService.ListContainers(context.Background())
+	containers, err := r.app.ContainerService.ListContainers(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -538,7 +541,7 @@ func (r *Router) handleContainerAction(c *gin.Context) {
 		return
 	}
 
-	ctx := context.Background()
+	ctx := c.Request.Context()
 	var err error
 	switch reqBody.Action {
 	case "start":
@@ -953,6 +956,14 @@ func (r *Router) handleContainerLogs(c *gin.Context) {
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 
+	// 先探测容器是否启用 TTY：TTY 容器日志是原始字节流，非 TTY 容器带 8 字节多路复用帧头。
+	isTTY := false
+	inspectCtx, inspectCancel := context.WithTimeout(ctx, 3*time.Second)
+	if info, err := r.app.DockerRepo.ContainerInspect(inspectCtx, id); err == nil && info.Config != nil {
+		isTTY = info.Config.Tty
+	}
+	inspectCancel()
+
 	reader, err := r.app.ContainerService.GetContainerLogs(ctx, id, tail, follow)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -970,46 +981,108 @@ func (r *Router) handleContainerLogs(c *gin.Context) {
 		return
 	}
 
-	if follow {
-		header := make([]byte, 8)
-		for {
-			_, err := io.ReadFull(reader, header)
-			if err != nil {
-				break
-			}
-			size := binary.BigEndian.Uint32(header[4:8])
-			if size == 0 || size > 65536 {
-				continue
-			}
-			data := make([]byte, size)
-			_, err = io.ReadFull(reader, data)
-			if err != nil {
-				break
-			}
-			line := strings.TrimRight(string(data), "\r\n\t ")
-			if line != "" {
-				fmt.Fprintf(c.Writer, "data: %s\n\n", line)
-				flusher.Flush()
-			}
-		}
+	// 无论 follow=true/false 均流式逐行输出，避免 tail=all 整段读入内存 OOM；
+	// 非 TTY 使用 Docker 官方 stdcopy.StdCopy 解帧，彻底消除大帧 (>64KB) 错位。
+	lineWriter := newSSEDataLineWriter(c.Writer, flusher, follow)
+	if isTTY {
+		_, _ = io.Copy(lineWriter, reader)
 	} else {
-		var stdout, stderr bytes.Buffer
-		_, _ = stdcopy.StdCopy(&stdout, &stderr, reader)
-		content := stdout.String()
-		if stderr.Len() > 0 {
-			if content != "" {
-				content += "\n"
-			}
-			content += stderr.String()
-		}
-		for _, line := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
-			line = strings.TrimRight(line, "\r\n\t ")
-			if line != "" {
-				fmt.Fprintf(c.Writer, "data: %s\n\n", line)
-			}
-		}
-		flusher.Flush()
+		_, _ = stdcopy.StdCopy(lineWriter, lineWriter, reader)
 	}
+	lineWriter.FlushRemainder()
+}
+
+const (
+	maxContainerLogLineBytes    = 64 * 1024
+	maxContainerUploadBodyBytes = 50 << 20 // 50 MiB JSON 请求体（Base64 解码后约 36 MiB）
+	maxContainerWriteBodyBytes  = 10 << 20 // 10 MiB 文本编辑保存上限
+)
+
+// sseDataLineWriter 按行流式写出 SSE `data: <line>\n\n`，限制单行缓冲避免超长无换行日志撑爆内存。
+type sseDataLineWriter struct {
+	w          io.Writer
+	flusher    http.Flusher
+	flushEvery int
+	written    int
+	pending    bytes.Buffer
+}
+
+func newSSEDataLineWriter(w io.Writer, flusher http.Flusher, immediate bool) *sseDataLineWriter {
+	flushEvery := 32
+	if immediate {
+		flushEvery = 1
+	}
+	return &sseDataLineWriter{
+		w:          w,
+		flusher:    flusher,
+		flushEvery: flushEvery,
+	}
+}
+
+func (s *sseDataLineWriter) Write(p []byte) (int, error) {
+	total := len(p)
+	for len(p) > 0 {
+		idx := bytes.IndexByte(p, '\n')
+		if idx >= 0 {
+			chunk := p[:idx]
+			p = p[idx+1:]
+			if s.pending.Len() == 0 {
+				if err := s.emit(string(chunk)); err != nil {
+					return total - len(p), err
+				}
+			} else {
+				s.pending.Write(chunk)
+				line := s.pending.String()
+				s.pending.Reset()
+				if err := s.emit(line); err != nil {
+					return total - len(p), err
+				}
+			}
+			continue
+		}
+
+		// 无换行片段：按 maxContainerLogLineBytes 截断分片输出，保证内存占用有上界
+		space := maxContainerLogLineBytes - s.pending.Len()
+		if len(p) < space {
+			s.pending.Write(p)
+			break
+		}
+		if space > 0 {
+			s.pending.Write(p[:space])
+			p = p[space:]
+		}
+		line := s.pending.String()
+		s.pending.Reset()
+		if err := s.emit(line); err != nil {
+			return total - len(p), err
+		}
+	}
+	return total, nil
+}
+
+func (s *sseDataLineWriter) emit(raw string) error {
+	line := strings.TrimRight(raw, "\r\n\t ")
+	if line == "" {
+		return nil
+	}
+	if _, err := fmt.Fprintf(s.w, "data: %s\n\n", line); err != nil {
+		return err
+	}
+	s.written++
+	if s.written >= s.flushEvery {
+		s.flusher.Flush()
+		s.written = 0
+	}
+	return nil
+}
+
+func (s *sseDataLineWriter) FlushRemainder() {
+	if s.pending.Len() > 0 {
+		_ = s.emit(s.pending.String())
+		s.pending.Reset()
+	}
+	s.flusher.Flush()
+	s.written = 0
 }
 
 func (r *Router) handleContainerExec(c *gin.Context) {
@@ -1031,7 +1104,7 @@ func (r *Router) handleContainerExec(c *gin.Context) {
 
 func (r *Router) handleContainerInspect(c *gin.Context) {
 	id := c.Query("id")
-	inspect, err := r.app.TerminalService.GetContainerInspect(context.Background(), id)
+	inspect, err := r.app.TerminalService.GetContainerInspect(c.Request.Context(), id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1143,7 +1216,7 @@ func (r *Router) handleContainerUpdate(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
 		return
 	}
-	err := r.app.TerminalService.UpdateContainer(context.Background(), reqBody.ContainerID, reqBody.Memory, reqBody.CPUs, reqBody.Restart)
+	err := r.app.TerminalService.UpdateContainer(c.Request.Context(), reqBody.ContainerID, reqBody.Memory, reqBody.CPUs, reqBody.Restart)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1160,7 +1233,7 @@ func (r *Router) handleContainerRename(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
 		return
 	}
-	err := r.app.TerminalService.RenameContainer(context.Background(), reqBody.ContainerID, reqBody.NewName)
+	err := r.app.TerminalService.RenameContainer(c.Request.Context(), reqBody.ContainerID, reqBody.NewName)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1203,7 +1276,7 @@ func (r *Router) handleContainerRecreate(c *gin.Context) {
 			Value: env.Value,
 		})
 	}
-	newContainerID, err := r.app.TerminalService.RecreateContainer(context.Background(), execReq)
+	newContainerID, err := r.app.TerminalService.RecreateContainer(c.Request.Context(), execReq)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1218,7 +1291,7 @@ func (r *Router) handleContainerStats(c *gin.Context) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
 
 	containerInfo, err := r.app.DockerRepo.ContainerInspect(ctx, id)
@@ -1321,7 +1394,7 @@ func (r *Router) handleContainerFilesList(c *gin.Context) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 	defer cancel()
 
 	execConfig := types.ExecConfig{
@@ -1362,7 +1435,7 @@ func (r *Router) handleContainerFileMkdir(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 	execID, err := r.app.DockerRepo.ContainerExecCreate(ctx, reqBody.ContainerID, types.ExecConfig{
 		AttachStderr: true,
@@ -1403,7 +1476,7 @@ func (r *Router) handleContainerFileDelete(c *gin.Context) {
 			return
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 	execID, err := r.app.DockerRepo.ContainerExecCreate(ctx, reqBody.ContainerID, types.ExecConfig{
 		AttachStderr: true,
@@ -1429,6 +1502,7 @@ func (r *Router) handleContainerFileDelete(c *gin.Context) {
 }
 
 func (r *Router) handleContainerFileUpload(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxContainerUploadBodyBytes)
 	var reqBody struct {
 		ContainerID string `json:"container_id"`
 		Path        string `json:"path"`
@@ -1436,6 +1510,11 @@ func (r *Router) handleContainerFileUpload(c *gin.Context) {
 		Content     string `json:"content"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "上传文件超过体积限制（最大 50MB 请求体）"})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
 		return
 	}
@@ -1444,7 +1523,7 @@ func (r *Router) handleContainerFileUpload(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid base64 content"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
 	defer cancel()
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
@@ -1479,7 +1558,7 @@ func (r *Router) handleContainerFileDownload(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "missing id or path"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
 	defer cancel()
 	reader, stat, err := r.app.DockerRepo.CopyFromContainer(ctx, id, filePath)
 	if err != nil {
@@ -1487,22 +1566,38 @@ func (r *Router) handleContainerFileDownload(c *gin.Context) {
 		return
 	}
 	defer reader.Close()
+
+	fileName := path.Base(filePath)
+	if fileName == "" || fileName == "/" || fileName == "." {
+		fileName = "archive"
+	}
+	if stat.Mode.IsDir() {
+		// CopyFromContainer 对目录返回的本身就是完整 tar 归档流，直接流式透传，避免只读首个 0 字节目录头。
+		fileName += ".tar"
+		c.Header("Content-Type", "application/x-tar")
+		c.Header("Content-Disposition", formatAttachmentDisposition(fileName))
+		_, _ = io.Copy(c.Writer, reader)
+		return
+	}
+
 	tr := tar.NewReader(reader)
 	hdr, err := tr.Next()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	fileName := path.Base(filePath)
-	if stat.Mode.IsDir() {
-		fileName += ".tar"
-		c.Header("Content-Type", "application/x-tar")
-	} else {
-		c.Header("Content-Type", "application/octet-stream")
-	}
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", fileName))
+	c.Header("Content-Type", "application/octet-stream")
+	c.Header("Content-Disposition", formatAttachmentDisposition(fileName))
 	c.Header("Content-Length", fmt.Sprintf("%d", hdr.Size))
 	_, _ = io.Copy(c.Writer, tr)
+}
+
+func formatAttachmentDisposition(fileName string) string {
+	disp := mime.FormatMediaType("attachment", map[string]string{"filename": fileName})
+	if disp == "" {
+		return `attachment; filename="download"`
+	}
+	return disp
 }
 
 func (r *Router) handleContainerFileRead(c *gin.Context) {
@@ -1512,7 +1607,7 @@ func (r *Router) handleContainerFileRead(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "missing id or path"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 	defer cancel()
 	execID, err := r.app.DockerRepo.ContainerExecCreate(ctx, id, types.ExecConfig{
 		AttachStdout: true,
@@ -1539,16 +1634,22 @@ func (r *Router) handleContainerFileRead(c *gin.Context) {
 }
 
 func (r *Router) handleContainerFileWrite(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxContainerWriteBodyBytes)
 	var reqBody struct {
 		ContainerID string `json:"container_id"`
 		Path        string `json:"path"`
 		Content     string `json:"content"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "文件内容超过体积限制（最大 10MB）"})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
 	defer cancel()
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
@@ -1645,7 +1746,7 @@ func parseLsOutput(output string, basePath string) []model.FileInfo {
 // === Image Handlers ===
 
 func (r *Router) handleImagesList(c *gin.Context) {
-	images, err := r.app.ImageService.ListImages(context.Background())
+	images, err := r.app.ImageService.ListImages(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1673,7 +1774,7 @@ func (r *Router) handleImagesBuild(c *gin.Context) {
 	}
 	imageTag := reqBody.ImageName + ":" + reqBody.Tag
 
-	cmd := exec.Command("docker", "build", "-t", imageTag, "-")
+	cmd := exec.CommandContext(c.Request.Context(), "docker", "build", "-t", imageTag, "-")
 	cmd.Stdin = strings.NewReader(reqBody.Dockerfile)
 
 	c.Header("Content-Type", "text/event-stream")
@@ -1731,7 +1832,7 @@ func (r *Router) handleImagesRemove(c *gin.Context) {
 		return
 	}
 
-	err := r.app.ImageService.RemoveImage(context.Background(), reqBody.ID, false)
+	err := r.app.ImageService.RemoveImage(c.Request.Context(), reqBody.ID, false)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1742,7 +1843,7 @@ func (r *Router) handleImagesRemove(c *gin.Context) {
 // === Network Handlers ===
 
 func (r *Router) handleNetworksList(c *gin.Context) {
-	networks, err := r.app.NetworkService.ListNetworks(context.Background())
+	networks, err := r.app.NetworkService.ListNetworks(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1785,7 +1886,7 @@ func (r *Router) handleNetworksCreate(c *gin.Context) {
 		opts.IPAM = &network.IPAM{Config: ipamConfig}
 	}
 
-	_, err := r.app.DockerRepo.NetworkCreate(context.Background(), reqBody.Name, opts)
+	_, err := r.app.DockerRepo.NetworkCreate(c.Request.Context(), reqBody.Name, opts)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1802,7 +1903,7 @@ func (r *Router) handleNetworksRemove(c *gin.Context) {
 		return
 	}
 
-	err := r.app.NetworkService.RemoveNetwork(context.Background(), reqBody.ID)
+	err := r.app.NetworkService.RemoveNetwork(c.Request.Context(), reqBody.ID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1812,7 +1913,7 @@ func (r *Router) handleNetworksRemove(c *gin.Context) {
 
 func (r *Router) handleNetworksInspect(c *gin.Context) {
 	id := c.Query("id")
-	net, err := r.app.NetworkService.InspectNetwork(context.Background(), id)
+	net, err := r.app.NetworkService.InspectNetwork(c.Request.Context(), id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1830,7 +1931,7 @@ func (r *Router) handleNetworksConnect(c *gin.Context) {
 		return
 	}
 
-	err := r.app.NetworkService.ConnectNetwork(context.Background(), reqBody.NetworkID, reqBody.ContainerID)
+	err := r.app.NetworkService.ConnectNetwork(c.Request.Context(), reqBody.NetworkID, reqBody.ContainerID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1849,7 +1950,7 @@ func (r *Router) handleNetworksDisconnect(c *gin.Context) {
 		return
 	}
 
-	err := r.app.NetworkService.DisconnectNetwork(context.Background(), reqBody.NetworkID, reqBody.ContainerID, reqBody.Force)
+	err := r.app.NetworkService.DisconnectNetwork(c.Request.Context(), reqBody.NetworkID, reqBody.ContainerID, reqBody.Force)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1860,7 +1961,7 @@ func (r *Router) handleNetworksDisconnect(c *gin.Context) {
 // === Volume Handlers ===
 
 func (r *Router) handleVolumesList(c *gin.Context) {
-	volumes, err := r.app.VolumeService.ListVolumes(context.Background())
+	volumes, err := r.app.VolumeService.ListVolumes(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1884,7 +1985,7 @@ func (r *Router) handleVolumesCreate(c *gin.Context) {
 	if driver == "" {
 		driver = "local"
 	}
-	err := r.app.VolumeService.CreateVolume(context.Background(), &model.CreateVolumeRequest{
+	err := r.app.VolumeService.CreateVolume(c.Request.Context(), &model.CreateVolumeRequest{
 		Name:       reqBody.Name,
 		Driver:     driver,
 		DriverOpts: reqBody.DriverOpts,
@@ -1906,7 +2007,7 @@ func (r *Router) handleVolumesRemove(c *gin.Context) {
 		return
 	}
 
-	err := r.app.VolumeService.RemoveVolume(context.Background(), reqBody.Name)
+	err := r.app.VolumeService.RemoveVolume(c.Request.Context(), reqBody.Name)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1915,7 +2016,7 @@ func (r *Router) handleVolumesRemove(c *gin.Context) {
 }
 
 func (r *Router) handleVolumesPrune(c *gin.Context) {
-	result, err := r.app.VolumeService.PruneVolumes(context.Background())
+	result, err := r.app.VolumeService.PruneVolumes(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1926,7 +2027,7 @@ func (r *Router) handleVolumesPrune(c *gin.Context) {
 // === Compose Handlers ===
 
 func (r *Router) handleComposeList(c *gin.Context) {
-	projects, err := r.app.ComposeService.ListProjects()
+	projects, err := r.app.ComposeService.ListProjectsWithContext(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -2123,7 +2224,7 @@ func (r *Router) handleComposeStatus(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	status, err := r.app.ComposeService.FetchProjectStatus(name)
+	status, err := r.app.ComposeService.FetchProjectStatusWithContext(c.Request.Context(), name)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -2203,7 +2304,7 @@ func (r *Router) handleRegistriesTest(c *gin.Context) {
 // === Docker Config Handlers ===
 
 func (r *Router) handleDockerInfo(c *gin.Context) {
-	ctx := context.Background()
+	ctx := c.Request.Context()
 
 	info, err := r.app.DockerRepo.Info(ctx)
 	if err != nil {
@@ -2509,10 +2610,14 @@ func (r *Router) handleSystemStats(c *gin.Context) {
 	mem, _ := tool.GetMemoryUsage()
 	disk, _ := tool.GetDiskUsage()
 	c.JSON(http.StatusOK, model.SystemStats{
-		CPU:    cpu,
-		Memory: mem.Usage,
-		Disk:   disk.Usage,
-		Time:   time.Now().Format("2006-01-02 15:04:05"),
+		CPU:         cpu,
+		Memory:      mem.Usage,
+		MemoryUsed:  mem.Used,
+		MemoryTotal: mem.Total,
+		Disk:        disk.Usage,
+		DiskUsed:    disk.Used,
+		DiskTotal:   disk.Total,
+		Time:        time.Now().Format("2006-01-02 15:04:05"),
 	})
 }
 
@@ -2595,11 +2700,14 @@ func (r *Router) handleNodeHeartbeat(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "不允许伪造主节点心跳"})
 		return
 	}
-	r.app.NodeService.UpdateHeartbeat(reqBody.NodeID, model.SystemStats{
+	if !r.app.NodeService.UpdateHeartbeat(reqBody.NodeID, model.SystemStats{
 		CPU:    reqBody.CPU,
 		Memory: reqBody.Memory,
 		Disk:   reqBody.Disk,
-	}, reqBody.Containers)
+	}, reqBody.Containers) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "节点未注册，请重新注册"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"status": "success"})
 }
 
@@ -2620,7 +2728,7 @@ func (r *Router) handleContainerSchedule(c *gin.Context) {
 }
 
 func (r *Router) handleAllContainers(c *gin.Context) {
-	containers, err := r.app.ContainerService.ListContainers(context.Background())
+	containers, err := r.app.ContainerService.ListContainers(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

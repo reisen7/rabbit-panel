@@ -5,48 +5,78 @@ package tool
 import (
 	"bufio"
 	"fmt"
+	"math"
 	"os"
-	"os/exec"
-	"strconv"
 	"strings"
+	"sync"
+	"syscall"
+	"time"
 )
 
-// GetCPUUsage 获取 CPU 使用率
-func GetCPUUsage() (float64, error) {
+var (
+	cpuSampleMu   sync.Mutex
+	lastCPUTotal  uint64
+	lastCPUIdle   uint64
+	lastCPUUsage  float64
+	hasCPUSample  bool
+)
+
+func readProcStatCPU() (total, idle uint64, err error) {
 	file, err := os.Open("/proc/stat")
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer file.Close()
 
 	scanner := bufio.NewScanner(file)
 	if !scanner.Scan() {
-		return 0, fmt.Errorf("cannot read /proc/stat")
+		if scanErr := scanner.Err(); scanErr != nil {
+			return 0, 0, scanErr
+		}
+		return 0, 0, fmt.Errorf("cannot read /proc/stat")
+	}
+	return parseProcStatCPU(scanner.Text())
+}
+
+// GetCPUUsage 通过两次 /proc/stat 采样差值获取瞬时 CPU 使用率，避免返回开机以来的累计均值。
+func GetCPUUsage() (float64, error) {
+	curTotal, curIdle, err := readProcStatCPU()
+	if err != nil {
+		return 0, err
 	}
 
-	line := scanner.Text()
-	var user, nice, system, idle, iowait, irq, softirq uint64
-	n, _ := fmt.Sscanf(line, "cpu %d %d %d %d %d %d %d", &user, &nice, &system, &idle, &iowait, &irq, &softirq)
-	if n < 4 {
-		return 0, fmt.Errorf("invalid /proc/stat format")
+	cpuSampleMu.Lock()
+	if !hasCPUSample {
+		lastCPUTotal = curTotal
+		lastCPUIdle = curIdle
+		hasCPUSample = true
+		cpuSampleMu.Unlock()
+
+		// 首次调用做一次短间隔二次采样，避免第一次返回开机累计均值或 0%。
+		time.Sleep(100 * time.Millisecond)
+		nextTotal, nextIdle, nextErr := readProcStatCPU()
+		if nextErr != nil {
+			return 0, nextErr
+		}
+		cpuSampleMu.Lock()
+		defer cpuSampleMu.Unlock()
+		if usage, ok := calcCPUDelta(lastCPUTotal, lastCPUIdle, nextTotal, nextIdle); ok {
+			lastCPUTotal = nextTotal
+			lastCPUIdle = nextIdle
+			lastCPUUsage = usage
+			return usage, nil
+		}
+		return lastCPUUsage, nil
 	}
 
-	total := user + nice + system + idle + iowait + irq + softirq
-	idleTotal := idle + iowait
-
-	if total == 0 {
-		return 0, nil
+	defer cpuSampleMu.Unlock()
+	if usage, ok := calcCPUDelta(lastCPUTotal, lastCPUIdle, curTotal, curIdle); ok {
+		lastCPUTotal = curTotal
+		lastCPUIdle = curIdle
+		lastCPUUsage = usage
+		return usage, nil
 	}
-
-	usage := 100.0 * (1.0 - float64(idleTotal)/float64(total))
-	if usage < 0 {
-		usage = 0
-	}
-	if usage > 100 {
-		usage = 100
-	}
-
-	return usage, nil
+	return lastCPUUsage, nil
 }
 
 // GetMemoryUsage 获取内存使用率
@@ -91,31 +121,44 @@ func GetMemoryUsage() (MemInfo, error) {
 		usage = 100
 	}
 
-	return MemInfo{Usage: usage, Used: used, Total: total}, nil
+	return MemInfo{Usage: math.Round(usage*10) / 10, Used: used, Total: total}, nil
 }
 
-// GetDiskUsage 获取磁盘使用率
+// GetDiskUsage 通过 syscall.Statfs 直接读取根分区容量，避免频繁 fork/exec df 子进程。
 func GetDiskUsage() (DiskInfo, error) {
-	cmd := exec.Command("df", "-k", "/")
-	output, err := cmd.Output()
-	if err != nil {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs("/", &stat); err != nil {
 		return DiskInfo{}, err
 	}
+	if stat.Bsize <= 0 {
+		return DiskInfo{}, fmt.Errorf("invalid statfs block size: %d", stat.Bsize)
+	}
+	bsize := uint64(stat.Bsize)
+	totalBytes := stat.Blocks * bsize
+	freeBytes := stat.Bfree * bsize
+	availBytes := stat.Bavail * bsize
 
-	lines := strings.Split(string(output), "\n")
-	if len(lines) < 2 {
-		return DiskInfo{}, fmt.Errorf("cannot parse disk info")
+	var usedBytes uint64
+	if totalBytes >= freeBytes {
+		usedBytes = totalBytes - freeBytes
 	}
 
-	fields := strings.Fields(lines[1])
-	if len(fields) < 5 {
-		return DiskInfo{}, fmt.Errorf("disk info format error")
+	var usage float64
+	if denom := usedBytes + availBytes; denom > 0 {
+		usage = 100.0 * float64(usedBytes) / float64(denom)
+	} else if totalBytes > 0 {
+		usage = 100.0 * float64(usedBytes) / float64(totalBytes)
+	}
+	if usage < 0 {
+		usage = 0
+	}
+	if usage > 100 {
+		usage = 100
 	}
 
-	total, _ := strconv.ParseUint(fields[1], 10, 64)
-	used, _ := strconv.ParseUint(fields[2], 10, 64)
-	usageStr := strings.TrimSuffix(fields[4], "%")
-	usage, _ := strconv.ParseFloat(usageStr, 64)
-
-	return DiskInfo{Usage: usage, Used: used, Total: total}, nil
+	return DiskInfo{
+		Usage: math.Round(usage*10) / 10,
+		Used:  usedBytes / 1024,
+		Total: totalBytes / 1024,
+	}, nil
 }

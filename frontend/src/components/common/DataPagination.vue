@@ -54,7 +54,7 @@ const pages = computed<Array<number | 'ellipsis'>>(() => {
   return list
 })
 
-const totalText = computed(() => t('pagination.total').replace('{total}', String(props.total)))
+const totalText = computed(() => t('pagination.total', { total: props.total }))
 
 function goToPage(page: number) {
   const target = Math.min(Math.max(1, page), pageCount.value)

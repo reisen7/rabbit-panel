@@ -93,7 +93,7 @@ function applyProviderPreset(value: unknown) {
   form.value.api_format = preset.api_format
   form.value.model = preset.model
   modelOptions.value = []
-  toast.success(t('agent.providerApplied').replace('{name}', preset.label))
+  toast.success(t('agent.providerApplied', { name: preset.label }))
 }
 
 const wechatLoading = ref(false)

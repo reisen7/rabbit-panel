@@ -61,10 +61,12 @@ func (app *App) Run() error {
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(quit)
 
+	var runErr error
 	select {
 	case err := <-errCh:
-		return err
+		runErr = err
 	case sig := <-quit:
 		log.Printf("收到信号 %s，正在关闭服务...", sig)
 	}
@@ -76,7 +78,8 @@ func (app *App) Run() error {
 			log.Printf("关闭服务失败: %v", err)
 		}
 	}
-	return nil
+	app.Close(ctx)
+	return runErr
 }
 
 func (app *App) newServer(addr string, handler http.Handler) *http.Server {

@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"runtime"
 
 	"rabbit-panel/model"
@@ -106,11 +107,15 @@ func LoadDaemonConfig() (*DaemonConfig, error) {
 	return &dc, nil
 }
 
-// SaveDaemonConfig 保存 daemon.json
+// SaveDaemonConfig 保存 daemon.json（临时文件 + fsync + rename 原子落盘）
 func SaveDaemonConfig(dc *DaemonConfig) error {
 	data, err := json.MarshalIndent(dc, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(GetDockerConfigPath(), data, 0644)
+	path := GetDockerConfigPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	return atomicWriteFile(path, append(data, '\n'), 0644)
 }

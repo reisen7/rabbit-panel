@@ -1,11 +1,13 @@
 package config
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"log"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/docker/docker/client"
 	"github.com/gin-gonic/gin"
@@ -63,6 +65,11 @@ type App struct {
 
 	// Gin router
 	Engine *gin.Engine
+
+	// Lifecycle
+	rootCtx    context.Context
+	rootCancel context.CancelFunc
+	closeOnce  sync.Once
 }
 
 // NewApp 创建并初始化 App 实例
@@ -94,6 +101,7 @@ func NewApp(buildInfo service.BuildInfo) (*App, error) {
 		return nil, err
 	}
 
+	rootCtx, rootCancel := context.WithCancel(context.Background())
 	app := &App{
 		Mode:       mode,
 		Port:       getEnv("PORT", "3958"),
@@ -103,6 +111,8 @@ func NewApp(buildInfo service.BuildInfo) (*App, error) {
 		NodeSecret: nodeSecret,
 		BuildInfo:  buildInfo,
 		TLS:        tlsConf,
+		rootCtx:    rootCtx,
+		rootCancel: rootCancel,
 	}
 	app.RedirectPort = getEnv("TLS_REDIRECT_PORT", app.Port)
 
@@ -204,7 +214,8 @@ func (app *App) initServices() {
 		app.Scheduler = service.NewScheduler(app.NodeService, app.DockerRepo, app.NodeSecret, app.RegistryService)
 	}
 	if app.Mode == "worker" {
-		app.NodeService.StartWorker(
+		app.NodeService.StartWorkerWithContext(
+			app.Context(),
 			getEnv("MASTER_URL", ""),
 			getEnv("NODE_NAME", ""),
 			getEnv("NODE_ADDRESS", ""),
@@ -214,6 +225,41 @@ func (app *App) initServices() {
 
 	// Terminal service
 	app.TerminalService = exec.NewTerminalService(app.DockerRepo)
+}
+
+// Context 返回应用生命周期根上下文，服务优雅关闭时取消。
+func (app *App) Context() context.Context {
+	if app.rootCtx == nil {
+		return context.Background()
+	}
+	return app.rootCtx
+}
+
+// Close 按顺序优雅关闭后台协程、连接池、SQLite 与 Docker 客户端。
+func (app *App) Close(ctx context.Context) {
+	app.closeOnce.Do(func() {
+		if app.rootCancel != nil {
+			app.rootCancel()
+		}
+		if app.NodeService != nil {
+			app.NodeService.StopWorker(ctx)
+		}
+		if app.WeChatService != nil {
+			app.WeChatService.Close(ctx)
+		}
+		middleware.StopCaptcha()
+		service.CloseNodeTransportIdleConnections()
+		if app.SQLiteRepo != nil {
+			if err := app.SQLiteRepo.Close(); err != nil {
+				log.Printf("关闭 SQLite 失败: %v", err)
+			}
+		}
+		if app.Docker != nil {
+			if err := app.Docker.Close(); err != nil {
+				log.Printf("关闭 Docker 客户端失败: %v", err)
+			}
+		}
+	})
 }
 
 // NodeScheme 返回本节点对外提供服务的协议；HTTP 模式下返回空串以保持地址简洁。

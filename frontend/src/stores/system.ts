@@ -42,15 +42,20 @@ export const useSystemStore = defineStore('system', () => {
         loading.value = true
         error.value = null
 
-        const data = await systemApi.stats()
+        const data = await systemApi.stats() as SystemStats & {
+          memory_used?: number
+          memory_total?: number
+          disk_used?: number
+          disk_total?: number
+        }
 
         stats.cpu = data.cpu ?? 0
         stats.memory = data.memory ?? 0
-        stats.memoryUsed = data.memoryUsed ?? 0
-        stats.memoryTotal = data.memoryTotal ?? 0
+        stats.memoryUsed = data.memory_used ?? data.memoryUsed ?? 0
+        stats.memoryTotal = data.memory_total ?? data.memoryTotal ?? 0
         stats.disk = data.disk ?? 0
-        stats.diskUsed = data.diskUsed ?? 0
-        stats.diskTotal = data.diskTotal ?? 0
+        stats.diskUsed = data.disk_used ?? data.diskUsed ?? 0
+        stats.diskTotal = data.disk_total ?? data.diskTotal ?? 0
         stats.time = data.time ?? ''
       } catch (e) {
         error.value = e instanceof Error ? e.message : 'Failed to fetch system stats'

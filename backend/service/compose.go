@@ -31,17 +31,40 @@ func NewComposeService(dr repository.IDockerRepository, fr repository.IFileRepos
 
 // ListProjects 列出 Compose 项目
 func (s *ComposeService) ListProjects() ([]model.ComposeProject, error) {
+	return s.ListProjectsWithContext(context.Background())
+}
+
+// ListProjectsWithContext 列出 Compose 项目（单次 ContainerList 后按 label 分组，消除 N+1 Docker API 调用）。
+func (s *ComposeService) ListProjectsWithContext(ctx context.Context) ([]model.ComposeProject, error) {
 	projects, err := s.fileRepo.ListComposeProjects()
 	if err != nil {
 		return nil, err
 	}
 
 	result := make([]model.ComposeProject, 0, len(projects))
+	if len(projects) == 0 {
+		return result, nil
+	}
+
+	containers, listErr := s.dockerRepo.ContainerList(ctx, types.ContainerListOptions{All: true})
+	var grouped map[string][]types.Container
+	if listErr == nil {
+		grouped = groupComposeContainers(containers)
+	}
+
 	for _, name := range projects {
-		status := s.getProjectStatus(name)
+		if listErr != nil {
+			result = append(result, model.ComposeProject{
+				Name:   name,
+				Status: "unknown",
+			})
+			continue
+		}
+		effectiveName := effectiveComposeName(s.fileRepo.GetComposeProjectDir(name))
+		proj := buildComposeProject(name, grouped[effectiveName])
 		result = append(result, model.ComposeProject{
-			Name:   name,
-			Status: status,
+			Name:   proj.Name,
+			Status: proj.Status,
 		})
 	}
 	return result, nil
@@ -49,10 +72,24 @@ func (s *ComposeService) ListProjects() ([]model.ComposeProject, error) {
 
 // FetchProjectStatus 获取单个 Compose 项目状态
 func (s *ComposeService) FetchProjectStatus(name string) (*model.ComposeProject, error) {
+	return s.FetchProjectStatusWithContext(context.Background(), name)
+}
+
+// FetchProjectStatusWithContext 带上下文获取单个 Compose 项目状态。
+func (s *ComposeService) FetchProjectStatusWithContext(ctx context.Context, name string) (*model.ComposeProject, error) {
 	if err := repository.ValidateComposeProjectName(name); err != nil {
 		return nil, err
 	}
-	return s.projectFromContainers(name), nil
+	containers, err := s.dockerRepo.ContainerList(ctx, types.ContainerListOptions{All: true})
+	if err != nil {
+		return &model.ComposeProject{
+			Name:   name,
+			Status: "unknown",
+		}, nil
+	}
+	effectiveName := effectiveComposeName(s.fileRepo.GetComposeProjectDir(name))
+	grouped := groupComposeContainers(containers)
+	return buildComposeProject(name, grouped[effectiveName]), nil
 }
 
 // CreateProject 创建 Compose 项目
@@ -106,31 +143,24 @@ func (s *ComposeService) ExecuteAction(ctx context.Context, name, action string,
 	return cmd.Run()
 }
 
-// getProjectStatus 获取项目状态。新建项目还没有容器时记为已停止。
-func (s *ComposeService) getProjectStatus(name string) string {
-	return s.projectFromContainers(name).Status
+func groupComposeContainers(containers []types.Container) map[string][]types.Container {
+	grouped := make(map[string][]types.Container)
+	for _, container := range containers {
+		if project := container.Labels["com.docker.compose.project"]; project != "" {
+			grouped[project] = append(grouped[project], container)
+		}
+	}
+	return grouped
 }
 
-func (s *ComposeService) projectFromContainers(name string) *model.ComposeProject {
+func buildComposeProject(name string, matched []types.Container) *model.ComposeProject {
 	project := &model.ComposeProject{
 		Name:   name,
 		Status: "stopped",
 	}
-	containers, err := s.dockerRepo.ContainerList(context.Background(), types.ContainerListOptions{All: true})
-	if err != nil {
-		project.Status = "unknown"
-		return project
-	}
-
-	// docker compose 不带 -p 时项目名取 yaml 顶层 name: 字段，否则是规范化目录名。
-	// 状态匹配要用同一个有效名，否则 name: 与面板项目名不一致时永远查不到容器。
-	effectiveName := effectiveComposeName(s.fileRepo.GetComposeProjectDir(name))
 
 	running := 0
-	for _, container := range containers {
-		if container.Labels["com.docker.compose.project"] != effectiveName {
-			continue
-		}
+	for _, container := range matched {
 		if container.State == "running" {
 			running++
 		}

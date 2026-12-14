@@ -321,7 +321,7 @@ onMounted(() => {
         <AlertDialogHeader>
           <AlertDialogTitle>{{ t('node.deleteNode') }}</AlertDialogTitle>
           <AlertDialogDescription>
-            {{ t('node.deleteConfirm').replace('{name}', deleteTargetNode?.name ?? '') }}
+            {{ t('node.deleteConfirm', { name: deleteTargetNode?.name ?? '' }) }}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

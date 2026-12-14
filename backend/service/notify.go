@@ -184,14 +184,14 @@ func (s *NotifyService) load() error {
 }
 
 func (s *NotifyService) persistLocked() error {
-	if err := os.MkdirAll("./data", 0755); err != nil {
+	if err := os.MkdirAll(dirOf(s.path), 0700); err != nil {
 		return err
 	}
 	payload, err := json.MarshalIndent(s.config, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, append(payload, '\n'), 0600)
+	return atomicWriteFile(s.path, append(payload, '\n'), 0600)
 }
 
 func publicNotifyConfig(cfg NotifyConfig) NotifyConfig {

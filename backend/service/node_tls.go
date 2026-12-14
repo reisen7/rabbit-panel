@@ -20,8 +20,10 @@ import (
 )
 
 var (
-	nodeTLSOnce   sync.Once
-	nodeTLSConfig *tls.Config
+	nodeTLSOnce       sync.Once
+	nodeTLSConfig     *tls.Config
+	nodeTransportOnce sync.Once
+	nodeTransport     *http.Transport
 )
 
 // NodeTLSConfig 返回访问其它节点（Master / Worker）时使用的 TLS 配置。
@@ -54,53 +56,68 @@ func NodeTLSConfig() *tls.Config {
 	return nodeTLSConfig
 }
 
-// NodeTransport 返回访问其它节点的 Transport（复用默认参数 + 节点 TLS 配置 + 拨号期 SSRF 校验）。
+// NodeTransport 返回访问其它节点的单例 Transport（复用连接池 + 节点 TLS 配置 + 拨号期 SSRF 校验）。
 // 在 DialContext 阶段对解析后的目标 IP 做校验并直接拨号已校验 IP，阻断 DNS Rebinding 与元数据地址访问。
+// 禁用 HTTP/2 尝试以兼容反向代理下的 WebSocket 升级（gorilla/websocket 仅支持 HTTP/1.1）。
 func NodeTransport() *http.Transport {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = NodeTLSConfig()
-	dialer := &net.Dialer{
-		Timeout:   10 * time.Second,
-		KeepAlive: 30 * time.Second,
+	nodeTransportOnce.Do(func() {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.TLSClientConfig = NodeTLSConfig()
+		transport.ForceAttemptHTTP2 = false
+		transport.MaxIdleConns = 64
+		transport.MaxIdleConnsPerHost = 16
+		transport.IdleConnTimeout = 90 * time.Second
+		dialer := &net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, fmt.Errorf("无效的节点连接地址: %w", err)
+			}
+			allowLoopback := allowLoopbackNodeAddr()
+			if ip := net.ParseIP(host); ip != nil {
+				if isBlockedNodeIP(ip, allowLoopback) {
+					return nil, fmt.Errorf("拒绝连接受限节点地址: %s", ip.String())
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			}
+			if !allowLoopback && isLoopbackHostname(host) {
+				return nil, fmt.Errorf("拒绝连接本地环回节点主机: %s", host)
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("无法解析节点主机: %s", host)
+			}
+			for _, ipAddr := range ips {
+				if isBlockedNodeIP(ipAddr.IP, allowLoopback) {
+					return nil, fmt.Errorf("节点主机 %s 解析到受限地址 %s，已拒绝", host, ipAddr.IP.String())
+				}
+			}
+			var lastErr error
+			for _, ipAddr := range ips {
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			return nil, lastErr
+		}
+		nodeTransport = transport
+	})
+	return nodeTransport
+}
+
+// CloseNodeTransportIdleConnections 关闭跨节点单例 Transport 的空闲连接，供进程优雅退出时调用。
+func CloseNodeTransportIdleConnections() {
+	if nodeTransport != nil {
+		nodeTransport.CloseIdleConnections()
 	}
-	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, fmt.Errorf("无效的节点连接地址: %w", err)
-		}
-		allowLoopback := allowLoopbackNodeAddr()
-		if ip := net.ParseIP(host); ip != nil {
-			if isBlockedNodeIP(ip, allowLoopback) {
-				return nil, fmt.Errorf("拒绝连接受限节点地址: %s", ip.String())
-			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-		}
-		if !allowLoopback && isLoopbackHostname(host) {
-			return nil, fmt.Errorf("拒绝连接本地环回节点主机: %s", host)
-		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil {
-			return nil, err
-		}
-		if len(ips) == 0 {
-			return nil, fmt.Errorf("无法解析节点主机: %s", host)
-		}
-		for _, ipAddr := range ips {
-			if isBlockedNodeIP(ipAddr.IP, allowLoopback) {
-				return nil, fmt.Errorf("节点主机 %s 解析到受限地址 %s，已拒绝", host, ipAddr.IP.String())
-			}
-		}
-		var lastErr error
-		for _, ipAddr := range ips {
-			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
-			if dialErr == nil {
-				return conn, nil
-			}
-			lastErr = dialErr
-		}
-		return nil, lastErr
-	}
-	return transport
 }
 
 // NewNodeHTTPClient 创建访问其它节点的 HTTP 客户端。

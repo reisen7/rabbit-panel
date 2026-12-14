@@ -84,6 +84,23 @@ func NewSQLiteRepository(dbPath string) (*SQLiteRepository, error) {
 	if err != nil {
 		return nil, fmt.Errorf("打开数据库失败: %w", err)
 	}
+	// SQLite 单写者模型：限制连接池为单连接并开启 WAL / busy_timeout，
+	// 防止多模块并发写入触发 SQLITE_BUSY。
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0)
+
+	for _, pragma := range []string{
+		"PRAGMA journal_mode=WAL;",
+		"PRAGMA busy_timeout=5000;",
+		"PRAGMA synchronous=NORMAL;",
+		"PRAGMA foreign_keys=ON;",
+	} {
+		if _, err := db.Exec(pragma); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("配置 SQLite 失败 (%s): %w", pragma, err)
+		}
+	}
 
 	repo := &SQLiteRepository{
 		db:       db,
@@ -96,6 +113,8 @@ func NewSQLiteRepository(dbPath string) (*SQLiteRepository, error) {
 		return nil, err
 	}
 	_ = os.Chmod(dbPath, 0600)
+	_ = os.Chmod(dbPath+"-wal", 0600)
+	_ = os.Chmod(dbPath+"-shm", 0600)
 
 	return repo, nil
 }
@@ -395,6 +414,9 @@ func (r *SQLiteRepository) GetAllUsers() ([]*UserRecord, error) {
 		user.NeedChangePassword = needChangePassword == 1
 		users = append(users, &user)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return users, nil
 }
 
@@ -451,6 +473,9 @@ func (r *SQLiteRepository) GetChatHistory(limit int) ([]ChatHistoryRecord, error
 			return nil, err
 		}
 		records = append(records, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	// DESC 取出后反转为正序，保持调用方看到的仍是时间升序
 	for i, j := 0, len(records)-1; i < j; i, j = i+1, j-1 {

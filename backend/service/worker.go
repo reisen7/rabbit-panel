@@ -21,12 +21,17 @@ import (
 	"rabbit-panel/tool"
 )
 
-const workerReportInterval = 10 * time.Second
+var workerReportInterval = 10 * time.Second
 
 // StartWorker 在 Worker 模式下向 Master 注册并持续发送心跳。
 // MASTER_URL 为空时无法加入集群。NODE_ADDRESS 是 Master 能访问到的地址（宿主机 IP:端口）。
 // scheme 为本节点协议（https 时注册地址会带上协议前缀，便于 Master 转发）。
 func (s *NodeService) StartWorker(masterURL, nodeName, advertiseAddr, scheme string) {
+	s.StartWorkerWithContext(context.Background(), masterURL, nodeName, advertiseAddr, scheme)
+}
+
+// StartWorkerWithContext 以可取消的父上下文启动 Worker 注册与心跳循环。
+func (s *NodeService) StartWorkerWithContext(parentCtx context.Context, masterURL, nodeName, advertiseAddr, scheme string) {
 	if s.mode != model.ModeWorker {
 		return
 	}
@@ -43,10 +48,46 @@ func (s *NodeService) StartWorker(masterURL, nodeName, advertiseAddr, scheme str
 			masterURL = "http://" + masterURL
 		}
 	}
-	go s.workerLoop(masterURL, strings.TrimSpace(nodeName), strings.TrimSpace(advertiseAddr), scheme)
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+
+	s.workerMu.Lock()
+	if s.workerCancel != nil {
+		s.workerCancel()
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
+	s.workerCancel = cancel
+	s.workerWg.Add(1)
+	s.workerMu.Unlock()
+
+	go func() {
+		defer s.workerWg.Done()
+		s.workerLoop(ctx, masterURL, strings.TrimSpace(nodeName), strings.TrimSpace(advertiseAddr), scheme)
+	}()
 }
 
-func (s *NodeService) workerLoop(masterURL, nodeName, advertiseAddr, scheme string) {
+// StopWorker 停止 Worker 心跳循环，并等待协程在 ctx 截止前退出。
+func (s *NodeService) StopWorker(ctx context.Context) {
+	s.workerMu.Lock()
+	cancel := s.workerCancel
+	s.workerCancel = nil
+	s.workerMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	done := make(chan struct{})
+	go func() {
+		s.workerWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+func (s *NodeService) workerLoop(ctx context.Context, masterURL, nodeName, advertiseAddr, scheme string) {
 	log.Printf("Worker 开始连接 Master: %s", masterURL)
 	if strings.HasPrefix(masterURL, "https://") {
 		log.Printf("Worker 使用 HTTPS 连接 Master（如为自签证书，请设置 NODE_TLS_INSECURE=true 或 NODE_CA_FILE）")
@@ -55,6 +96,9 @@ func (s *NodeService) workerLoop(masterURL, nodeName, advertiseAddr, scheme stri
 	registered := false
 
 	report := func() {
+		if ctx.Err() != nil {
+			return
+		}
 		addr, err := s.resolveAdvertiseAddr(masterURL, advertiseAddr)
 		if err != nil {
 			log.Printf("Worker 无法确定对外地址: %v", err)
@@ -62,27 +106,46 @@ func (s *NodeService) workerLoop(masterURL, nodeName, advertiseAddr, scheme stri
 			return
 		}
 		addr = WithNodeScheme(addr, scheme)
-		if err := s.registerWithMaster(client, masterURL, nodeName, addr); err != nil {
-			log.Printf("Worker 注册失败: %v", err)
+
+		// 每周期仅采集一次本地指标，避免 register + heartbeat 双重采集与双倍 HTTP 请求。
+		cpu, mem, disk, containers := s.localStats(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+
+		if registered {
+			if err := s.heartbeatToMaster(ctx, client, masterURL, cpu, mem, disk, containers); err == nil {
+				return
+			} else if ctx.Err() != nil {
+				return
+			} else {
+				// Master 重启或节点被清理时，心跳会失败，立即回退到重新注册。
+				log.Printf("Worker 心跳失败，尝试重新注册: %v", err)
+				registered = false
+			}
+		}
+
+		if err := s.registerWithMaster(ctx, client, masterURL, nodeName, addr, cpu, mem, disk, containers); err != nil {
+			if ctx.Err() == nil {
+				log.Printf("Worker 注册失败: %v", err)
+			}
 			registered = false
 			return
 		}
-		if err := s.heartbeatToMaster(client, masterURL); err != nil {
-			log.Printf("Worker 心跳失败: %v", err)
-			registered = false
-			return
-		}
-		if !registered {
-			log.Printf("Worker 已注册到 Master，节点 %s，地址 %s", s.displayName(nodeName), addr)
-			registered = true
-		}
+		log.Printf("Worker 已注册到 Master，节点 %s，地址 %s", s.displayName(nodeName), addr)
+		registered = true
 	}
 
 	report()
 	ticker := time.NewTicker(workerReportInterval)
 	defer ticker.Stop()
-	for range ticker.C {
-		report()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			report()
+		}
 	}
 }
 
@@ -153,8 +216,7 @@ func masterDialAddr(masterURL string) (string, error) {
 	return host, nil
 }
 
-func (s *NodeService) registerWithMaster(client *http.Client, masterURL, nodeName, addr string) error {
-	cpu, mem, disk, containers := s.localStats()
+func (s *NodeService) registerWithMaster(ctx context.Context, client *http.Client, masterURL, nodeName, addr string, cpu, mem, disk float64, containers int) error {
 	node := model.NodeInfo{
 		ID:         s.nodeID,
 		Name:       s.displayName(nodeName),
@@ -166,11 +228,10 @@ func (s *NodeService) registerWithMaster(client *http.Client, masterURL, nodeNam
 		Containers: containers,
 		Labels:     map[string]string{},
 	}
-	return s.postMaster(client, masterURL, "/api/nodes/register", node)
+	return s.postMaster(ctx, client, masterURL, "/api/nodes/register", node)
 }
 
-func (s *NodeService) heartbeatToMaster(client *http.Client, masterURL string) error {
-	cpu, mem, disk, containers := s.localStats()
+func (s *NodeService) heartbeatToMaster(ctx context.Context, client *http.Client, masterURL string, cpu, mem, disk float64, containers int) error {
 	body := map[string]interface{}{
 		"node_id":    s.nodeID,
 		"cpu":        cpu,
@@ -178,26 +239,28 @@ func (s *NodeService) heartbeatToMaster(client *http.Client, masterURL string) e
 		"disk":       disk,
 		"containers": containers,
 	}
-	return s.postMaster(client, masterURL, "/api/nodes/heartbeat", body)
+	return s.postMaster(ctx, client, masterURL, "/api/nodes/heartbeat", body)
 }
 
-func (s *NodeService) localStats() (cpu, memory, disk float64, containers int) {
+func (s *NodeService) localStats(ctx context.Context) (cpu, memory, disk float64, containers int) {
 	cpu, _ = tool.GetCPUUsage()
 	mem, _ := tool.GetMemoryUsage()
 	diskInfo, _ := tool.GetDiskUsage()
-	list, err := s.dockerRepo.ContainerList(context.Background(), types.ContainerListOptions{All: true})
+	listCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	list, err := s.dockerRepo.ContainerList(listCtx, types.ContainerListOptions{All: true})
 	if err == nil {
 		containers = len(list)
 	}
 	return cpu, mem.Usage, diskInfo.Usage, containers
 }
 
-func (s *NodeService) postMaster(client *http.Client, masterURL, path string, body interface{}) error {
+func (s *NodeService) postMaster(ctx context.Context, client *http.Client, masterURL, path string, body interface{}) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest(http.MethodPost, masterURL+path, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, masterURL+path, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
