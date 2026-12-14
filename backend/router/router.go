@@ -88,15 +88,14 @@ func (r *Router) Register() {
 		// System stats (supports node auth)
 		api.GET("/system/stats", r.handleSystemStats)
 	}
-	// 运维端点（容器/镜像/网络/存储卷/Compose/仓库）：Master 代理过来的请求以节点身份认证。
-	// Worker 必须信任 Master 是架构前提（Master 本就调度容器到 Worker），
-	// 因此 worker 模式下这些端点接受节点认证；master/standalone 上仍仅限用户认证，
-	// 避免 NODE_SECRET 泄露直接转化为对面板主机的写权限。
+	// 运维端点（容器/镜像/网络/存储卷/Compose/仓库）：与只读路由组平级挂在 /api 下，
+	// 避免嵌套路由组在同一请求上重复执行 authOrNodeMW 导致一次性 v2 nonce 被二次校验误拒。
+	// Worker 模式下接受 Master 的节点认证；master/standalone 上仅限用户认证。
 	writeMW := authMW
 	if app.Mode == "worker" {
 		writeMW = authOrNodeMW
 	}
-	apiOps := api.Group("")
+	apiOps := engine.Group("/api")
 	apiOps.Use(writeMW)
 	{
 		// Container actions
@@ -152,9 +151,9 @@ func (r *Router) Register() {
 
 	}
 
-	// 面板端点（认证/SSH/智能体/设置/更新）：任何节点上都仅限用户认证，
+	// 面板端点（认证/SSH/智能体/设置/更新）：与只读路由组平级挂在 /api 下，任何节点上都仅限用户认证，
 	// 节点认证绝不能读取 SSH 凭证、LLM API Key 或改写面板配置。
-	apiAuth := api.Group("")
+	apiAuth := engine.Group("/api")
 	apiAuth.Use(authMW)
 	{
 		// Docker config routes

@@ -192,3 +192,118 @@ func TestMasterNodeAuthBoundaries(t *testing.T) {
 		t.Fatalf("master node entry must stay ModeMaster, got %+v", masterNode)
 	}
 }
+
+// 回归测试：Worker 模式的 apiOps 写端点必须只执行一次 authOrNodeMW，
+// 防止重复执行导致 v2 一次性 nonce 在同一请求内被二次校验误判为重放而返回 401。
+func TestWorkerOpsRouteAcceptsSingleUseV2NodeToken(t *testing.T) {
+	middleware.ResetNodeNonceCache()
+	gin.SetMode(gin.TestMode)
+
+	const nodeSecret = "worker-ops-secret-0123456789abcdef"
+	jwtSecret := []byte("worker-ops-jwt-secret-0123456789ab")
+
+	app := &config2.App{
+		Mode:       "worker",
+		JWTSecret:  jwtSecret,
+		NodeSecret: nodeSecret,
+		Engine:     gin.New(),
+	}
+	r := NewRouter(app)
+	r.Register()
+
+	// 向 Worker 的 apiOps 写端点发送空 JSON（通过鉴权后应进入 handler 返回 400 参数错误，而不是 401 未授权）
+	tok := middleware.GenerateNodeRequestToken("master", nodeSecret, http.MethodPost, "/api/containers/run", "")
+	req := httptest.NewRequest(http.MethodPost, "/api/containers/run", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Node-ID", "master")
+	req.Header.Set("X-Node-Token", tok)
+	rec := httptest.NewRecorder()
+	app.Engine.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("worker apiOps must pass v2 node auth once (expect 400 from handler), got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 重放同一令牌必须返回 401
+	reqReplay := httptest.NewRequest(http.MethodPost, "/api/containers/run", strings.NewReader(`{}`))
+	reqReplay.Header.Set("Content-Type", "application/json")
+	reqReplay.Header.Set("X-Node-ID", "master")
+	reqReplay.Header.Set("X-Node-Token", tok)
+	recReplay := httptest.NewRecorder()
+	app.Engine.ServeHTTP(recReplay, reqReplay)
+	if recReplay.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed v2 token on worker apiOps must return 401, got %d", recReplay.Code)
+	}
+}
+
+// 回归测试：Master 代理跨节点 WebSocket 终端时，先在 Master 侧校验浏览器 Origin，
+// 拒绝跨站 Origin（403），合法 Origin 转发到 Worker 时改写为 Worker Host 避免 Worker 侧误拒 403。
+func TestNodeProxyWebSocketOriginCheckAndRewrite(t *testing.T) {
+	t.Setenv("NODE_ALLOW_LOOPBACK", "true")
+	middleware.ResetNodeNonceCache()
+	gin.SetMode(gin.TestMode)
+
+	const nodeSecret = "ws-proxy-secret-0123456789abcdef"
+	jwtSecret := []byte("ws-proxy-jwt-secret-0123456789ab")
+
+	var gotOrigin, gotHost string
+	workerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotOrigin = r.Header.Get("Origin")
+		gotHost = r.Host
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer workerSrv.Close()
+	workerAddr := strings.TrimPrefix(workerSrv.URL, "http://")
+
+	app := &config2.App{
+		Mode:       "master",
+		JWTSecret:  jwtSecret,
+		NodeSecret: nodeSecret,
+	}
+	app.NodeService = service.NewNodeService(&proxyTestDocker{}, nil, "master", nodeSecret, "local:3958", "127.0.0.1", "3958")
+	app.NodeService.RegisterNode(&model.NodeInfo{
+		ID:      "worker:3958",
+		Name:    "worker",
+		Address: workerAddr,
+		Mode:    model.ModeWorker,
+		Status:  model.NodeStatusOnline,
+	})
+
+	r := &Router{app: app}
+	engine := gin.New()
+	engine.Use(r.containerNodeProxy())
+	masterSrv := httptest.NewServer(engine)
+	defer masterSrv.Close()
+
+	userToken, _ := middleware.GenerateToken("admin", false, jwtSecret)
+
+	// 1. 跨站恶意 Origin 必须在 Master 侧被 403 拒绝
+	badReq, _ := http.NewRequest(http.MethodGet, masterSrv.URL+"/api/containers/terminal?id=abc&target_node=worker:3958", nil)
+	badReq.Header.Set("Cookie", "token="+userToken)
+	badReq.Header.Set("Upgrade", "websocket")
+	badReq.Header.Set("Connection", "Upgrade")
+	badReq.Header.Set("Origin", "http://evil.example.com")
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("evil WS origin must be rejected with 403, got %d", badResp.StatusCode)
+	}
+
+	// 2. 同源 Master Origin 转发到 Worker 时应改写为 Worker 的 Origin
+	okReq, _ := http.NewRequest(http.MethodGet, masterSrv.URL+"/api/containers/terminal?id=abc&target_node=worker:3958", nil)
+	okReq.Header.Set("Cookie", "token="+userToken)
+	okReq.Header.Set("Origin", masterSrv.URL)
+	okResp, err := http.DefaultClient.Do(okReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	okResp.Body.Close()
+	if okResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", okResp.StatusCode)
+	}
+	if gotOrigin != "http://"+gotHost {
+		t.Fatalf("expected rewritten Origin %q, got %q", "http://"+gotHost, gotOrigin)
+	}
+}

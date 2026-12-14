@@ -42,6 +42,12 @@ func (r *Router) containerNodeProxy() gin.HandlerFunc {
 			})
 			return
 		}
+		// WebSocket 升级请求在 Master 侧先按 Master Host 校验浏览器 Origin，
+		// 防止跨站劫持；通过后再在 Director 中改写为目标 Worker Origin 供 Worker 侧校验。
+		if strings.EqualFold(c.GetHeader("Upgrade"), "websocket") && !ginWsUpgrader.CheckOrigin(c.Request) {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "WebSocket Origin 不被允许"})
+			return
+		}
 
 		address, err := r.app.NodeService.ProxyTarget(nodeID)
 		if err != nil {
@@ -69,6 +75,9 @@ func (r *Router) containerNodeProxy() gin.HandlerFunc {
 		proxy.Director = func(req *http.Request) {
 			originalDirector(req)
 			req.Host = target.Host
+			if req.Header.Get("Origin") != "" {
+				req.Header.Set("Origin", target.Scheme+"://"+target.Host)
+			}
 			req.Header.Del("X-Target-Node")
 			// 绝不把用户凭证转发给节点地址：注册地址由节点自报，
 			// 恶意节点可借此窃取管理员 JWT 进而控制 Master。
