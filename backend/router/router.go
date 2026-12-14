@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -203,6 +204,8 @@ func (r *Router) Register() {
 		apiAuth.GET("/settings/notify", r.handleNotifySettings)
 		apiAuth.POST("/settings/notify", r.handleNotifySettings)
 		apiAuth.POST("/settings/notify/test", r.handleNotifyTest)
+		apiAuth.GET("/settings/notify/history", r.handleNotifyHistory)
+		apiAuth.DELETE("/settings/notify/history", r.handleNotifyHistoryClear)
 		apiAuth.GET("/channels/wechat", r.handleWeChatStatus)
 		apiAuth.POST("/channels/wechat/qrcode", r.handleWeChatQRCode)
 		apiAuth.GET("/channels/wechat/qrcode/status", r.handleWeChatQRStatus)
@@ -229,6 +232,7 @@ func (r *Router) Register() {
 		{
 			nodeGroup.POST("/nodes/register", r.handleNodeRegister)
 			nodeGroup.POST("/nodes/heartbeat", r.handleNodeHeartbeat)
+			nodeGroup.POST("/nodes/events", r.handleNodeEvent)
 		}
 
 		apiAuth.POST("/containers/schedule", r.handleContainerSchedule)
@@ -547,10 +551,19 @@ func (r *Router) handleContainerAction(c *gin.Context) {
 	case "start":
 		err = r.app.ContainerService.StartContainer(ctx, reqBody.ContainerID)
 	case "stop":
+		if r.app.NotifyService != nil {
+			r.app.NotifyService.MarkExpectedStop(reqBody.ContainerID)
+		}
 		err = r.app.ContainerService.StopContainer(ctx, reqBody.ContainerID)
 	case "restart":
+		if r.app.NotifyService != nil {
+			r.app.NotifyService.MarkExpectedStop(reqBody.ContainerID)
+		}
 		err = r.app.ContainerService.RestartContainer(ctx, reqBody.ContainerID)
 	case "remove":
+		if r.app.NotifyService != nil {
+			r.app.NotifyService.MarkExpectedStop(reqBody.ContainerID)
+		}
 		err = r.app.ContainerService.RemoveContainer(ctx, reqBody.ContainerID, true)
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown action"})
@@ -2546,6 +2559,66 @@ func (r *Router) handleNotifyTest(c *gin.Context) {
 	if err := r.app.NotifyService.Test(c.Request.Context(), req.Token); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "success"})
+}
+
+func (r *Router) handleNotifyHistory(c *gin.Context) {
+	if r.app.NotifyService == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "通知服务不可用"})
+		return
+	}
+	limit := 50
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	records, err := r.app.NotifyService.History(limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, records)
+}
+
+func (r *Router) handleNotifyHistoryClear(c *gin.Context) {
+	if r.app.NotifyService == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "通知服务不可用"})
+		return
+	}
+	if err := r.app.NotifyService.ClearHistory(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "success"})
+}
+
+func (r *Router) handleNodeEvent(c *gin.Context) {
+	var ev service.ContainerAlertEvent
+	if err := c.ShouldBindJSON(&ev); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		return
+	}
+	authNodeID := c.GetString("node_id")
+	if authNodeID != "" {
+		if ev.NodeID != "" && ev.NodeID != authNodeID {
+			c.JSON(http.StatusForbidden, gin.H{"error": "节点认证身份与事件节点 ID 不一致"})
+			return
+		}
+		ev.NodeID = authNodeID
+	}
+	if ev.NodeID == r.app.NodeService.LocalNodeID() || strings.EqualFold(ev.NodeID, "master") {
+		c.JSON(http.StatusForbidden, gin.H{"error": "不允许伪造主节点容器事件"})
+		return
+	}
+	if r.app.NodeService != nil {
+		if node, ok := r.app.NodeService.GetNode(ev.NodeID); ok && node != nil && node.Name != "" {
+			ev.NodeName = node.Name
+		}
+	}
+	if r.app.NotifyService != nil {
+		r.app.NotifyService.HandleEvent(c.Request.Context(), ev)
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "success"})
 }

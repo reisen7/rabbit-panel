@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"rabbit-panel/repository"
 )
 
 const showdocPushHost = "https://push.showdoc.com.cn/server/api/push/"
@@ -33,23 +35,74 @@ type NotifyConfig struct {
 	CooldownMinutes int      `json:"cooldown_minutes"`
 }
 
-// NotifyService 保存通知绑定，并负责向 Showdoc 推送服务发测试消息。
+// NotifyService 保存通知绑定，评估容器异常事件并负责向 Showdoc 推送消息与落库历史。
 type NotifyService struct {
-	mu     sync.RWMutex
-	path   string
-	config NotifyConfig
-	client *http.Client
+	mu       sync.RWMutex
+	path     string
+	pushHost string
+	config   NotifyConfig
+	client   *http.Client
+
+	alertRepo repository.INotifyAlertRepository
+
+	stateMu          sync.Mutex
+	cooldowns        map[string]time.Time
+	dieHistory       map[string][]time.Time
+	lastDieAt        map[string]time.Time
+	recentOOM        map[string]time.Time
+	expectedStops    map[string]time.Time
+	activeAbnormal   map[string]map[string]bool
+	recoveryMinQuiet time.Duration
+	nowFunc          func() time.Time
 }
 
 // NewNotifyService 从 data/notify.json 读取绑定。文件不存在时使用默认规则。
 func NewNotifyService() *NotifyService {
 	service := &NotifyService{
-		path:   "./data/notify.json",
-		config: defaultNotifyConfig(),
-		client: &http.Client{Timeout: 15 * time.Second},
+		path:             "./data/notify.json",
+		pushHost:         showdocPushHost,
+		config:           defaultNotifyConfig(),
+		client:           &http.Client{Timeout: 15 * time.Second},
+		cooldowns:        make(map[string]time.Time),
+		dieHistory:       make(map[string][]time.Time),
+		lastDieAt:        make(map[string]time.Time),
+		recentOOM:        make(map[string]time.Time),
+		expectedStops:    make(map[string]time.Time),
+		activeAbnormal:   make(map[string]map[string]bool),
+		recoveryMinQuiet: 5 * time.Second,
+		nowFunc:          time.Now,
 	}
 	_ = service.load()
 	return service
+}
+
+// SetAlertRepository 注入告警历史仓储（SQLite）。
+func (s *NotifyService) SetAlertRepository(repo repository.INotifyAlertRepository) {
+	s.mu.Lock()
+	s.alertRepo = repo
+	s.mu.Unlock()
+}
+
+// History 返回最近推送的告警历史记录。
+func (s *NotifyService) History(limit int) ([]*repository.NotifyAlertRecord, error) {
+	s.mu.RLock()
+	repo := s.alertRepo
+	s.mu.RUnlock()
+	if repo == nil {
+		return []*repository.NotifyAlertRecord{}, nil
+	}
+	return repo.ListNotifyAlerts(limit)
+}
+
+// ClearHistory 清空告警历史记录。
+func (s *NotifyService) ClearHistory() error {
+	s.mu.RLock()
+	repo := s.alertRepo
+	s.mu.RUnlock()
+	if repo == nil {
+		return nil
+	}
+	return repo.ClearNotifyAlerts()
 }
 
 func defaultNotifyConfig() NotifyConfig {
@@ -132,7 +185,11 @@ func (s *NotifyService) push(ctx context.Context, token, title, content string) 
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, showdocPushHost+token, bytes.NewReader(payload))
+	host := s.pushHost
+	if host == "" {
+		host = showdocPushHost
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, host+token, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}

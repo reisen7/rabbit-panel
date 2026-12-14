@@ -55,6 +55,7 @@ type App struct {
 	AgentService        *service.AgentService
 	WeChatService       *service.WeChatService
 	NotifyService       *service.NotifyService
+	EventWatcher        *service.ContainerEventWatcher
 	NodeService         *service.NodeService
 	Scheduler           *service.Scheduler
 	UpdateService       *service.UpdateService
@@ -201,6 +202,18 @@ func (app *App) initServices() {
 	app.RegistryService = service.NewRegistryService(app.FileRepo)
 	app.DockerConfigService = service.NewDockerConfigService()
 	app.NotifyService = service.NewNotifyService()
+	app.NotifyService.SetAlertRepository(app.SQLiteRepo)
+	app.EventWatcher = service.NewContainerEventWatcher(
+		app.DockerRepo,
+		app.NotifyService,
+		app.Mode,
+		app.NodeID,
+		getEnv("NODE_NAME", ""),
+		getEnv("MASTER_URL", ""),
+		app.NodeScheme(),
+		app.NodeSecret,
+	)
+	app.EventWatcher.Start(app.Context())
 	app.AgentService = service.NewAgentService(app.SQLiteRepo, app.DockerRepo)
 	app.AgentService.UseRegistry(app.RegistryService)
 	app.AgentService.UseNodes(app.NodeService, app.NodeSecret)
@@ -240,6 +253,9 @@ func (app *App) Close(ctx context.Context) {
 	app.closeOnce.Do(func() {
 		if app.rootCancel != nil {
 			app.rootCancel()
+		}
+		if app.EventWatcher != nil {
+			app.EventWatcher.Stop(ctx)
 		}
 		if app.NodeService != nil {
 			app.NodeService.StopWorker(ctx)

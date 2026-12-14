@@ -198,6 +198,29 @@ func (r *SQLiteRepository) initTables() error {
 		return fmt.Errorf("创建镜像收藏表失败: %w", err)
 	}
 
+	// Notify alerts history table
+	_, err = r.db.Exec(`
+		CREATE TABLE IF NOT EXISTS notify_alerts (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			node_id TEXT NOT NULL DEFAULT '',
+			node_name TEXT NOT NULL DEFAULT '',
+			container_id TEXT NOT NULL DEFAULT '',
+			container_name TEXT NOT NULL,
+			event_type TEXT NOT NULL,
+			title TEXT NOT NULL,
+			content TEXT NOT NULL,
+			status TEXT NOT NULL,
+			error_message TEXT NOT NULL DEFAULT '',
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`)
+	if err != nil {
+		return fmt.Errorf("创建告警历史表失败: %w", err)
+	}
+	_, err = r.db.Exec(`CREATE INDEX IF NOT EXISTS idx_notify_alerts_created_at ON notify_alerts(created_at DESC)`)
+	if err != nil {
+		return fmt.Errorf("创建告警历史索引失败: %w", err)
+	}
+
 	return nil
 }
 

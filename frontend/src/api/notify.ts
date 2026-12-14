@@ -14,6 +14,20 @@ export interface NotifySettings {
   cooldown_minutes: number
 }
 
+export interface NotifyAlertRecord {
+  id: number
+  node_id: string
+  node_name: string
+  container_id: string
+  container_name: string
+  event_type: 'exit_nonzero' | 'unhealthy' | 'restart_storm' | 'recovery' | string
+  title: string
+  content: string
+  status: 'sent' | 'failed' | string
+  error_message?: string
+  created_at: string
+}
+
 export function getNotifySettings() {
   return request.get<NotifySettings>('/settings/notify')
 }
@@ -24,4 +38,12 @@ export function saveNotifySettings(data: NotifySettings) {
 
 export function testNotify(token: string) {
   return request.post('/settings/notify/test', { token }, { timeout: 20000 })
+}
+
+export function getNotifyHistory(limit = 50) {
+  return request.get<NotifyAlertRecord[]>('/settings/notify/history', { params: { limit } })
+}
+
+export function clearNotifyHistory() {
+  return request.delete('/settings/notify/history')
 }

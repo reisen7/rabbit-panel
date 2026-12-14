@@ -6,6 +6,7 @@ import (
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/api/types/volume"
@@ -57,6 +58,7 @@ type IDockerRepository interface {
 	Info(ctx context.Context) (types.Info, error)
 	ServerVersion(ctx context.Context) (types.Version, error)
 	DiskUsage(ctx context.Context, opts types.DiskUsageOptions) (types.DiskUsage, error)
+	Events(ctx context.Context, opts types.EventsOptions) (<-chan events.Message, <-chan error)
 
 	// === Container File Operations ===
 	ContainerStats(ctx context.Context, containerID string, stream bool) (types.ContainerStats, error)
@@ -218,6 +220,10 @@ func (r *DockerRepository) ServerVersion(ctx context.Context) (types.Version, er
 
 func (r *DockerRepository) DiskUsage(ctx context.Context, opts types.DiskUsageOptions) (types.DiskUsage, error) {
 	return r.client.DiskUsage(ctx, opts)
+}
+
+func (r *DockerRepository) Events(ctx context.Context, opts types.EventsOptions) (<-chan events.Message, <-chan error) {
+	return r.client.Events(ctx, opts)
 }
 
 // === Container File Operations ===
