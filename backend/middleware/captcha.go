@@ -51,11 +51,9 @@ func InitCaptcha(length int, timeout time.Duration) {
 	})
 }
 
-// GetCaptchaManager 获取默认验证码管理器
+// GetCaptchaManager 获取默认验证码管理器（通过 sync.Once 保证并发初始化无数据竞争）
 func GetCaptchaManager() *CaptchaManager {
-	if defaultCaptchaManager == nil {
-		InitCaptcha(4, 5*time.Minute)
-	}
+	InitCaptcha(4, 5*time.Minute)
 	return defaultCaptchaManager
 }
 
@@ -98,11 +96,23 @@ func (m *CaptchaManager) Generate() (string, string, error) {
 	}
 	captchaID := base64.URLEncoding.EncodeToString(idBytes)
 
-	// 存储
+	// 存储（对表大小设上限，防止极端请求把低内存设备撑爆）
+	const maxCaptchaEntries = 50000
 	m.Lock()
+	now := time.Now()
+	if len(m.codes) >= maxCaptchaEntries {
+		for k, v := range m.codes {
+			if now.After(v.ExpireAt) {
+				delete(m.codes, k)
+			}
+		}
+		if len(m.codes) >= maxCaptchaEntries {
+			m.codes = make(map[string]*CaptchaCode)
+		}
+	}
 	m.codes[captchaID] = &CaptchaCode{
 		Code:     codeStr,
-		ExpireAt: time.Now().Add(m.timeout),
+		ExpireAt: now.Add(m.timeout),
 	}
 	m.Unlock()
 

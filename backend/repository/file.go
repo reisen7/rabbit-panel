@@ -200,14 +200,33 @@ func (r *FileRepository) DeleteComposeProject(name string) error {
 
 // === Registry Operations ===
 
-// LoadRegistries 加载仓库列表
+func cloneRegistriesMap(src map[string]*RegistryRecord) map[string]*RegistryRecord {
+	cloned := make(map[string]*RegistryRecord, len(src))
+	for k, v := range src {
+		if v == nil {
+			continue
+		}
+		cp := *v
+		cloned[k] = &cp
+	}
+	return cloned
+}
+
+// LoadRegistries 加载仓库列表（返回深拷贝，避免调用方并发读写内部缓存 map 触发 runtime panic）
 func (r *FileRepository) LoadRegistries() (map[string]*RegistryRecord, error) {
 	r.registriesLock.RLock()
 	if r.registries != nil {
-		defer r.registriesLock.RUnlock()
-		return r.registries, nil
+		snapshot := cloneRegistriesMap(r.registries)
+		r.registriesLock.RUnlock()
+		return snapshot, nil
 	}
 	r.registriesLock.RUnlock()
+
+	r.registriesLock.Lock()
+	defer r.registriesLock.Unlock()
+	if r.registries != nil {
+		return cloneRegistriesMap(r.registries), nil
+	}
 
 	// Ensure data directory exists
 	dir := filepath.Dir(r.registriesFile)
@@ -218,11 +237,8 @@ func (r *FileRepository) LoadRegistries() (map[string]*RegistryRecord, error) {
 	data, err := os.ReadFile(r.registriesFile)
 	if err != nil {
 		if os.IsNotExist(err) {
-			registries := make(map[string]*RegistryRecord)
-			r.registriesLock.Lock()
-			r.registries = registries
-			r.registriesLock.Unlock()
-			return registries, nil
+			r.registries = make(map[string]*RegistryRecord)
+			return make(map[string]*RegistryRecord), nil
 		}
 		return nil, err
 	}
@@ -233,23 +249,28 @@ func (r *FileRepository) LoadRegistries() (map[string]*RegistryRecord, error) {
 	if err := json.Unmarshal(data, &registries); err != nil {
 		return nil, err
 	}
+	if registries == nil {
+		registries = make(map[string]*RegistryRecord)
+	}
 
-	r.registriesLock.Lock()
 	r.registries = registries
-	r.registriesLock.Unlock()
-
-	return registries, nil
+	return cloneRegistriesMap(r.registries), nil
 }
 
-// SaveRegistries 保存仓库列表（含仓库密码，原子写入并限制 0600 权限）
+// SaveRegistries 保存仓库列表（含仓库密码，加锁串行化落盘与缓存更新，原子写入并限制 0600 权限）
 func (r *FileRepository) SaveRegistries(registries map[string]*RegistryRecord) error {
+	snapshot := cloneRegistriesMap(registries)
+
+	r.registriesLock.Lock()
+	defer r.registriesLock.Unlock()
+
 	// Ensure data directory exists
 	dir := filepath.Dir(r.registriesFile)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 
-	data, err := json.MarshalIndent(registries, "", "  ")
+	data, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -258,35 +279,36 @@ func (r *FileRepository) SaveRegistries(registries map[string]*RegistryRecord) e
 		return err
 	}
 
-	r.registriesLock.Lock()
-	r.registries = registries
-	r.registriesLock.Unlock()
-
+	r.registries = snapshot
 	return nil
 }
 
-// LoadUpdateSettings loads persisted update settings.
+// LoadUpdateSettings loads persisted update settings (always returns a copy).
 func (r *FileRepository) LoadUpdateSettings() (*UpdateSettingsRecord, error) {
 	r.updateLock.RLock()
 	if r.updateSettings != nil {
-		defer r.updateLock.RUnlock()
 		copied := *r.updateSettings
+		r.updateLock.RUnlock()
 		return &copied, nil
 	}
 	r.updateLock.RUnlock()
 
+	r.updateLock.Lock()
+	defer r.updateLock.Unlock()
+	if r.updateSettings != nil {
+		copied := *r.updateSettings
+		return &copied, nil
+	}
+
 	dir := filepath.Dir(r.updateFile)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
 
 	data, err := os.ReadFile(r.updateFile)
 	if err != nil {
 		if os.IsNotExist(err) {
-			settings := &UpdateSettingsRecord{}
-			r.updateLock.Lock()
-			r.updateSettings = settings
-			r.updateLock.Unlock()
+			r.updateSettings = &UpdateSettingsRecord{}
 			return &UpdateSettingsRecord{}, nil
 		}
 		return nil, err
@@ -297,21 +319,28 @@ func (r *FileRepository) LoadUpdateSettings() (*UpdateSettingsRecord, error) {
 		return nil, err
 	}
 
-	r.updateLock.Lock()
-	r.updateSettings = &settings
-	r.updateLock.Unlock()
-
-	return &settings, nil
+	stored := settings
+	r.updateSettings = &stored
+	copied := settings
+	return &copied, nil
 }
 
-// SaveUpdateSettings persists update settings.
+// SaveUpdateSettings persists update settings (serialized under lock).
 func (r *FileRepository) SaveUpdateSettings(settings *UpdateSettingsRecord) error {
+	var copied UpdateSettingsRecord
+	if settings != nil {
+		copied = *settings
+	}
+
+	r.updateLock.Lock()
+	defer r.updateLock.Unlock()
+
 	dir := filepath.Dir(r.updateFile)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 
-	data, err := json.MarshalIndent(settings, "", "  ")
+	data, err := json.MarshalIndent(&copied, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -320,11 +349,8 @@ func (r *FileRepository) SaveUpdateSettings(settings *UpdateSettingsRecord) erro
 		return err
 	}
 
-	copied := *settings
-	r.updateLock.Lock()
-	r.updateSettings = &copied
-	r.updateLock.Unlock()
-
+	stored := copied
+	r.updateSettings = &stored
 	return nil
 }
 

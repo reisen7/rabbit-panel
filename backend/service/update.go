@@ -142,7 +142,8 @@ type UpdateService struct {
 	httpClient     *http.Client
 	downloadClient *http.Client
 	updateDir      string
-	mu             sync.Mutex
+	mu             sync.Mutex // 外层操作锁：串行化 PrepareUpdate / ApplyPreparedUpdate
+	stateMu        sync.Mutex // 内层状态锁：串行化所有 settings/state/result 读写（锁序严格为 mu -> stateMu）
 
 	manifestMu           sync.Mutex
 	manifestCache        *manifestCacheEntry
@@ -258,10 +259,13 @@ func (s *UpdateService) DetectDeployConfig() DeployConfig {
 }
 
 func (s *UpdateService) Check(ctx context.Context, force bool) (*UpdateCheckResult, error) {
+	s.stateMu.Lock()
 	if err := s.reconcileUpdateArtifacts(); err != nil {
+		s.stateMu.Unlock()
 		return nil, err
 	}
 	settings, err := s.loadSettings()
+	s.stateMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -294,12 +298,22 @@ func (s *UpdateService) Check(ctx context.Context, force bool) (*UpdateCheckResu
 	deploy := s.DetectDeployConfig()
 	currentVersion := normalizeVersion(s.buildInfo.Version)
 	latestVersion := normalizeVersion(manifest.Version)
+
+	s.stateMu.Lock()
+	// 重新加载最新配置，避免覆盖 getManifest 期间并发发生的更新状态变更
+	settings, err = s.loadSettings()
+	if err != nil {
+		s.stateMu.Unlock()
+		return nil, err
+	}
 	if deploy.Mode == "docker" {
 		if updated, err := s.reconcileDockerUpdateStatus(settings, currentVersion, latestVersion); err != nil {
+			s.stateMu.Unlock()
 			return nil, err
 		} else if updated {
 			settings, err = s.loadSettings()
 			if err != nil {
+				s.stateMu.Unlock()
 				return nil, err
 			}
 		}
@@ -320,8 +334,7 @@ func (s *UpdateService) Check(ctx context.Context, force bool) (*UpdateCheckResu
 	if err := s.saveSettings(settings); err != nil {
 		log.Printf("save update settings failed: %v", err)
 	}
-
-	return &UpdateCheckResult{
+	result := &UpdateCheckResult{
 		CurrentVersion:   s.buildInfo.Version,
 		CurrentCommit:    s.buildInfo.Commit,
 		CurrentBuildTime: s.buildInfo.BuildTime,
@@ -340,10 +353,16 @@ func (s *UpdateService) Check(ctx context.Context, force bool) (*UpdateCheckResu
 		LastUpdateTime:   settings.LastUpdateTime,
 		LastUpdateStatus: settings.LastUpdateStatus,
 		LastUpdateError:  settings.LastUpdateError,
-	}, nil
+	}
+	s.stateMu.Unlock()
+
+	return result, nil
 }
 
 func (s *UpdateService) IgnoreVersion(version string) error {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+
 	settings, err := s.loadSettings()
 	if err != nil {
 		return err
@@ -353,6 +372,9 @@ func (s *UpdateService) IgnoreVersion(version string) error {
 }
 
 func (s *UpdateService) ClearIgnoredVersion() error {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+
 	settings, err := s.loadSettings()
 	if err != nil {
 		return err
@@ -362,6 +384,9 @@ func (s *UpdateService) ClearIgnoredVersion() error {
 }
 
 func (s *UpdateService) ClearUpdateState() error {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+
 	if err := s.reconcileExternalUpdateResult(); err != nil {
 		return err
 	}
@@ -394,38 +419,52 @@ func (s *UpdateService) PrepareUpdate(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.stateMu.Lock()
 	if err := s.ensureUpdateDir(); err != nil {
+		s.stateMu.Unlock()
 		return err
 	}
 	if err := s.reconcileUpdateArtifacts(); err != nil {
+		s.stateMu.Unlock()
 		return err
 	}
 
 	deploy := s.DetectDeployConfig()
 	if deploy.Mode == "docker" && !canUpdate(deploy) {
+		s.stateMu.Unlock()
 		return errors.New("current Docker deployment uses a fixed image tag; switch to latest or update manually")
 	}
 	if deploy.Mode != "docker" && deploy.Mode != "binary" {
+		s.stateMu.Unlock()
 		return errors.New("unsupported deploy mode for update")
 	}
 	activeState, active := s.readRuntimeUpdateState()
 	if active && (activeState.Status == "running" || activeState.Status == "applying") {
+		s.stateMu.Unlock()
 		return errors.New("an update task is already running")
 	}
+	s.stateMu.Unlock()
 
 	if deploy.Mode == "binary" {
 		manifest, err := s.fetchManifestForUpdate(ctx)
 		if err != nil {
 			return err
 		}
+		s.stateMu.Lock()
+		defer s.stateMu.Unlock()
 		return s.prepareBinaryUpdate(ctx, manifest, deploy)
 	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 	return s.startDockerUpdate(deploy)
 }
 
 func (s *UpdateService) ApplyPreparedUpdate() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 
 	if err := s.ensureUpdateDir(); err != nil {
 		return err
@@ -488,6 +527,9 @@ func (s *UpdateService) ApplyPreparedUpdate() error {
 }
 
 func (s *UpdateService) GetTaskStatus() (*UpdateTaskStatus, error) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+
 	if err := s.reconcileUpdateArtifacts(); err != nil {
 		return nil, err
 	}
@@ -557,6 +599,12 @@ func (s *UpdateService) saveSettings(settings *UpdateSettings) error {
 }
 
 func (s *UpdateService) updateStatus(status, errMsg string) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.updateStatusLocked(status, errMsg)
+}
+
+func (s *UpdateService) updateStatusLocked(status, errMsg string) {
 	settings, err := s.loadSettings()
 	if err != nil {
 		log.Printf("load update settings failed: %v", err)
@@ -591,20 +639,37 @@ func (s *UpdateService) getManifest(ctx context.Context, force bool) (*UpdateMan
 	s.manifestInflight = fetch
 	s.manifestMu.Unlock()
 
+	var (
+		manifest *UpdateManifest
+		err      error
+		finished bool
+	)
+	defer func() {
+		if !finished {
+			fetch.err = errors.New("manifest fetch aborted unexpectedly")
+		}
+		// 先在锁内清理 manifestInflight 并写入缓存，再 close(fetch.done) 唤醒等待者，
+		// 避免 panic 或竞态导致等待者永久阻塞或二次命中陈旧 inflight。
+		s.manifestMu.Lock()
+		if s.manifestInflight == fetch {
+			s.manifestInflight = nil
+		}
+		if finished {
+			ttl := s.manifestFailureTTL
+			if err == nil {
+				ttl = s.manifestSuccessTTL
+			}
+			s.manifestCache = &manifestCacheEntry{manifest: manifest, err: err, expiresAt: time.Now().Add(ttl)}
+		}
+		s.manifestMu.Unlock()
+		close(fetch.done)
+	}()
+
 	fetchCtx, cancel := context.WithTimeout(context.Background(), s.manifestFetchTimeout)
-	manifest, err := s.fetchManifest(fetchCtx)
+	manifest, err = s.fetchManifest(fetchCtx)
 	cancel()
 	fetch.manifest, fetch.err = manifest, err
-	close(fetch.done)
-
-	s.manifestMu.Lock()
-	s.manifestInflight = nil
-	ttl := s.manifestFailureTTL
-	if err == nil {
-		ttl = s.manifestSuccessTTL
-	}
-	s.manifestCache = &manifestCacheEntry{manifest: manifest, err: err, expiresAt: time.Now().Add(ttl)}
-	s.manifestMu.Unlock()
+	finished = true
 
 	return manifest, err
 }
@@ -768,14 +833,18 @@ func (s *UpdateService) prepareBinaryUpdate(ctx context.Context, manifest *Updat
 		defer cancel()
 
 		if err := s.downloadBinaryWithProgress(downloadCtx, assetURL, downloadPath, expectedSHA); err != nil {
-			s.updateStatus("failed", err.Error())
+			s.stateMu.Lock()
+			s.updateStatusLocked("failed", err.Error())
 			s.clearRuntimeUpdateState()
+			s.stateMu.Unlock()
 			return
 		}
 
+		s.stateMu.Lock()
+		defer s.stateMu.Unlock()
 		nextSettings, err := s.loadSettings()
 		if err != nil {
-			s.updateStatus("failed", err.Error())
+			s.updateStatusLocked("failed", err.Error())
 			return
 		}
 		nextSettings.PreparedBinaryPath = downloadPath
@@ -785,7 +854,7 @@ func (s *UpdateService) prepareBinaryUpdate(ctx context.Context, manifest *Updat
 		nextSettings.LastUpdateError = ""
 		nextSettings.LastUpdateTime = time.Now().Format(time.RFC3339)
 		if err := s.saveSettings(nextSettings); err != nil {
-			s.updateStatus("failed", err.Error())
+			s.updateStatusLocked("failed", err.Error())
 			s.clearRuntimeUpdateState()
 			return
 		}
@@ -839,7 +908,7 @@ echo "docker update completed"
 		return err
 	}
 
-	s.updateStatus("running", "")
+	s.updateStatusLocked("running", "")
 	s.writeRuntimeUpdateState(runtimeUpdateState{
 		Status:         "running",
 		Stage:          "recreating",
@@ -850,7 +919,7 @@ echo "docker update completed"
 	})
 	cmd := exec.Command("nohup", "sh", scriptPath)
 	if err := cmd.Start(); err != nil {
-		s.updateStatus("failed", err.Error())
+		s.updateStatusLocked("failed", err.Error())
 		s.clearRuntimeUpdateState()
 		return err
 	}
@@ -878,7 +947,7 @@ func (s *UpdateService) applyBinaryUpdate(preparedPath string, deploy DeployConf
 		return err
 	}
 
-	s.updateStatus("applying", "")
+	s.updateStatusLocked("applying", "")
 	s.writeRuntimeUpdateState(runtimeUpdateState{
 		Status:             "applying",
 		Stage:              "applying",
@@ -891,7 +960,7 @@ func (s *UpdateService) applyBinaryUpdate(preparedPath string, deploy DeployConf
 		OwnerPID:           os.Getpid(),
 	})
 	if err := startDetachedUpdateScript(scriptPath); err != nil {
-		s.updateStatus("failed", err.Error())
+		s.updateStatusLocked("failed", err.Error())
 		s.clearRuntimeUpdateState()
 		return err
 	}
@@ -1205,13 +1274,17 @@ func applyDownloadProxy(rawURL, proxy string) string {
 
 func (s *UpdateService) watchProcess(cmd *exec.Cmd) {
 	if err := cmd.Wait(); err != nil {
-		s.updateStatus("failed", err.Error())
+		s.stateMu.Lock()
+		s.updateStatusLocked("failed", err.Error())
 		s.clearRuntimeUpdateState()
+		s.stateMu.Unlock()
 		return
 	}
-	s.updateStatus("success", "")
+	s.stateMu.Lock()
+	s.updateStatusLocked("success", "")
 	_ = os.Remove(s.updateLogPath())
 	s.clearRuntimeUpdateState()
+	s.stateMu.Unlock()
 }
 
 func detectContainerMode() string {

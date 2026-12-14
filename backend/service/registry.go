@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/docker/docker/api/types"
@@ -19,6 +20,7 @@ import (
 // RegistryService 镜像仓库服务
 type RegistryService struct {
 	fileRepo repository.IFileRepository
+	mu       sync.Mutex
 }
 
 // NewRegistryService 创建仓库服务
@@ -44,44 +46,49 @@ func (s *RegistryService) ListRegistries() ([]*repository.RegistryRecord, error)
 
 // SaveRegistry 创建或更新仓库。密码留空时保留原密码；地址变更时删掉旧记录。
 func (s *RegistryService) SaveRegistry(r *repository.RegistryRecord, previousURL string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	registries, err := s.fileRepo.LoadRegistries()
 	if err != nil {
 		return err
 	}
 
-	r.URL = strings.TrimSpace(r.URL)
+	rec := *r
+	rec.URL = strings.TrimSpace(rec.URL)
 	previousURL = strings.TrimSpace(previousURL)
-	if existing, ok := registries[r.URL]; ok {
-		if r.Password == "" {
-			r.Password = existing.Password
+	if existing, ok := registries[rec.URL]; ok {
+		if rec.Password == "" {
+			rec.Password = existing.Password
 		}
-		if r.CreatedAt == "" {
-			r.CreatedAt = existing.CreatedAt
+		if rec.CreatedAt == "" {
+			rec.CreatedAt = existing.CreatedAt
 		}
 	}
 	obsolete := ""
-	if previousURL != "" && previousURL != r.URL {
+	if previousURL != "" && previousURL != rec.URL {
 		if existing, ok := registries[previousURL]; ok {
-			if r.Password == "" {
-				r.Password = existing.Password
+			if rec.Password == "" {
+				rec.Password = existing.Password
 			}
-			if r.CreatedAt == "" {
-				r.CreatedAt = existing.CreatedAt
+			if rec.CreatedAt == "" {
+				rec.CreatedAt = existing.CreatedAt
 			}
 		}
 		delete(registries, previousURL)
 		obsolete = previousURL
 	}
-	if r.ID == "" {
-		r.ID = r.URL
+	if rec.ID == "" {
+		rec.ID = rec.URL
 	}
 	now := time.Now().Format(time.RFC3339)
-	if r.CreatedAt == "" {
-		r.CreatedAt = now
+	if rec.CreatedAt == "" {
+		rec.CreatedAt = now
 	}
-	r.UpdatedAt = now
+	rec.UpdatedAt = now
+	*r = rec
 
-	registries[r.URL] = r
+	registries[rec.URL] = &rec
 	if err := s.fileRepo.SaveRegistries(registries); err != nil {
 		return err
 	}
@@ -96,15 +103,19 @@ func (s *RegistryService) CreateRegistry(r *repository.RegistryRecord) error {
 
 // DeleteRegistry 删除仓库
 func (s *RegistryService) DeleteRegistry(rawURL string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	registries, err := s.fileRepo.LoadRegistries()
 	if err != nil {
 		return err
 	}
-	delete(registries, strings.TrimSpace(rawURL))
+	trimmed := strings.TrimSpace(rawURL)
+	delete(registries, trimmed)
 	if err := s.fileRepo.SaveRegistries(registries); err != nil {
 		return err
 	}
-	s.syncDockerCLIAuth(registries, strings.TrimSpace(rawURL))
+	s.syncDockerCLIAuth(registries, trimmed)
 	return nil
 }
 

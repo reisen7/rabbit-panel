@@ -177,32 +177,50 @@ func (s *NodeService) LocalNodeID() string {
 	return s.nodeID
 }
 
+func cloneNodeInfo(n *model.NodeInfo) *model.NodeInfo {
+	if n == nil {
+		return nil
+	}
+	cp := *n
+	if !cp.LastSeen.IsZero() {
+		cp.LastSeenStr = cp.LastSeen.Format("2006-01-02 15:04:05")
+	}
+	if n.Labels != nil {
+		cp.Labels = make(map[string]string, len(n.Labels))
+		for k, v := range n.Labels {
+			cp.Labels[k] = v
+		}
+	}
+	return &cp
+}
+
 // RegisterNode 注册节点
 func (s *NodeService) RegisterNode(node *model.NodeInfo) {
 	if node == nil {
 		return
 	}
+	stored := cloneNodeInfo(node)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// 防护：Master 模式下禁止 Worker 注册覆盖 Master 自身条目，防止劫持调度与代理目标
-	if s.mode == model.ModeMaster && node.Mode == model.ModeWorker &&
-		(node.ID == s.nodeID || strings.EqualFold(node.ID, "master")) {
+	if s.mode == model.ModeMaster && stored.Mode == model.ModeWorker &&
+		(stored.ID == s.nodeID || strings.EqualFold(stored.ID, "master")) {
 		return
 	}
-	node.LastSeen = time.Now()
-	node.Status = model.NodeStatusOnline
+	stored.LastSeen = time.Now()
+	stored.Status = model.NodeStatusOnline
 	// 节点 ID = hostname:port，同一台机器换端口重启会产生新 ID。
 	// 注册时把同主机名且已离线的旧 Worker 条目清掉，避免一台机器堆多个节点。
-	if node.Mode == model.ModeWorker {
-		host := nodeHostOnly(node.ID)
+	if stored.Mode == model.ModeWorker {
+		host := nodeHostOnly(stored.ID)
 		for id, n := range s.nodes {
-			if id != node.ID && id != s.nodeID && n.Mode == model.ModeWorker &&
+			if id != stored.ID && id != s.nodeID && n.Mode == model.ModeWorker &&
 				n.Status != model.NodeStatusOnline && nodeHostOnly(id) == host {
 				delete(s.nodes, id)
 			}
 		}
 	}
-	s.nodes[node.ID] = node
+	s.nodes[stored.ID] = stored
 }
 
 // nodeHostOnly 取节点 ID 的主机名部分（ID 形如 "hostname:port"）
@@ -229,7 +247,7 @@ func (s *NodeService) UpdateHeartbeat(nodeID string, resources model.SystemStats
 	node.Status = model.NodeStatusOnline
 }
 
-// GetAllNodes 获取所有节点
+// GetAllNodes 获取所有节点（返回结构体副本，避免读锁下写入及返回内部指针产生竞态）
 func (s *NodeService) GetAllNodes() []*model.NodeInfo {
 	s.ensureLocalNode()
 	s.refreshNodeStatus()
@@ -237,8 +255,7 @@ func (s *NodeService) GetAllNodes() []*model.NodeInfo {
 	defer s.mu.RUnlock()
 	result := make([]*model.NodeInfo, 0, len(s.nodes))
 	for _, n := range s.nodes {
-		n.LastSeenStr = n.LastSeen.Format("2006-01-02 15:04:05")
-		result = append(result, n)
+		result = append(result, cloneNodeInfo(n))
 	}
 	// map 遍历顺序随机，排序保证每次刷新列表顺序稳定：主节点在前，其余按名称/ID 排序
 	sort.Slice(result, func(i, j int) bool {
@@ -290,15 +307,13 @@ func (s *NodeService) FindNode(hint string) (*model.NodeInfo, error) {
 	defer s.mu.RUnlock()
 
 	if n, ok := s.nodes[hint]; ok {
-		cp := *n
-		return &cp, nil
+		return cloneNodeInfo(n), nil
 	}
 	var matches []*model.NodeInfo
 	for _, n := range s.nodes {
 		if strings.EqualFold(n.Name, hint) || strings.EqualFold(n.ID, hint) ||
 			strings.EqualFold(n.Address, hint) || strings.EqualFold(stripNodeScheme(n.Address), hint) {
-			cp := *n
-			matches = append(matches, &cp)
+			matches = append(matches, cloneNodeInfo(n))
 		}
 	}
 	if len(matches) == 1 {
@@ -322,15 +337,15 @@ func (s *NodeService) FindNode(hint string) (*model.NodeInfo, error) {
 	return nil, fmt.Errorf("节点不存在: %s。可用节点: %s", hint, strings.Join(names, "、"))
 }
 
-// GetNode 获取单个节点
+// GetNode 获取单个节点（返回副本，避免读锁下写入与指针逃逸）
 func (s *NodeService) GetNode(nodeID string) (*model.NodeInfo, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	node, ok := s.nodes[nodeID]
-	if ok {
-		node.LastSeenStr = node.LastSeen.Format("2006-01-02 15:04:05")
+	if !ok {
+		return nil, false
 	}
-	return node, ok
+	return cloneNodeInfo(node), true
 }
 
 // RemoveNode 移除节点
@@ -340,7 +355,7 @@ func (s *NodeService) RemoveNode(nodeID string) {
 	delete(s.nodes, nodeID)
 }
 
-// SelectBestNode 选择最佳节点（CPU 和内存负载最低）
+// SelectBestNode 选择最佳节点（CPU 和内存负载最低，返回副本）
 func (s *NodeService) SelectBestNode() (*model.NodeInfo, error) {
 	s.ensureLocalNode()
 	s.refreshNodeStatus()
@@ -361,7 +376,7 @@ func (s *NodeService) SelectBestNode() (*model.NodeInfo, error) {
 	if best == nil {
 		return nil, ErrNoAvailableNodes
 	}
-	return best, nil
+	return cloneNodeInfo(best), nil
 }
 
 // GetMode 获取运行模式

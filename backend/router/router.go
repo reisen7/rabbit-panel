@@ -593,7 +593,7 @@ func (r *Router) handleContainerRun(c *gin.Context) {
 		return
 	}
 
-	ctx := context.Background()
+	ctx := c.Request.Context()
 
 	// Pull image if needed
 	_, _, err := r.app.DockerRepo.ImageInspectWithRaw(ctx, reqBody.Image)
@@ -603,7 +603,8 @@ func (r *Router) handleContainerRun(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("拉取镜像失败: %v", err)})
 			return
 		}
-		io.Copy(io.Discard, reader)
+		_, _ = io.Copy(io.Discard, reader)
+		_ = reader.Close()
 	}
 
 	// Build container config
@@ -710,7 +711,7 @@ func (r *Router) handleContainerRunStream(c *gin.Context) {
 		flusher.Flush()
 	}
 
-	ctx := context.Background()
+	ctx := c.Request.Context()
 
 	// Check image
 	sendLog("检查本地镜像...")
@@ -722,24 +723,35 @@ func (r *Router) handleContainerRunStream(c *gin.Context) {
 			sendError(fmt.Sprintf("拉取镜像失败: %v", err))
 			return
 		}
-		decoder := json.NewDecoder(reader)
-		for {
-			var status struct {
-				Status   string `json:"status"`
-				Progress string `json:"progress"`
-				ID       string `json:"id"`
-			}
-			if err := decoder.Decode(&status); err != nil {
-				if err == io.EOF {
-					break
+		pullErr := func() error {
+			defer reader.Close()
+			decoder := json.NewDecoder(reader)
+			for {
+				var status struct {
+					Status   string `json:"status"`
+					Progress string `json:"progress"`
+					ID       string `json:"id"`
+					Error    string `json:"error"`
 				}
-				continue
+				if err := decoder.Decode(&status); err != nil {
+					if err == io.EOF {
+						return nil
+					}
+					return err
+				}
+				if status.Error != "" {
+					return fmt.Errorf("%s", status.Error)
+				}
+				if status.Progress != "" {
+					sendLog(fmt.Sprintf("%s: %s %s", status.ID, status.Status, status.Progress))
+				} else if status.Status != "" {
+					sendLog(status.Status)
+				}
 			}
-			if status.Progress != "" {
-				sendLog(fmt.Sprintf("%s: %s %s", status.ID, status.Status, status.Progress))
-			} else if status.Status != "" {
-				sendLog(status.Status)
-			}
+		}()
+		if pullErr != nil {
+			sendError(fmt.Sprintf("拉取镜像失败: %v", pullErr))
+			return
 		}
 		sendLog("镜像拉取完成")
 	} else {
@@ -785,7 +797,11 @@ func (r *Router) handleContainerRunStream(c *gin.Context) {
 		sendError(fmt.Sprintf("创建容器失败: %v", err))
 		return
 	}
-	sendLog(fmt.Sprintf("容器已创建，ID: %s", resp.ID[:12]))
+	shortID := resp.ID
+	if len(shortID) > 12 {
+		shortID = shortID[:12]
+	}
+	sendLog(fmt.Sprintf("容器已创建，ID: %s", shortID))
 
 	sendLog("启动容器...")
 	if err := r.app.DockerRepo.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
@@ -796,7 +812,7 @@ func (r *Router) handleContainerRunStream(c *gin.Context) {
 
 	sendLog("容器启动成功！")
 	r.app.CacheRepo.InvalidateContainers()
-	sendSuccess(resp.ID[:12])
+	sendSuccess(shortID)
 }
 
 func (r *Router) handleContainerRunRaw(c *gin.Context) {
@@ -837,22 +853,29 @@ func (r *Router) handleContainerRunRaw(c *gin.Context) {
 		return
 	}
 
+	var writeMu sync.Mutex
 	sendLog := func(msg string) {
+		writeMu.Lock()
 		sseWriteJSON(c.Writer, flusher, gin.H{"type": "log", "message": msg})
 		flusher.Flush()
+		writeMu.Unlock()
 	}
 	sendError := func(msg string) {
+		writeMu.Lock()
 		sseWriteJSON(c.Writer, flusher, gin.H{"type": "error", "message": msg})
 		flusher.Flush()
+		writeMu.Unlock()
 	}
 	sendSuccess := func(id string) {
+		writeMu.Lock()
 		sseWriteJSON(c.Writer, flusher, gin.H{"type": "success", "id": id})
 		flusher.Flush()
+		writeMu.Unlock()
 	}
 
 	sendLog(fmt.Sprintf("执行命令: %s", cmd))
 
-	execCmd := exec.Command(args[0], args[1:]...)
+	execCmd := exec.CommandContext(c.Request.Context(), args[0], args[1:]...)
 
 	stdout, err := execCmd.StdoutPipe()
 	if err != nil {
@@ -870,27 +893,42 @@ func (r *Router) handleContainerRunRaw(c *gin.Context) {
 		return
 	}
 
-	var containerID string
+	var (
+		idMu        sync.Mutex
+		containerID string
+		wg          sync.WaitGroup
+	)
+	wg.Add(2)
 	go func() {
+		defer wg.Done()
 		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for scanner.Scan() {
 			line := scanner.Text()
 			if len(line) == 64 || len(line) == 12 {
-				containerID = line
-				if len(containerID) > 12 {
-					containerID = containerID[:12]
+				id := line
+				if len(id) > 12 {
+					id = id[:12]
 				}
+				idMu.Lock()
+				containerID = id
+				idMu.Unlock()
 			}
 			sendLog(line)
 		}
 	}()
 
 	go func() {
+		defer wg.Done()
 		scanner := bufio.NewScanner(stderr)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for scanner.Scan() {
 			sendLog(scanner.Text())
 		}
 	}()
+
+	// 按 os/exec 契约：必须等待所有 StdoutPipe/StderrPipe 读完后再调用 Wait()
+	wg.Wait()
 
 	if err := execCmd.Wait(); err != nil {
 		sendError(fmt.Sprintf("命令执行失败: %v", err))
@@ -898,8 +936,11 @@ func (r *Router) handleContainerRunRaw(c *gin.Context) {
 	}
 
 	r.app.CacheRepo.InvalidateContainers()
-	if containerID != "" {
-		sendSuccess(containerID)
+	idMu.Lock()
+	cid := containerID
+	idMu.Unlock()
+	if cid != "" {
+		sendSuccess(cid)
 	} else {
 		sendSuccess("completed")
 	}
@@ -2624,7 +2665,8 @@ func (r *Router) handleContainerTerminalWS(c *gin.Context) {
 	}
 	defer conn.Close()
 
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
 	shell := r.detectShell(ctx, containerID)
 
 	execID, err := r.app.DockerRepo.ContainerExecCreate(ctx, containerID, types.ExecConfig{
@@ -2644,23 +2686,40 @@ func (r *Router) handleContainerTerminalWS(c *gin.Context) {
 		conn.WriteMessage(ws.TextMessage, []byte("\r\nError: "+err.Error()+"\r\n"))
 		return
 	}
-	defer hijackedResp.Close()
 
-	done := make(chan struct{})
+	var (
+		closeOnce sync.Once
+		wsWriteMu sync.Mutex
+		wg        sync.WaitGroup
+	)
+	// 任一方向出错/断开时双向关闭连接，确保两个协程都能立刻退出，杜绝 goroutine 与 FD 泄漏
+	cleanup := func() {
+		closeOnce.Do(func() {
+			cancel()
+			hijackedResp.Close()
+			_ = conn.Close()
+		})
+	}
+	defer cleanup()
 
+	wg.Add(2)
 	go func() {
-		defer close(done)
+		defer wg.Done()
+		defer cleanup()
 		buf := make([]byte, 4096)
 		for {
 			n, err := hijackedResp.Reader.Read(buf)
 			if err != nil {
-				if err != io.EOF {
+				if err != io.EOF && ctx.Err() == nil {
 					log.Printf("[Terminal] Read error: %v", err)
 				}
 				return
 			}
 			if n > 0 {
-				if err := conn.WriteMessage(ws.BinaryMessage, buf[:n]); err != nil {
+				wsWriteMu.Lock()
+				writeErr := conn.WriteMessage(ws.BinaryMessage, buf[:n])
+				wsWriteMu.Unlock()
+				if writeErr != nil {
 					return
 				}
 			}
@@ -2668,18 +2727,14 @@ func (r *Router) handleContainerTerminalWS(c *gin.Context) {
 	}()
 
 	go func() {
+		defer wg.Done()
+		defer cleanup()
 		for {
-			select {
-			case <-done:
-				return
-			default:
-			}
 			mt, message, err := conn.ReadMessage()
 			if err != nil {
-				if ws.IsUnexpectedCloseError(err, ws.CloseGoingAway, ws.CloseAbnormalClosure, ws.CloseNoStatusReceived) {
+				if ctx.Err() == nil && ws.IsUnexpectedCloseError(err, ws.CloseGoingAway, ws.CloseAbnormalClosure, ws.CloseNoStatusReceived) {
 					log.Printf("[Terminal] Read error: %v", err)
 				}
-				hijackedResp.Close()
 				return
 			}
 			if mt == ws.TextMessage && len(message) > 0 && message[0] == '{' {
@@ -2702,13 +2757,15 @@ func (r *Router) handleContainerTerminalWS(c *gin.Context) {
 		}
 	}()
 
-	<-done
+	wg.Wait()
 }
 
 func (r *Router) detectShell(ctx context.Context, containerID string) string {
+	detectCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	shells := []string{"/bin/sh", "/bin/bash", "/bin/ash", "sh"}
 	for _, shell := range shells {
-		execID, err := r.app.DockerRepo.ContainerExecCreate(ctx, containerID, types.ExecConfig{
+		execID, err := r.app.DockerRepo.ContainerExecCreate(detectCtx, containerID, types.ExecConfig{
 			AttachStdout: true,
 			AttachStderr: true,
 			Cmd:          []string{shell, "-c", "exit 0"},
@@ -2716,12 +2773,14 @@ func (r *Router) detectShell(ctx context.Context, containerID string) string {
 		if err != nil {
 			continue
 		}
-		resp, err := r.app.DockerRepo.ContainerExecAttach(ctx, execID.ID, types.ExecStartCheck{})
+		resp, err := r.app.DockerRepo.ContainerExecAttach(detectCtx, execID.ID, types.ExecStartCheck{})
 		if err != nil {
 			continue
 		}
+		// 先排空输出确保 exec 进程正常退出，再关闭连接并检查退出码
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Reader, 4096))
 		resp.Close()
-		inspectResp, err := r.app.DockerRepo.ContainerExecInspect(ctx, execID.ID)
+		inspectResp, err := r.app.DockerRepo.ContainerExecInspect(detectCtx, execID.ID)
 		if err == nil && inspectResp.ExitCode == 0 {
 			return shell
 		}
