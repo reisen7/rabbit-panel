@@ -25,8 +25,10 @@ export const useNodesStore = defineStore('nodes', () => {
   const searchQuery = ref('')
   const statusFilter = ref<'all' | 'online' | 'offline'>('all')
   
-  // Polling timer reference
+  // Polling timer & subscriber ref-count
   let pollingTimer: ReturnType<typeof setInterval> | null = null
+  let pollingSubscribers = 0
+  let inFlight: Promise<void> | null = null
 
   // Getters
   const filteredNodes = computed(() => {
@@ -68,30 +70,37 @@ export const useNodesStore = defineStore('nodes', () => {
    * Fetch nodes list from API
    */
   async function fetchNodes(): Promise<void> {
-    try {
-      loading.value = true
-      error.value = null
-      
-      const data = await nodesApi.list()
-      nodes.value = data
-      isMasterMode.value = true
-      reconcileCurrentNode()
-    } catch (e: any) {
-      // Worker 没有节点管理接口，404/400 表示当前不是 Master
-      const status = e.response?.status
-      if (status === 404 || status === 400) {
-        isMasterMode.value = false
+    if (inFlight) return inFlight
+
+    inFlight = (async () => {
+      try {
+        loading.value = true
         error.value = null
-        nodes.value = []
-        currentNodeId.value = ''
-        setTargetNodeId('')
-        stopPolling()
-      } else {
-        error.value = e instanceof Error ? e.message : 'Failed to fetch nodes'
+
+        const data = await nodesApi.list()
+        nodes.value = data
+        isMasterMode.value = true
+        reconcileCurrentNode()
+      } catch (e: unknown) {
+        // Worker 没有节点管理接口，404/400 表示当前不是 Master
+        const status = (e as { response?: { status?: number } })?.response?.status
+        if (status === 404 || status === 400) {
+          isMasterMode.value = false
+          error.value = null
+          nodes.value = []
+          currentNodeId.value = ''
+          setTargetNodeId('')
+          stopPolling(true)
+        } else {
+          error.value = e instanceof Error ? e.message : 'Failed to fetch nodes'
+        }
+      } finally {
+        loading.value = false
+        inFlight = null
       }
-    } finally {
-      loading.value = false
-    }
+    })()
+
+    return inFlight
   }
 
   /**
@@ -112,27 +121,26 @@ export const useNodesStore = defineStore('nodes', () => {
   }
 
   /**
-   * Start automatic polling for nodes status
-   * Polls every 5 seconds as per requirements
+   * Start automatic polling for nodes status (reference-counted across subscribers
+   * so unmounting Nodes.vue does not stop MainLayout polling).
    */
   function startPolling(): void {
-    // Fetch immediately
-    fetchNodes()
-    
-    // Stop any existing polling
-    stopPolling()
-    
-    // Start new polling interval
-    pollingTimer = setInterval(() => {
-      fetchNodes()
-    }, POLLING_INTERVAL)
+    pollingSubscribers += 1
+    void fetchNodes()
+
+    if (!pollingTimer) {
+      pollingTimer = setInterval(() => {
+        void fetchNodes()
+      }, POLLING_INTERVAL)
+    }
   }
 
   /**
-   * Stop automatic polling
+   * Stop automatic polling for one subscriber; pass force=true to clear unconditionally.
    */
-  function stopPolling(): void {
-    if (pollingTimer) {
+  function stopPolling(force = false): void {
+    pollingSubscribers = force ? 0 : Math.max(0, pollingSubscribers - 1)
+    if (pollingSubscribers === 0 && pollingTimer) {
       clearInterval(pollingTimer)
       pollingTimer = null
     }

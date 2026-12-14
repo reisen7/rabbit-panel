@@ -1,94 +1,50 @@
-import { ref, computed, watch, onMounted } from 'vue'
+import { computed } from 'vue'
 import type { Language } from '@/types'
-import zhCN from '@/locales/zh-CN'
-import enUS from '@/locales/en-US'
+import i18n, { LANGUAGE_KEY, resolveInitialLocale } from '@/locales'
 
-const LANGUAGE_KEY = 'rabbit_panel_language'
+let isInitialized = false
 
-// Available locales
-const locales: Record<Language, typeof zhCN> = {
-  'zh-CN': zhCN,
-  'en-US': enUS,
+function applyLanguage(lang: Language): void {
+  i18n.global.locale.value = lang
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(LANGUAGE_KEY, lang)
+  }
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = lang
+  }
 }
 
-// Global language state (shared across all components)
-const language = ref<Language>('zh-CN')
-const isInitialized = ref(false)
-
 /**
- * i18n composable for managing internationalization
- * Persists language preference to localStorage
+ * 统一 i18n composable：直接驱动 vue-i18n 全局 locale，
+ * 确保使用 @/composables/useI18n 与直接使用 vue-i18n 的组件共享同一语言状态，
+ * 且不在每个组件实例重复注册全局 watch。
  */
 export function useI18n() {
-  // Current locale messages
-  const messages = computed(() => locales[language.value])
+  const language = computed<Language>({
+    get: () => (i18n.global.locale.value === 'en-US' ? 'en-US' : 'zh-CN'),
+    set: (lang: Language) => applyLanguage(lang),
+  })
 
-  /**
-   * Initialize language from localStorage or browser preference
-   */
+  const messages = computed(() => i18n.global.getLocaleMessage(language.value))
+
   function initLanguage(): void {
-    if (isInitialized.value) return
-    
-    const stored = localStorage.getItem(LANGUAGE_KEY) as Language | null
-    
-    if (stored && (stored === 'zh-CN' || stored === 'en-US')) {
-      language.value = stored
-    } else {
-      // Auto-detect browser language
-      const browserLang = navigator.language
-      if (browserLang.startsWith('zh')) {
-        language.value = 'zh-CN'
-      } else {
-        language.value = 'en-US'
-      }
-    }
-    
-    isInitialized.value = true
+    if (isInitialized) return
+    isInitialized = true
+    applyLanguage(resolveInitialLocale())
   }
 
-  /**
-   * Set language
-   */
   function setLanguage(lang: Language): void {
-    language.value = lang
+    isInitialized = true
+    applyLanguage(lang)
   }
 
-  /**
-   * Toggle between Chinese and English
-   */
   function toggleLanguage(): void {
-    language.value = language.value === 'zh-CN' ? 'en-US' : 'zh-CN'
+    setLanguage(language.value === 'zh-CN' ? 'en-US' : 'zh-CN')
   }
 
-  /**
-   * Get translation by key path (e.g., 'common.confirm')
-   */
-  function t(key: string): string {
-    const keys = key.split('.')
-    let result: unknown = messages.value
-    
-    for (const k of keys) {
-      if (result && typeof result === 'object' && k in result) {
-        result = (result as Record<string, unknown>)[k]
-      } else {
-        return key // Return key if translation not found
-      }
-    }
-    
-    return typeof result === 'string' ? result : key
+  function t(key: string, params?: Record<string, unknown>): string {
+    return params ? i18n.global.t(key, params) : i18n.global.t(key)
   }
-
-  // Watch for language changes and persist
-  watch(language, (newLang) => {
-    localStorage.setItem(LANGUAGE_KEY, newLang)
-    // Update document lang attribute
-    document.documentElement.lang = newLang
-  })
-
-  // Initialize on mount
-  onMounted(() => {
-    initLanguage()
-  })
 
   return {
     language,

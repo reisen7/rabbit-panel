@@ -1,0 +1,96 @@
+export interface SSEEvent {
+  event: string
+  data: string
+}
+
+/**
+ * Spec-compliant SSE stream parser that preserves event/data state across arbitrary chunk boundaries
+ * and flushes trailing events on EOF.
+ */
+export async function consumeSSEStream(
+  body: ReadableStream<Uint8Array>,
+  onEvent: (evt: SSEEvent) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let eventName = ''
+  let dataLines: string[] = []
+
+  const dispatch = () => {
+    if (dataLines.length === 0) {
+      eventName = ''
+      return
+    }
+    const evt: SSEEvent = {
+      event: eventName || 'message',
+      data: dataLines.join('\n'),
+    }
+    eventName = ''
+    dataLines = []
+    onEvent(evt)
+  }
+
+  const processLine = (rawLine: string) => {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    if (line === '') {
+      dispatch()
+      return
+    }
+    if (line.startsWith(':')) {
+      return
+    }
+    if (line.startsWith('event:')) {
+      eventName = line.slice(6).trim()
+    } else if (line.startsWith('data:')) {
+      const value = line.slice(5)
+      dataLines.push(value.startsWith(' ') ? value.slice(1) : value)
+    }
+  }
+
+  const onAbort = () => {
+    void reader.cancel().catch(() => {})
+  }
+  if (signal) {
+    if (signal.aborted) {
+      onAbort()
+      throw new DOMException('The operation was aborted.', 'AbortError')
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const line of lines) {
+        processLine(line)
+      }
+    }
+
+    buffer += decoder.decode()
+    if (buffer.length > 0) {
+      for (const line of buffer.split('\n')) {
+        processLine(line)
+      }
+    }
+    dispatch()
+  } finally {
+    if (signal) {
+      signal.removeEventListener('abort', onAbort)
+    }
+    reader.releaseLock()
+  }
+}
+
+export function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException && error.name === 'AbortError') ||
+    (error instanceof Error && error.name === 'AbortError')
+  )
+}

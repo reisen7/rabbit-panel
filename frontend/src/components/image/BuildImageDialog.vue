@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, computed, watch, nextTick } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onUnmounted } from 'vue'
 import { Loader2 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
@@ -100,9 +100,19 @@ function validate(): boolean {
   return !errors.name && !errors.tag && !errors.dockerfile
 }
 
+let buildController: AbortController | null = null
+
+onUnmounted(() => {
+  buildController?.abort()
+  buildController = null
+})
+
 async function handleBuild() {
   if (!validate()) return
 
+  buildController?.abort()
+  const controller = new AbortController()
+  buildController = controller
   building.value = true
   buildSuccess.value = false
   buildError.value = false
@@ -144,12 +154,18 @@ async function handleBuild() {
           toast.success(t('image.buildSuccess'))
           emit('built')
         }
-      }
+      },
+      controller.signal
     )
   } catch {
     building.value = false
     buildError.value = true
     toast.error(t('image.buildFailed'))
+  } finally {
+    if (buildController === controller) {
+      buildController = null
+    }
+    building.value = false
   }
 }
 </script>

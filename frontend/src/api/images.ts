@@ -1,6 +1,7 @@
 import request from '@/utils/request'
 import { handleUnauthorized } from '@/utils/request'
 import { targetNodeHeaders, withTargetNode } from '@/utils/targetNode'
+import { consumeSSEStream, isAbortError } from '@/utils/sse'
 import type { ImageInfo } from '@/types'
 
 /**
@@ -52,7 +53,8 @@ export const imageApi = {
     dockerfile: string,
     onMessage: (data: { type: string; message?: string; error?: string }) => void,
     onError: (error: string) => void,
-    onComplete: () => void
+    onComplete: () => void,
+    signal?: AbortSignal
   ): Promise<void> {
     try {
       const response = await fetch('/api/images/build', {
@@ -66,46 +68,40 @@ export const imageApi = {
           tag,
           dockerfile,
         }),
+        signal,
       })
 
-      if (response.status === 401) handleUnauthorized()
+      if (response.status === 401) {
+        handleUnauthorized()
+        return
+      }
       if (!response.ok) {
         const text = await response.text()
         onError(text || 'Build request failed')
         return
       }
 
-      const reader = response.body?.getReader()
-      if (!reader) {
+      if (!response.body) {
         onError('No response body')
         return
       }
 
-      const decoder = new TextDecoder()
-      let buffer = ''
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            try {
-              const data = JSON.parse(line.slice(6))
-              onMessage(data)
-            } catch {
-              // Ignore parse errors
-            }
+      await consumeSSEStream(
+        response.body,
+        ({ data }) => {
+          try {
+            const parsed = JSON.parse(data) as { type: string; message?: string; error?: string }
+            onMessage(parsed)
+          } catch {
+            // Ignore parse errors
           }
-        }
-      }
+        },
+        signal
+      )
 
       onComplete()
     } catch (error) {
+      if (isAbortError(error)) return
       onError(error instanceof Error ? error.message : 'Unknown error')
     }
   },

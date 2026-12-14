@@ -2,6 +2,7 @@ import request from '@/utils/request'
 import type { ComposeProject } from '@/types'
 import { handleUnauthorized } from '@/utils/request'
 import { targetNodeHeaders } from '@/utils/targetNode'
+import { consumeSSEStream, isAbortError } from '@/utils/sse'
 
 /**
  * Compose action SSE callback
@@ -99,7 +100,10 @@ export const composeApi = {
       body: JSON.stringify({ project, action }),
       signal: controller.signal
     }).then(async response => {
-      if (response.status === 401) handleUnauthorized()
+      if (response.status === 401) {
+        handleUnauthorized()
+        return
+      }
       if (!response.ok) {
         const text = await response.text()
         callbacks.onError?.(text || `HTTP ${response.status}`)
@@ -107,45 +111,28 @@ export const composeApi = {
         return
       }
 
-      const reader = response.body?.getReader()
-      if (!reader) {
+      if (!response.body) {
         callbacks.onError?.('无法读取响应流')
         callbacks.onDone?.(false)
         return
       }
 
-      const decoder = new TextDecoder()
-      let buffer = ''
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        buffer += decoder.decode(value, { stream: true })
-        
-        // 解析 SSE 事件
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || '' // 保留不完整的行
-
-        let eventType = ''
-        for (const line of lines) {
-          if (line.startsWith('event: ')) {
-            eventType = line.slice(7)
-          } else if (line.startsWith('data: ')) {
-            const data = line.slice(6)
-            if (eventType === 'log') {
-              callbacks.onLog?.(data)
-            } else if (eventType === 'error') {
-              callbacks.onError?.(data)
-            } else if (eventType === 'done') {
-              callbacks.onDone?.(data === 'success')
-            }
+      await consumeSSEStream(
+        response.body,
+        ({ event, data }) => {
+          if (event === 'log') {
+            callbacks.onLog?.(data)
+          } else if (event === 'error') {
+            callbacks.onError?.(data)
+          } else if (event === 'done') {
+            callbacks.onDone?.(data === 'success')
           }
-        }
-      }
+        },
+        controller.signal
+      )
     }).catch(err => {
-      if (err.name !== 'AbortError') {
-        callbacks.onError?.(err.message || '请求失败')
+      if (!isAbortError(err)) {
+        callbacks.onError?.(err instanceof Error ? err.message : '请求失败')
         callbacks.onDone?.(false)
       }
     })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick } from 'vue'
+import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import { ChevronDown, ChevronRight, Loader2 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
@@ -254,6 +254,13 @@ function handleClose() {
   }
 }
 
+let runController: AbortController | null = null
+
+onUnmounted(() => {
+  runController?.abort()
+  runController = null
+})
+
 async function handleExecute() {
   const cmd = command.value.trim()
   if (!cmd) return
@@ -263,6 +270,9 @@ async function handleExecute() {
     return
   }
 
+  runController?.abort()
+  const controller = new AbortController()
+  runController = controller
   isExecuting.value = true
   output.value = []
 
@@ -285,9 +295,15 @@ async function handleExecute() {
           toast.success(t('container.createSuccess'))
           emit('created')
         }
-      }
+      },
+      controller.signal
     )
   } catch {
+    isExecuting.value = false
+  } finally {
+    if (runController === controller) {
+      runController = null
+    }
     isExecuting.value = false
   }
 }

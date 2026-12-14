@@ -84,6 +84,7 @@ const selectedCredentialId = ref<string>('none')
 const deleteConfirmOpen = ref(false)
 const deleting = ref(false)
 let lastPayload: ConnectPayload | null = null
+let connectStatusTimer: ReturnType<typeof setTimeout> | null = null
 
 const selectedCredential = computed(() =>
   credentials.value.find((c) => String(c.id) === selectedCredentialId.value) ?? null
@@ -244,33 +245,58 @@ function buildPayload(cols: number, rows: number): ConnectPayload {
   return base
 }
 
+function disposeTerminal() {
+  if (resizeObserver) {
+    resizeObserver.disconnect()
+    resizeObserver = null
+  }
+  if (terminal) {
+    terminal.dispose()
+    terminal = null
+  }
+  fitAddon = null
+}
+
 function openSocket(payload: ConnectPayload) {
+  disconnect()
   connectionStatus.value = 'connecting'
   errorMessage.value = ''
 
-  ws = new WebSocket(sshApi.getTerminalWsUrl())
-  ws.onopen = () => {
-    ws?.send(JSON.stringify(payload))
+  const socket = new WebSocket(sshApi.getTerminalWsUrl())
+  ws = socket
+  socket.onopen = () => {
+    if (ws !== socket) return
+    socket.send(JSON.stringify(payload))
     // SSH 握手期间保持 connecting，等首条输出或一段时间后再认为已连接
-    setTimeout(() => {
-      if (connectionStatus.value === 'connecting') {
+    connectStatusTimer = setTimeout(() => {
+      connectStatusTimer = null
+      if (ws === socket && connectionStatus.value === 'connecting') {
         connectionStatus.value = 'connected'
         terminal?.focus()
       }
     }, 1200)
   }
-  ws.onmessage = (event) => {
+  socket.onmessage = (event) => {
+    if (ws !== socket) return
     if (event.data instanceof Blob) {
-      event.data.text().then((text) => terminal?.write(text))
+      event.data.text().then((text) => {
+        if (ws === socket) terminal?.write(text)
+      })
     } else if (typeof event.data === 'string') {
       terminal?.write(event.data)
     }
   }
-  ws.onerror = () => {
+  socket.onerror = () => {
+    if (ws !== socket) return
     errorMessage.value = t('ssh.connectFailed')
     connectionStatus.value = 'error'
   }
-  ws.onclose = (event) => {
+  socket.onclose = (event) => {
+    if (ws !== socket) return
+    if (connectStatusTimer) {
+      clearTimeout(connectStatusTimer)
+      connectStatusTimer = null
+    }
     if (connectionStatus.value === 'connected' || connectionStatus.value === 'connecting') {
       connectionStatus.value = 'disconnected'
     }
@@ -320,9 +346,18 @@ async function handleConnect() {
 }
 
 function disconnect() {
+  if (connectStatusTimer) {
+    clearTimeout(connectStatusTimer)
+    connectStatusTimer = null
+  }
   if (ws) {
-    ws.close()
+    const oldWs = ws
     ws = null
+    oldWs.onopen = null
+    oldWs.onmessage = null
+    oldWs.onerror = null
+    oldWs.onclose = null
+    oldWs.close()
   }
 }
 
@@ -334,6 +369,9 @@ function reconnect() {
 
 function backToForm() {
   disconnect()
+  // view 切回 form 会经 v-if 卸载 terminalRef DOM，必须同步销毁旧终端实例，
+  // 否则下次重连时 if (!terminal) 跳过初始化，终端挂载在已脱离的旧节点上导致黑屏。
+  disposeTerminal()
   view.value = 'form'
   activeTab.value = 'terminal'
   connectionStatus.value = 'idle'
@@ -342,15 +380,7 @@ function backToForm() {
 
 function cleanup() {
   disconnect()
-  if (resizeObserver) {
-    resizeObserver.disconnect()
-    resizeObserver = null
-  }
-  if (terminal) {
-    terminal.dispose()
-    terminal = null
-  }
-  fitAddon = null
+  disposeTerminal()
   connectionStatus.value = 'idle'
   view.value = 'form'
   activeTab.value = 'terminal'

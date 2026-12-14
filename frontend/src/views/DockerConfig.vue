@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, onMounted, computed, watch } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, computed, watch } from 'vue'
 import {
   AlertTriangle,
   Building2,
@@ -158,12 +158,16 @@ async function confirmRestart() {
   await handleRestart()
 }
 
+let restartRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
 async function handleRestart() {
   try {
     restarting.value = true
     await dockerConfigStore.restartDocker()
     toast.success(t('dockerConfig.restartSuccess'))
-    setTimeout(() => {
+    if (restartRefreshTimer) clearTimeout(restartRefreshTimer)
+    restartRefreshTimer = setTimeout(() => {
+      restartRefreshTimer = null
       dockerConfigStore.fetchConfig()
     }, 3000)
   } catch {
@@ -176,6 +180,13 @@ async function handleRestart() {
 onMounted(() => {
   dockerConfigStore.fetchConfig()
   registryStore.fetchRegistries()
+})
+
+onUnmounted(() => {
+  if (restartRefreshTimer) {
+    clearTimeout(restartRefreshTimer)
+    restartRefreshTimer = null
+  }
 })
 </script>
 

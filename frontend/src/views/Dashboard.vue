@@ -257,6 +257,8 @@ const containerStats = computed(() => {
 })
 
 let historyTimer: ReturnType<typeof setInterval> | null = null
+let initChartsTimer: ReturnType<typeof setTimeout> | null = null
+let firstHistoryTimer: ReturnType<typeof setTimeout> | null = null
 
 onMounted(() => {
   systemStore.startPolling()
@@ -266,19 +268,25 @@ onMounted(() => {
     memoryHistory.value.push(0)
     historyLabels.value.push('--:--:--')
   }
-  setTimeout(() => {
+  initChartsTimer = setTimeout(() => {
+    initChartsTimer = null
     initLineChart()
     initPieChart()
     initGaugeChart()
   }, 100)
   historyTimer = setInterval(updateHistory, 5000)
-  setTimeout(updateHistory, 1000)
+  firstHistoryTimer = setTimeout(() => {
+    firstHistoryTimer = null
+    updateHistory()
+  }, 1000)
   window.addEventListener('resize', handleResize)
 })
 
 onUnmounted(() => {
   systemStore.stopPolling()
   if (historyTimer) clearInterval(historyTimer)
+  if (initChartsTimer) clearTimeout(initChartsTimer)
+  if (firstHistoryTimer) clearTimeout(firstHistoryTimer)
   window.removeEventListener('resize', handleResize)
   lineChart.value?.dispose()
   pieChart.value?.dispose()

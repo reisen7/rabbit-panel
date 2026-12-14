@@ -1,6 +1,7 @@
 import request from '@/utils/request'
 import { handleUnauthorized } from '@/utils/request'
 import { targetNodeHeaders, withTargetNode } from '@/utils/targetNode'
+import { consumeSSEStream, isAbortError } from '@/utils/sse'
 import type {
   ContainerInfo,
   ContainerConfig,
@@ -65,29 +66,20 @@ export const containerApi = {
       signal,
     })
 
-    if (response.status === 401) handleUnauthorized()
+    if (response.status === 401) {
+      handleUnauthorized()
+      return {}
+    }
     if (!response.ok || !response.body) {
       throw new Error(await response.text() || 'Request failed')
     }
 
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
     let containerId = ''
-
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-
-      buffer += decoder.decode(value, { stream: true })
-      const events = buffer.split('\n\n')
-      buffer = events.pop() || ''
-
-      for (const event of events) {
-        const line = event.split('\n').find((item) => item.startsWith('data: '))
-        if (!line) continue
+    await consumeSSEStream(
+      response.body,
+      ({ data }) => {
         try {
-          const payload = JSON.parse(line.slice(6))
+          const payload = JSON.parse(data) as { type?: string; message?: string; id?: string }
           const type = payload.type || 'log'
           if (type === 'success' && payload.id) {
             containerId = payload.id
@@ -99,8 +91,9 @@ export const containerApi = {
         } catch {
           // ignore malformed event
         }
-      }
-    }
+      },
+      signal
+    )
 
     return containerId ? { container_id: containerId } : {}
   },
@@ -127,7 +120,8 @@ export const containerApi = {
     command: string,
     onMessage: (data: { type: string; message?: string; container_id?: string }) => void,
     onError: (error: string) => void,
-    onComplete: () => void
+    onComplete: () => void,
+    signal?: AbortSignal
   ): Promise<void> {
     try {
       const response = await fetch('/api/containers/run/raw', {
@@ -137,46 +131,40 @@ export const containerApi = {
           ...targetNodeHeaders(),
         },
         body: JSON.stringify({ command }),
+        signal,
       })
 
-      if (response.status === 401) handleUnauthorized()
+      if (response.status === 401) {
+        handleUnauthorized()
+        return
+      }
       if (!response.ok) {
         const text = await response.text()
         onError(text || 'Request failed')
         return
       }
 
-      const reader = response.body?.getReader()
-      if (!reader) {
+      if (!response.body) {
         onError('No response body')
         return
       }
 
-      const decoder = new TextDecoder()
-      let buffer = ''
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            try {
-              const data = JSON.parse(line.slice(6))
-              onMessage(data)
-            } catch {
-              // Ignore parse errors
-            }
+      await consumeSSEStream(
+        response.body,
+        ({ data }) => {
+          try {
+            const parsed = JSON.parse(data) as { type: string; message?: string; container_id?: string }
+            onMessage(parsed)
+          } catch {
+            // Ignore parse errors
           }
-        }
-      }
+        },
+        signal
+      )
 
       onComplete()
     } catch (error) {
+      if (isAbortError(error)) return
       onError(error instanceof Error ? error.message : 'Unknown error')
     }
   },

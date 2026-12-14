@@ -1,10 +1,11 @@
-import { ref } from 'vue'
+import { ref, getCurrentInstance, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { useToast } from '@/composables/useToast'
 import { handleUnauthorized } from '@/utils/request'
 import { getTargetNodeId } from '@/utils/targetNode'
+import { consumeSSEStream, isAbortError } from '@/utils/sse'
 
 export interface AgentMessage {
   role: 'user' | 'assistant'
@@ -43,6 +44,20 @@ export function useAgentChat(scrollToBottom: () => void) {
   // waitingReply 仅控制"思考中"气泡：收到首个内容（文本或确认请求）后消失。
   const waitingReply = ref(false)
   const confirmations = ref<ConfirmRequest[]>([])
+  let activeStreamController: AbortController | null = null
+
+  const abortChat = () => {
+    if (activeStreamController) {
+      activeStreamController.abort()
+      activeStreamController = null
+    }
+  }
+
+  if (getCurrentInstance()) {
+    onUnmounted(() => {
+      abortChat()
+    })
+  }
 
   const renderMarkdown = (text: string) => {
     if (!text) return ''
@@ -57,7 +72,10 @@ export function useAgentChat(scrollToBottom: () => void) {
   const loadHistory = async () => {
     try {
       const response = await fetch('/api/agent/history')
-      if (response.status === 401) handleUnauthorized()
+      if (response.status === 401) {
+        handleUnauthorized()
+        return
+      }
       if (response.ok) {
         const data = await response.json()
         if (Array.isArray(data)) {
@@ -76,7 +94,13 @@ export function useAgentChat(scrollToBottom: () => void) {
   const clearHistory = async () => {
     try {
       const response = await fetch('/api/agent/history', { method: 'DELETE' })
-      if (response.status === 401) handleUnauthorized()
+      if (response.status === 401) {
+        handleUnauthorized()
+        return
+      }
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`)
+      }
       messages.value = []
       confirmations.value = []
     } catch (e) {
@@ -94,7 +118,10 @@ export function useAgentChat(scrollToBottom: () => void) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: item.id, approve }),
       })
-      if (response.status === 401) handleUnauthorized()
+      if (response.status === 401) {
+        handleUnauthorized()
+        return
+      }
       if (response.status === 404) {
         item.state = 'expired'
         return
@@ -126,6 +153,10 @@ export function useAgentChat(scrollToBottom: () => void) {
     waitingReply.value = true
     scrollToBottom()
 
+    abortChat()
+    const controller = new AbortController()
+    activeStreamController = controller
+
     try {
       const response = await fetch('/api/agent/chat', {
         method: 'POST',
@@ -135,9 +166,13 @@ export function useAgentChat(scrollToBottom: () => void) {
           node_id: getTargetNodeId(),
           history: messages.value.slice(0, -1).map((m) => ({ role: m.role, content: m.content })),
         }),
+        signal: controller.signal,
       })
 
-      if (response.status === 401) handleUnauthorized()
+      if (response.status === 401) {
+        handleUnauthorized()
+        return
+      }
       if (!response.ok) {
         throw new Error(`HTTP error! status: ${response.status}`)
       }
@@ -145,13 +180,9 @@ export function useAgentChat(scrollToBottom: () => void) {
         throw new Error('Response body is null')
       }
 
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-
       let started = false
       let assistantMsgIndex = -1
       let fullContent = ''
-      let buffer = ''
 
       const appendChunk = (text: string) => {
         markApprovedDone()
@@ -170,14 +201,14 @@ export function useAgentChat(scrollToBottom: () => void) {
         scrollToBottom()
       }
 
-      const processEvent = (eventBlock: string) => {
-        for (const line of eventBlock.split('\n')) {
-          if (!line.startsWith('data: ')) continue
+      await consumeSSEStream(
+        response.body,
+        ({ data }) => {
           let evt: ChatEvent
           try {
-            evt = JSON.parse(line.slice(6))
+            evt = JSON.parse(data)
           } catch {
-            continue // 忽略畸形事件，不断流
+            return // 忽略畸形事件，不断流
           }
           if (evt.type === 'chunk' && evt.text) {
             appendChunk(evt.text)
@@ -194,27 +225,9 @@ export function useAgentChat(scrollToBottom: () => void) {
           } else if (evt.type === 'error' && evt.text) {
             appendChunk(`\n\n**${t('agent.error')}**: ${evt.text}`)
           }
-        }
-      }
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        buffer += decoder.decode(value, { stream: true })
-        const events = buffer.split('\n\n')
-        buffer = events.pop() || ''
-        for (const event of events) {
-          processEvent(event)
-        }
-      }
-
-      buffer += decoder.decode()
-      if (buffer) {
-        for (const event of buffer.split('\n\n')) {
-          processEvent(event)
-        }
-      }
+        },
+        controller.signal
+      )
 
       if (started && assistantMsgIndex >= 0) {
         messages.value.splice(assistantMsgIndex, 1, {
@@ -223,6 +236,9 @@ export function useAgentChat(scrollToBottom: () => void) {
         })
       }
     } catch (error) {
+      if (isAbortError(error)) {
+        return
+      }
       console.error('Chat error:', error)
       toast.error(t('agent.connectionError'))
       messages.value.push({
@@ -230,6 +246,9 @@ export function useAgentChat(scrollToBottom: () => void) {
         content: `**${t('agent.error')}**: ${t('agent.responseError')}`,
       })
     } finally {
+      if (activeStreamController === controller) {
+        activeStreamController = null
+      }
       markApprovedDone()
       // SSE 流已结束，后端不再处理仍 pending 的确认，标记为过期
       for (const item of confirmations.value) {
@@ -250,5 +269,6 @@ export function useAgentChat(scrollToBottom: () => void) {
     clearHistory,
     resolveConfirm,
     sendMessage,
+    abortChat,
   }
 }

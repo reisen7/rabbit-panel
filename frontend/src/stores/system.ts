@@ -26,57 +26,65 @@ export const useSystemStore = defineStore('system', () => {
   const loading = ref(false)
   const error = ref<string | null>(null)
   
-  // Polling timer reference
+  // Polling timer & subscriber ref-count
   let pollingTimer: ReturnType<typeof setInterval> | null = null
+  let pollingSubscribers = 0
+  let inFlight: Promise<void> | null = null
 
   /**
-   * Fetch system statistics from API
+   * Fetch system statistics from API (deduplicates concurrent in-flight requests)
    */
   async function fetchStats(): Promise<void> {
-    try {
-      loading.value = true
-      error.value = null
-      
-      const data = await systemApi.stats()
-      
-      stats.cpu = data.cpu ?? 0
-      stats.memory = data.memory ?? 0
-      stats.memoryUsed = data.memoryUsed ?? 0
-      stats.memoryTotal = data.memoryTotal ?? 0
-      stats.disk = data.disk ?? 0
-      stats.diskUsed = data.diskUsed ?? 0
-      stats.diskTotal = data.diskTotal ?? 0
-      stats.time = data.time ?? ''
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : 'Failed to fetch system stats'
-      // Don't reset stats on error, keep last known values
-    } finally {
-      loading.value = false
+    if (inFlight) return inFlight
+
+    inFlight = (async () => {
+      try {
+        loading.value = true
+        error.value = null
+
+        const data = await systemApi.stats()
+
+        stats.cpu = data.cpu ?? 0
+        stats.memory = data.memory ?? 0
+        stats.memoryUsed = data.memoryUsed ?? 0
+        stats.memoryTotal = data.memoryTotal ?? 0
+        stats.disk = data.disk ?? 0
+        stats.diskUsed = data.diskUsed ?? 0
+        stats.diskTotal = data.diskTotal ?? 0
+        stats.time = data.time ?? ''
+      } catch (e) {
+        error.value = e instanceof Error ? e.message : 'Failed to fetch system stats'
+        // Don't reset stats on error, keep last known values
+      } finally {
+        loading.value = false
+        inFlight = null
+      }
+    })()
+
+    return inFlight
+  }
+
+  /**
+   * Start automatic polling for system stats (reference-counted across subscribers
+   * so unmounting Dashboard does not stop header SystemMonitor polling).
+   */
+  function startPolling(): void {
+    pollingSubscribers += 1
+    void fetchStats()
+
+    if (!pollingTimer) {
+      pollingTimer = setInterval(() => {
+        void fetchStats()
+      }, POLLING_INTERVAL)
     }
   }
 
   /**
-   * Start automatic polling for system stats
-   * Polls every 5 seconds as per requirements
+   * Stop automatic polling for one subscriber; clears the timer only when no subscribers remain.
    */
-  function startPolling(): void {
-    // Fetch immediately
-    fetchStats()
-    
-    // Stop any existing polling
-    stopPolling()
-    
-    // Start new polling interval
-    pollingTimer = setInterval(() => {
-      fetchStats()
-    }, POLLING_INTERVAL)
-  }
-
-  /**
-   * Stop automatic polling
-   */
-  function stopPolling(): void {
-    if (pollingTimer) {
+  function stopPolling(force = false): void {
+    pollingSubscribers = force ? 0 : Math.max(0, pollingSubscribers - 1)
+    if (pollingSubscribers === 0 && pollingTimer) {
       clearInterval(pollingTimer)
       pollingTimer = null
     }

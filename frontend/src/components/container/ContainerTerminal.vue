@@ -40,6 +40,7 @@ let terminal: Terminal | null = null
 let fitAddon: FitAddon | null = null
 let ws: WebSocket | null = null
 let resizeObserver: ResizeObserver | null = null
+let resizeTimer: ReturnType<typeof setTimeout> | null = null
 
 const connectionStatus = ref<ConnectionStatus>('idle')
 const errorMessage = ref('')
@@ -59,6 +60,15 @@ const statusText = computed(() => {
 
 function initTerminal() {
   if (!terminalRef.value) return
+  if (resizeObserver) {
+    resizeObserver.disconnect()
+    resizeObserver = null
+  }
+  if (terminal) {
+    terminal.dispose()
+    terminal = null
+    fitAddon = null
+  }
 
   terminal = new Terminal({
     cursorBlink: true,
@@ -120,20 +130,24 @@ function initTerminal() {
 
 function connect() {
   if (!props.containerId) return
+  disconnect()
 
   connectionStatus.value = 'connecting'
   errorMessage.value = ''
 
   const wsUrl = containerApi.getTerminalWsUrl(props.containerId)
-  ws = new WebSocket(wsUrl)
+  const socket = new WebSocket(wsUrl)
+  ws = socket
 
-  ws.onopen = () => {
+  socket.onopen = () => {
+    if (ws !== socket) return
     connectionStatus.value = 'connected'
     terminal?.focus()
 
-    setTimeout(() => {
-      if (terminal && ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(
+    resizeTimer = setTimeout(() => {
+      resizeTimer = null
+      if (ws === socket && terminal && socket.readyState === WebSocket.OPEN) {
+        socket.send(
           JSON.stringify({
             type: 'resize',
             cols: terminal.cols,
@@ -144,10 +158,11 @@ function connect() {
     }, 100)
   }
 
-  ws.onmessage = (event) => {
+  socket.onmessage = (event) => {
+    if (ws !== socket) return
     if (event.data instanceof Blob) {
       event.data.text().then((text) => {
-        terminal?.write(text)
+        if (ws === socket) terminal?.write(text)
       })
     } else if (typeof event.data === 'string') {
       try {
@@ -164,13 +179,19 @@ function connect() {
     }
   }
 
-  ws.onerror = (error) => {
+  socket.onerror = (error) => {
+    if (ws !== socket) return
     console.error('[Terminal] WebSocket error:', error)
     errorMessage.value = t('container.terminalError')
     connectionStatus.value = 'error'
   }
 
-  ws.onclose = (event) => {
+  socket.onclose = (event) => {
+    if (ws !== socket) return
+    if (resizeTimer) {
+      clearTimeout(resizeTimer)
+      resizeTimer = null
+    }
     console.log('[Terminal] WebSocket closed:', event.code, event.reason)
     if (connectionStatus.value === 'connected') {
       connectionStatus.value = 'disconnected'
@@ -183,9 +204,18 @@ function connect() {
 }
 
 function disconnect() {
+  if (resizeTimer) {
+    clearTimeout(resizeTimer)
+    resizeTimer = null
+  }
   if (ws) {
-    ws.close()
+    const oldWs = ws
     ws = null
+    oldWs.onopen = null
+    oldWs.onmessage = null
+    oldWs.onerror = null
+    oldWs.onclose = null
+    oldWs.close()
   }
 }
 
