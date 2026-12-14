@@ -87,3 +87,44 @@ func TestNodeTokenRejectsMalformed(t *testing.T) {
 		t.Fatal("empty node ID must be rejected")
 	}
 }
+
+func TestNodeRequestTokenV2AndReplayProtection(t *testing.T) {
+	ResetNodeNonceCache()
+
+	token := GenerateNodeRequestToken("master", "test-secret", "POST", "/api/containers/run", "force=1")
+	if !ValidateNodeRequestToken("master", token, "test-secret", "POST", "/api/containers/run", "force=1") {
+		t.Fatal("fresh v2 request token must validate")
+	}
+	// 重放攻击：同一令牌二次使用必须被拒绝
+	if ValidateNodeRequestToken("master", token, "test-secret", "POST", "/api/containers/run", "force=1") {
+		t.Fatal("replayed v2 request token must be rejected")
+	}
+
+	// 方法/路径/查询串任一篡改必须被拒绝，且不得消耗合法 nonce
+	t2 := GenerateNodeRequestToken("master", "test-secret", "GET", "/api/containers", "all=1")
+	if ValidateNodeRequestToken("master", t2, "test-secret", "POST", "/api/containers", "all=1") {
+		t.Fatal("wrong method must be rejected")
+	}
+	if ValidateNodeRequestToken("master", t2, "test-secret", "GET", "/api/containers/exec", "all=1") {
+		t.Fatal("wrong path must be rejected")
+	}
+	if ValidateNodeRequestToken("master", t2, "test-secret", "GET", "/api/containers", "all=0") {
+		t.Fatal("wrong query must be rejected")
+	}
+	// 篡改请求均未通过验签，原始合法请求仍应通过一次
+	if !ValidateNodeRequestToken("master", t2, "test-secret", "GET", "/api/containers", "all=1") {
+		t.Fatal("original valid request should still pass after tampered attempts")
+	}
+
+	// 旧 v1 无 nonce 令牌必须被 v2 校验器拒绝
+	v1 := GenerateNodeToken("master", "test-secret")
+	if ValidateNodeRequestToken("master", v1, "test-secret", "GET", "/api/containers", "") {
+		t.Fatal("v1 token must be rejected by v2 validator")
+	}
+
+	// 过期 v2 令牌拒绝
+	expired := GenerateNodeRequestTokenAt("master", "test-secret", "GET", "/api/containers", "", time.Now().Add(-2*time.Hour), "0123456789abcdef")
+	if ValidateNodeRequestToken("master", expired, "test-secret", "GET", "/api/containers", "") {
+		t.Fatal("expired v2 token must be rejected")
+	}
+}

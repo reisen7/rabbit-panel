@@ -63,13 +63,14 @@ type RegistryRecord struct {
 
 // UpdateSettingsRecord stores persisted update state.
 type UpdateSettingsRecord struct {
-	IgnoredVersion   string `json:"ignored_version"`
-	LastCheckTime    string `json:"last_check_time"`
-	LastUpdateTime   string `json:"last_update_time"`
-	LastUpdateStatus string `json:"last_update_status"`
-	LastUpdateError  string `json:"last_update_error"`
+	IgnoredVersion     string `json:"ignored_version"`
+	LastCheckTime      string `json:"last_check_time"`
+	LastUpdateTime     string `json:"last_update_time"`
+	LastUpdateStatus   string `json:"last_update_status"`
+	LastUpdateError    string `json:"last_update_error"`
 	PreparedBinaryPath string `json:"prepared_binary_path"`
 	PreparedVersion    string `json:"prepared_version"`
+	PreparedSHA256     string `json:"prepared_sha256,omitempty"`
 }
 
 // FileRepository 文件系统实现
@@ -210,7 +211,7 @@ func (r *FileRepository) LoadRegistries() (map[string]*RegistryRecord, error) {
 
 	// Ensure data directory exists
 	dir := filepath.Dir(r.registriesFile)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
 
@@ -225,6 +226,8 @@ func (r *FileRepository) LoadRegistries() (map[string]*RegistryRecord, error) {
 		}
 		return nil, err
 	}
+	// 升级兼容：收紧存量明文仓库凭证文件的权限
+	_ = os.Chmod(r.registriesFile, 0600)
 
 	var registries map[string]*RegistryRecord
 	if err := json.Unmarshal(data, &registries); err != nil {
@@ -238,11 +241,11 @@ func (r *FileRepository) LoadRegistries() (map[string]*RegistryRecord, error) {
 	return registries, nil
 }
 
-// SaveRegistries 保存仓库列表
+// SaveRegistries 保存仓库列表（含仓库密码，原子写入并限制 0600 权限）
 func (r *FileRepository) SaveRegistries(registries map[string]*RegistryRecord) error {
 	// Ensure data directory exists
 	dir := filepath.Dir(r.registriesFile)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 
@@ -251,7 +254,7 @@ func (r *FileRepository) SaveRegistries(registries map[string]*RegistryRecord) e
 		return err
 	}
 
-	if err := os.WriteFile(r.registriesFile, data, 0644); err != nil {
+	if err := writePrivateFileAtomic(r.registriesFile, data, 0600); err != nil {
 		return err
 	}
 
@@ -304,7 +307,7 @@ func (r *FileRepository) LoadUpdateSettings() (*UpdateSettingsRecord, error) {
 // SaveUpdateSettings persists update settings.
 func (r *FileRepository) SaveUpdateSettings(settings *UpdateSettingsRecord) error {
 	dir := filepath.Dir(r.updateFile)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 
@@ -313,7 +316,7 @@ func (r *FileRepository) SaveUpdateSettings(settings *UpdateSettingsRecord) erro
 		return err
 	}
 
-	if err := os.WriteFile(r.updateFile, data, 0644); err != nil {
+	if err := writePrivateFileAtomic(r.updateFile, data, 0600); err != nil {
 		return err
 	}
 
@@ -323,4 +326,29 @@ func (r *FileRepository) SaveUpdateSettings(settings *UpdateSettingsRecord) erro
 	r.updateLock.Unlock()
 
 	return nil
+}
+
+// writePrivateFileAtomic 以指定受限权限原子写入文件，避免敏感配置短时暴露或半写损坏。
+func writePrivateFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		_ = os.Remove(tmpPath)
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }

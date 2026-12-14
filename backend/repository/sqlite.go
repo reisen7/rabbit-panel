@@ -76,7 +76,7 @@ type SQLiteRepository struct {
 func NewSQLiteRepository(dbPath string) (*SQLiteRepository, error) {
 	// 数据目录随 dbPath 走（生产为 ./data），测试可指向临时目录完全隔离
 	dir := filepath.Dir(dbPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("创建数据目录失败: %w", err)
 	}
 
@@ -95,6 +95,7 @@ func NewSQLiteRepository(dbPath string) (*SQLiteRepository, error) {
 		db.Close()
 		return nil, err
 	}
+	_ = os.Chmod(dbPath, 0600)
 
 	return repo, nil
 }
@@ -140,6 +141,22 @@ func (r *SQLiteRepository) initTables() error {
 		)`)
 	if err != nil {
 		return fmt.Errorf("创建 SSH 凭证表失败: %w", err)
+	}
+
+	// SSH known hosts table (TOFU host key pinning)
+	_, err = r.db.Exec(`
+		CREATE TABLE IF NOT EXISTS ssh_known_hosts (
+			host TEXT NOT NULL,
+			port INTEGER NOT NULL DEFAULT 22,
+			key_type TEXT NOT NULL,
+			public_key TEXT NOT NULL,
+			fingerprint TEXT NOT NULL,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (host, port)
+		)`)
+	if err != nil {
+		return fmt.Errorf("创建 SSH 主机密钥表失败: %w", err)
 	}
 
 	// Image favorites table

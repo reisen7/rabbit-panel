@@ -176,8 +176,10 @@ jobs:
         env:
           TAG: ${{ steps.version.outputs.tag }}
           TAG_NO_V: ${{ steps.version.outputs.tag_no_v }}
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
         run: |
           python3 <<'PY'
+          import base64
           import json
           import os
           from pathlib import Path
@@ -248,6 +250,24 @@ jobs:
               "assets": assets,
               "sha256": sha256,
           }
+
+          # 可选：若仓库配置了 UPDATE_SIGNING_PRIVATE_KEY（32 字节 Ed25519 seed，hex 或 base64），
+          # 按与 Go 端 manifestSigningPayload 一致的规范格式签发 Ed25519 签名。
+          raw_priv = os.environ.get("UPDATE_SIGNING_PRIVATE_KEY", "").strip()
+          if raw_priv:
+              from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+              try:
+                  seed = bytes.fromhex(raw_priv) if len(raw_priv) == 64 else base64.b64decode(raw_priv)
+                  if len(seed) == 64:
+                      seed = seed[:32]
+                  priv = Ed25519PrivateKey.from_private_bytes(seed)
+                  lines = ["rabbit-panel-manifest-v1", f"version={tag.strip()}"]
+                  for k in sorted(sha256.keys()):
+                      lines.append(f"{k}={sha256[k].strip().lower()}={assets.get(k, '').strip()}")
+                  payload = ("\n".join(lines) + "\n").encode("utf-8")
+                  data["signature"] = base64.b64encode(priv.sign(payload)).decode("ascii")
+              except Exception as exc:
+                  raise SystemExit(f"Failed to sign manifest: {exc}")
 
           Path("public").mkdir(parents=True, exist_ok=True)
           Path("public/latest.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

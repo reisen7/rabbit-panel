@@ -117,11 +117,12 @@ func NodeAuthMiddleware(nodeSecret string) gin.HandlerFunc {
 			return
 		}
 
-		if !ValidateNodeToken(nodeID, nodeToken, nodeSecret) {
+		if !ValidateNodeRequestToken(nodeID, nodeToken, nodeSecret, c.Request.Method, c.Request.URL.Path, c.Request.URL.RawQuery) {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "节点认证失败: Token无效"})
 			return
 		}
 
+		c.Set("node_id", nodeID)
 		c.Next()
 	}
 }
@@ -143,7 +144,7 @@ func AuthOrNodeMiddleware(jwtSecret []byte, nodeSecret string, publicPaths ...st
 		nodeID := c.GetHeader("X-Node-ID")
 		nodeToken := c.GetHeader("X-Node-Token")
 		if nodeID != "" && nodeToken != "" {
-			if ValidateNodeToken(nodeID, nodeToken, nodeSecret) {
+			if ValidateNodeRequestToken(nodeID, nodeToken, nodeSecret, c.Request.Method, c.Request.URL.Path, c.Request.URL.RawQuery) {
 				c.Set("node_id", nodeID)
 				c.Next()
 				return

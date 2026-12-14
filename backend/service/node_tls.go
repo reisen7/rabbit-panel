@@ -6,8 +6,10 @@
 package service
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -52,10 +54,52 @@ func NodeTLSConfig() *tls.Config {
 	return nodeTLSConfig
 }
 
-// NodeTransport 返回访问其它节点的 Transport（复用默认参数 + 节点 TLS 配置）。
+// NodeTransport 返回访问其它节点的 Transport（复用默认参数 + 节点 TLS 配置 + 拨号期 SSRF 校验）。
+// 在 DialContext 阶段对解析后的目标 IP 做校验并直接拨号已校验 IP，阻断 DNS Rebinding 与元数据地址访问。
 func NodeTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = NodeTLSConfig()
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("无效的节点连接地址: %w", err)
+		}
+		allowLoopback := allowLoopbackNodeAddr()
+		if ip := net.ParseIP(host); ip != nil {
+			if isBlockedNodeIP(ip, allowLoopback) {
+				return nil, fmt.Errorf("拒绝连接受限节点地址: %s", ip.String())
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		}
+		if !allowLoopback && isLoopbackHostname(host) {
+			return nil, fmt.Errorf("拒绝连接本地环回节点主机: %s", host)
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("无法解析节点主机: %s", host)
+		}
+		for _, ipAddr := range ips {
+			if isBlockedNodeIP(ipAddr.IP, allowLoopback) {
+				return nil, fmt.Errorf("节点主机 %s 解析到受限地址 %s，已拒绝", host, ipAddr.IP.String())
+			}
+		}
+		var lastErr error
+		for _, ipAddr := range ips {
+			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, lastErr
+	}
 	return transport
 }
 

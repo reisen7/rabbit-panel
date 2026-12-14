@@ -32,6 +32,8 @@ func TestParseToolCommandKeepsNodeSeparate(t *testing.T) {
 }
 
 func TestExecuteToolOnNamedNode(t *testing.T) {
+	t.Setenv("NODE_ALLOW_LOOPBACK", "true")
+	middleware.ResetNodeNonceCache()
 	var gotPath, gotNodeID, gotNodeToken, gotBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
@@ -71,7 +73,7 @@ func TestExecuteToolOnNamedNode(t *testing.T) {
 		t.Fatalf("list reply %q path %s", got, gotPath)
 	}
 	if gotPath != "/api/containers" || gotNodeID != "master" ||
-		!middleware.ValidateNodeToken(gotNodeID, gotNodeToken, "test-secret") {
+		!middleware.ValidateNodeRequestToken(gotNodeID, gotNodeToken, "test-secret", http.MethodGet, "/api/containers", "") {
 		t.Fatalf("path %s node id %s token %s", gotPath, gotNodeID, gotNodeToken)
 	}
 

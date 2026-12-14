@@ -203,7 +203,7 @@ func (s *NodeService) postMaster(client *http.Client, masterURL, path string, bo
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Node-ID", s.nodeID)
-	req.Header.Set("X-Node-Token", middleware.GenerateNodeToken(s.nodeID, s.nodeSecret))
+	req.Header.Set("X-Node-Token", middleware.GenerateNodeRequestToken(s.nodeID, s.nodeSecret, http.MethodPost, path, ""))
 
 	resp, err := client.Do(req)
 	if err != nil {

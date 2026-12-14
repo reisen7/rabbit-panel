@@ -144,10 +144,13 @@ func (s *Scheduler) forwardToWorker(ctx context.Context, workerAddr string, req 
 	scheme, host := ParseNodeAddress(workerAddr)
 	workerURL := fmt.Sprintf("%s://%s/api/containers/create", scheme, host)
 
-	httpReq, _ := http.NewRequest("POST", workerURL, bytes.NewBuffer(jsonData))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, workerURL, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return nil, err
+	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Node-ID", "master")
-	httpReq.Header.Set("X-Node-Token", middleware.GenerateNodeToken("master", s.nodeSecret))
+	httpReq.Header.Set("X-Node-Token", middleware.GenerateNodeRequestToken("master", s.nodeSecret, http.MethodPost, "/api/containers/create", ""))
 
 	client := NewNodeHTTPClient(30 * time.Second)
 	resp, err := client.Do(httpReq)

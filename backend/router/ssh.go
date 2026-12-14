@@ -85,6 +85,42 @@ func (r *Router) handleSshCredentialDelete(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "已删除"})
 }
 
+// handleSshKnownHostsList GET /api/ssh/known-hosts
+func (r *Router) handleSshKnownHostsList(c *gin.Context) {
+	list, err := r.app.SshService.ListKnownHosts()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if list == nil {
+		list = []*repository.SshHostKeyRecord{}
+	}
+	c.JSON(http.StatusOK, list)
+}
+
+// handleSshKnownHostDelete DELETE /api/ssh/known-hosts?host=&port=
+func (r *Router) handleSshKnownHostDelete(c *gin.Context) {
+	host := strings.TrimSpace(c.Query("host"))
+	if host == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "host 不能为空"})
+		return
+	}
+	port := 22
+	if rawPort := strings.TrimSpace(c.Query("port")); rawPort != "" {
+		p, err := strconv.Atoi(rawPort)
+		if err != nil || p <= 0 || p > 65535 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "port 无效"})
+			return
+		}
+		port = p
+	}
+	if err := r.app.SshService.DeleteKnownHost(host, port); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "已重置主机密钥指纹"})
+}
+
 // === SSH WebSocket 终端 ===
 
 // sshConnectMessage 是 WS 建立后客户端发送的第一条 JSON 消息：

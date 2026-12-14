@@ -8,7 +8,7 @@ func TestValidateNodeAddress(t *testing.T) {
 		"http://192.168.1.20:3958",
 		"https://worker.internal:3958",
 		"rabbit-worker:3958",
-		"[::1]:3958",
+		"[fd00::1]:3958",
 	}
 	for _, addr := range valid {
 		if err := ValidateNodeAddress(addr); err != nil {
@@ -28,10 +28,31 @@ func TestValidateNodeAddress(t *testing.T) {
 		"192.168.1.20:99999",            // 端口越界
 		"192.168.1.20:0",                // 端口越界
 		"host name:3958",                // 空白字符
+		// SSRF 防护：默认拒绝环回、链路本地/云元数据、未指定地址
+		"127.0.0.1:3958",
+		"[::1]:3958",
+		"localhost:3958",
+		"169.254.169.254:80",
+		"[fe80::1]:3958",
+		"[fd00:ec2::254]:80",
+		"0.0.0.0:3958",
 	}
 	for _, addr := range invalid {
 		if err := ValidateNodeAddress(addr); err == nil {
 			t.Errorf("invalid address %q accepted", addr)
+		}
+	}
+}
+
+func TestNodeTransportBlocksSSRFAtDialTime(t *testing.T) {
+	client := NewNodeHTTPClient(0)
+	for _, target := range []string{
+		"http://127.0.0.1:1/test",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://localhost:1/test",
+	} {
+		if _, err := client.Get(target); err == nil {
+			t.Errorf("NodeTransport must block SSRF target %s", target)
 		}
 	}
 }

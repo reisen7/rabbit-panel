@@ -96,16 +96,21 @@ func (s *confirmStore) wait(ctx context.Context, p *pendingConfirm, timeout time
 	return approve
 }
 
-// needsConfirm 返回需要人工确认的危险操作集合：
-// 停止/重启/删除/清理类与批量变更类，覆盖系统提示词里"关键操作"的定义。
+// needsConfirm 返回需要人工确认的危险/变更操作集合：
+// 启动/创建/拉取/停止/重启/删除/清理类与批量变更类。
+// 防止间接提示词注入（如容器日志中的恶意内容）在无人确认或微信等非交互通道静默执行变更操作。
 func needsConfirm(toolName string) bool {
 	switch toolName {
-	case "stop_container",
+	case "start_container",
+		"stop_container",
 		"restart_container",
 		"delete_container",
+		"run_container",
+		"pull_image",
 		"delete_image",
 		"delete_network",
 		"delete_volume",
+		"compose_up",
 		"compose_down",
 		"compose_restart",
 		"prune_containers",
@@ -115,35 +120,53 @@ func needsConfirm(toolName string) bool {
 	return false
 }
 
-// confirmSummary 生成给用户看的一句话操作描述。
-func confirmSummary(toolName string, args []string) string {
+// confirmSummary 生成给用户看的一句话操作描述（含目标节点，便于确认操作范围）。
+func confirmSummary(toolName string, args []string, node string) string {
 	target := ""
 	if len(args) > 0 {
 		target = args[0]
 	}
+	var desc string
 	switch toolName {
+	case "start_container":
+		desc = fmt.Sprintf("启动容器 %s", target)
 	case "stop_container":
-		return fmt.Sprintf("停止容器 %s", target)
+		desc = fmt.Sprintf("停止容器 %s", target)
 	case "restart_container":
-		return fmt.Sprintf("重启容器 %s", target)
+		desc = fmt.Sprintf("重启容器 %s", target)
 	case "delete_container":
-		return fmt.Sprintf("强制删除容器 %s", target)
+		desc = fmt.Sprintf("强制删除容器 %s", target)
+	case "run_container":
+		if len(args) > 1 && strings.TrimSpace(args[1]) != "" {
+			desc = fmt.Sprintf("创建并启动容器 %s（镜像 %s）", args[1], target)
+		} else {
+			desc = fmt.Sprintf("创建并启动容器（镜像 %s）", target)
+		}
+	case "pull_image":
+		desc = fmt.Sprintf("拉取镜像 %s", target)
 	case "delete_image":
-		return fmt.Sprintf("强制删除镜像 %s", target)
+		desc = fmt.Sprintf("强制删除镜像 %s", target)
 	case "delete_network":
-		return fmt.Sprintf("删除网络 %s", target)
+		desc = fmt.Sprintf("删除网络 %s", target)
 	case "delete_volume":
-		return fmt.Sprintf("删除存储卷 %s", target)
+		desc = fmt.Sprintf("删除存储卷 %s", target)
+	case "compose_up":
+		desc = fmt.Sprintf("启动 Compose 项目 %s", target)
 	case "compose_down":
-		return fmt.Sprintf("停止并移除 Compose 项目 %s", target)
+		desc = fmt.Sprintf("停止并移除 Compose 项目 %s", target)
 	case "compose_restart":
-		return fmt.Sprintf("重启 Compose 项目 %s", target)
+		desc = fmt.Sprintf("重启 Compose 项目 %s", target)
 	case "prune_containers":
-		return "清理所有已停止的容器"
+		desc = "清理所有已停止的容器"
 	case "prune_images":
-		return "清理所有未使用的镜像"
+		desc = "清理所有未使用的镜像"
+	default:
+		desc = "执行操作 " + strings.TrimSpace(toolName+" "+target)
 	}
-	return "执行操作 " + strings.TrimSpace(toolName+" "+target)
+	if node = strings.TrimSpace(node); node != "" {
+		return fmt.Sprintf("[节点 %s] %s", node, desc)
+	}
+	return desc
 }
 
 // ResolveConfirm 响应一条待确认操作。供 HTTP 端点调用。

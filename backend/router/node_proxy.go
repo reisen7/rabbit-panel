@@ -80,7 +80,7 @@ func (r *Router) containerNodeProxy() gin.HandlerFunc {
 			query.Del("token")
 			req.URL.RawQuery = query.Encode()
 			req.Header.Set("X-Node-ID", "master")
-			req.Header.Set("X-Node-Token", middleware.GenerateNodeToken("master", r.app.NodeSecret))
+			req.Header.Set("X-Node-Token", middleware.GenerateNodeRequestToken("master", r.app.NodeSecret, req.Method, req.URL.Path, req.URL.RawQuery))
 		}
 		proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, proxyErr error) {
 			w.Header().Set("Content-Type", "application/json")

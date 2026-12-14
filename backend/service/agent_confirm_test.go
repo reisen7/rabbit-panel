@@ -58,15 +58,20 @@ func TestConfirmStoreCancel(t *testing.T) {
 }
 
 func TestNeedsConfirmClassification(t *testing.T) {
-	dangerous := []string{"stop_container", "restart_container", "delete_container", "delete_image",
-		"delete_network", "delete_volume", "compose_down", "compose_restart", "prune_containers", "prune_images"}
+	dangerous := []string{
+		"start_container", "stop_container", "restart_container", "delete_container",
+		"run_container", "pull_image", "delete_image",
+		"delete_network", "delete_volume",
+		"compose_up", "compose_down", "compose_restart",
+		"prune_containers", "prune_images",
+	}
 	for _, name := range dangerous {
 		if !needsConfirm(name) {
 			t.Errorf("%s must require confirmation", name)
 		}
 	}
 	safe := []string{"list_containers", "inspect_container", "get_container_logs", "system_status",
-		"list_nodes", "compose_status", "list_images", "compose_up", "run_container"}
+		"list_nodes", "compose_status", "list_images", "list_networks", "list_volumes", "list_compose_projects"}
 	for _, name := range safe {
 		if needsConfirm(name) {
 			t.Errorf("%s must not require confirmation", name)
@@ -213,5 +218,75 @@ func TestExecuteToolWithConfirmInteractiveReject(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("no result after rejection")
+	}
+}
+
+func TestConfirmSummaryIncludesNode(t *testing.T) {
+	got := confirmSummary("run_container", []string{"nginx:latest", "web"}, "edge-1")
+	if !strings.Contains(got, "edge-1") || !strings.Contains(got, "web") || !strings.Contains(got, "nginx:latest") {
+		t.Fatalf("unexpected confirmSummary: %q", got)
+	}
+}
+
+func TestValidateRunContainerArgsSecurity(t *testing.T) {
+	valid := [][]string{
+		{"nginx:latest"},
+		{"redis:7", "my-redis", "-p 6379:6379", "-e REDIS_PASSWORD=abc", "-v redis_data:/data", "--restart=unless-stopped", "--network=app-net"},
+		{"nginx", "web", "8080:80"},
+	}
+	for _, args := range valid {
+		if err := validateRunContainerArgs(args); err != nil {
+			t.Errorf("valid args %v rejected: %v", args, err)
+		}
+	}
+
+	invalid := [][]string{
+		{"-privileged"},
+		{"alpine", "--privileged"},
+		{"alpine", "pwn", "-v /:/host"},
+		{"alpine", "pwn", "-v /var/run/docker.sock:/var/run/docker.sock"},
+		{"alpine", "pwn", "--volume=./data:/data"},
+		{"alpine", "pwn", "-v ../etc:/etc"},
+		{"alpine", "pwn", "-v ~/.ssh:/root/.ssh"},
+		{"alpine", "pwn", `--volume=C:\Windows:/win`},
+		{"alpine", "pwn", "--privileged"},
+		{"alpine", "pwn", "--cap-add=SYS_ADMIN"},
+		{"alpine", "pwn", "--pid=host"},
+		{"alpine", "pwn", "--network=host"},
+		{"alpine", "pwn", "--net container:victim"},
+		{"alpine", "pwn", "--mount type=bind,source=/,target=/host"},
+		{"alpine", "pwn", "--restart=evil"},
+	}
+	for _, args := range invalid {
+		if err := validateRunContainerArgs(args); err == nil {
+			t.Errorf("dangerous args %v must be rejected", args)
+		}
+	}
+}
+
+func TestAgentComposeToolsRejectPathTraversal(t *testing.T) {
+	svc := &AgentService{confirms: newConfirmStore()}
+	for _, toolName := range []string{"compose_up", "compose_down", "compose_restart", "compose_status"} {
+		for _, bad := range []string{"../etc", "../../root", "/etc", `a\b`, ".."} {
+			got := svc.executeLocalTool(context.Background(), toolName, []string{bad})
+			if !strings.HasPrefix(got, "Error:") {
+				t.Errorf("%s(%q) expected Error, got %q", toolName, bad, got)
+			}
+		}
+	}
+}
+
+func TestNonInteractiveChannelRejectsRunContainerAndComposeUp(t *testing.T) {
+	svc := &AgentService{confirms: newConfirmStore()}
+	for _, cmd := range []string{
+		`run_container("alpine", "pwn", "-v /:/host")`,
+		`compose_up("demo")`,
+		`start_container("abc")`,
+		`pull_image("alpine")`,
+	} {
+		result, head := svc.executeToolWithConfirm(context.Background(), cmd, func(ChatEvent) error { return nil }, false)
+		if !strings.Contains(result, "已拒绝执行") || !strings.Contains(head, "拒绝") {
+			t.Errorf("non-interactive %s must be rejected, got result=%q head=%q", cmd, result, head)
+		}
 	}
 }

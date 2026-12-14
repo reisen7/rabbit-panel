@@ -2,7 +2,11 @@ package service
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,8 +16,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,15 +32,14 @@ const (
 	updateManifestURL         = "https://reisen7.github.io/rabbit-panel/latest.json"
 	updateManifestFallbackURL = "https://raw.githubusercontent.com/reisen7/rabbit-panel/gh-pages/latest.json"
 	updateManifestMirrorURL   = "https://cdn.jsdelivr.net/gh/reisen7/rabbit-panel@gh-pages/latest.json"
-	updateLogPath             = "/tmp/rabbit-panel-update.log"
-	updateScriptPath          = "/tmp/rabbit-panel-update.sh"
-	updateBinaryDir           = "/tmp/rabbit-panel-update"
-	updateStatePath           = "/tmp/rabbit-panel-update.state"
-	updateResultPath          = "/tmp/rabbit-panel-update.result"
 
 	// When set to true, the update check (manifest fetch) is skipped entirely.
 	updateCheckDisabledEnv = "RABBIT_UPDATE_CHECK_DISABLED"
 )
+
+// UpdateManifestPublicKey 为 Ed25519 公钥（hex 或 base64），可通过 -ldflags 注入或
+// RABBIT_UPDATE_PUBLIC_KEY 环境变量提供。配置后，二进制在线更新强制校验 manifest 签名。
+var UpdateManifestPublicKey = ""
 
 type BuildInfo struct {
 	Version   string `json:"version"`
@@ -63,6 +68,7 @@ type UpdateManifest struct {
 	DockerTags   []string          `json:"docker_tags"`
 	Assets       map[string]string `json:"assets"`
 	SHA256       map[string]string `json:"sha256"`
+	Signature    string            `json:"signature,omitempty"`
 }
 
 type UpdateCheckResult struct {
@@ -120,15 +126,14 @@ type UpdateSettings struct {
 	LastUpdateError    string `json:"last_update_error"`
 	PreparedBinaryPath string `json:"prepared_binary_path"`
 	PreparedVersion    string `json:"prepared_version"`
+	PreparedSHA256     string `json:"prepared_sha256,omitempty"`
 }
 
 type externalUpdateResult struct {
-	Status             string
-	LastUpdateTime     string
-	LastError          string
-	ClearPrepared      bool
-	PreparedBinaryPath string
-	PreparedVersion    string
+	Status         string
+	LastUpdateTime string
+	LastError      string
+	ClearPrepared  bool
 }
 
 type UpdateService struct {
@@ -136,6 +141,7 @@ type UpdateService struct {
 	buildInfo      BuildInfo
 	httpClient     *http.Client
 	downloadClient *http.Client
+	updateDir      string
 	mu             sync.Mutex
 
 	manifestMu           sync.Mutex
@@ -159,19 +165,73 @@ type manifestFetch struct {
 }
 
 func NewUpdateService(fileRepo repository.IFileRepository, buildInfo BuildInfo) *UpdateService {
+	updateDir := resolveUpdateDir()
 	return &UpdateService{
 		fileRepo:  fileRepo,
 		buildInfo: buildInfo,
+		updateDir: updateDir,
 		httpClient: &http.Client{
 			Timeout: 20 * time.Second,
 		},
 		// Binary downloads can take much longer than manifest checks.
-		// We rely on request contexts to bound download duration.
-		downloadClient:       &http.Client{},
+		// We rely on request contexts to bound download duration and forbid HTTPS -> HTTP downgrades on redirects.
+		downloadClient: &http.Client{
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 10 {
+					return errors.New("stopped after 10 redirects")
+				}
+				if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+					return fmt.Errorf("refusing redirect downgrade from https to %s", req.URL.Scheme)
+				}
+				return nil
+			},
+		},
 		manifestFetchTimeout: 10 * time.Second,
 		manifestSuccessTTL:   10 * time.Minute,
 		manifestFailureTTL:   time.Minute,
 	}
+}
+
+func resolveUpdateDir() string {
+	dir := strings.TrimSpace(os.Getenv("RABBIT_UPDATE_DIR"))
+	if dir == "" {
+		dir = "./data/update"
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		return abs
+	}
+	return dir
+}
+
+func (s *UpdateService) ensureUpdateDir() error {
+	if s.updateDir == "" {
+		s.updateDir = resolveUpdateDir()
+	}
+	if err := os.MkdirAll(s.updateDir, 0700); err != nil {
+		return err
+	}
+	_ = os.Chmod(s.updateDir, 0700)
+	return nil
+}
+
+func (s *UpdateService) updateLogPath() string {
+	return filepath.Join(s.updateDir, "update.log")
+}
+
+func (s *UpdateService) updateScriptPath() string {
+	return filepath.Join(s.updateDir, "update.sh")
+}
+
+func (s *UpdateService) updateBinaryDir() string {
+	return filepath.Join(s.updateDir, "bin")
+}
+
+func (s *UpdateService) updateStatePath() string {
+	return filepath.Join(s.updateDir, "update.state")
+}
+
+func (s *UpdateService) updateResultPath() string {
+	return filepath.Join(s.updateDir, "update.result")
 }
 
 func (s *UpdateService) GetBuildInfo() BuildInfo {
@@ -309,19 +369,20 @@ func (s *UpdateService) ClearUpdateState() error {
 	if err != nil {
 		return err
 	}
-	if state, ok := readRuntimeUpdateState(); ok && updateTaskStillActive(state) {
+	if state, ok := s.readRuntimeUpdateState(); ok && updateTaskStillActive(state) {
 		return errors.New("cannot clear update state while an update task is still running")
 	}
 
-	_ = os.RemoveAll(updateBinaryDir)
-	_ = os.Remove(updateLogPath)
-	_ = os.Remove(updateStatePath)
-	_ = os.Remove(updateResultPath)
+	_ = os.RemoveAll(s.updateBinaryDir())
+	_ = os.Remove(s.updateLogPath())
+	_ = os.Remove(s.updateStatePath())
+	_ = os.Remove(s.updateResultPath())
 	settings.LastUpdateTime = ""
 	settings.LastUpdateStatus = ""
 	settings.LastUpdateError = ""
 	settings.PreparedBinaryPath = ""
 	settings.PreparedVersion = ""
+	settings.PreparedSHA256 = ""
 	return s.saveSettings(settings)
 }
 
@@ -333,6 +394,9 @@ func (s *UpdateService) PrepareUpdate(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureUpdateDir(); err != nil {
+		return err
+	}
 	if err := s.reconcileUpdateArtifacts(); err != nil {
 		return err
 	}
@@ -344,16 +408,16 @@ func (s *UpdateService) PrepareUpdate(ctx context.Context) error {
 	if deploy.Mode != "docker" && deploy.Mode != "binary" {
 		return errors.New("unsupported deploy mode for update")
 	}
-	activeState, active := readRuntimeUpdateState()
+	activeState, active := s.readRuntimeUpdateState()
 	if active && (activeState.Status == "running" || activeState.Status == "applying") {
 		return errors.New("an update task is already running")
 	}
-	manifest, err := s.fetchManifest(ctx)
-	if err != nil {
-		return err
-	}
 
 	if deploy.Mode == "binary" {
+		manifest, err := s.fetchManifestForUpdate(ctx)
+		if err != nil {
+			return err
+		}
 		return s.prepareBinaryUpdate(ctx, manifest, deploy)
 	}
 	return s.startDockerUpdate(deploy)
@@ -363,6 +427,9 @@ func (s *UpdateService) ApplyPreparedUpdate() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureUpdateDir(); err != nil {
+		return err
+	}
 	if err := s.reconcileUpdateArtifacts(); err != nil {
 		return err
 	}
@@ -384,18 +451,40 @@ func (s *UpdateService) ApplyPreparedUpdate() error {
 	if preparedPath == "" {
 		return errors.New("no prepared update package available")
 	}
-	if _, err := os.Stat(preparedPath); err != nil {
+	if !isPathWithinDir(preparedPath, s.updateBinaryDir()) {
+		return errors.New("prepared update package path is outside trusted update directory")
+	}
+	if err := validateUpdateVersion(settings.PreparedVersion); err != nil {
+		return err
+	}
+	info, err := os.Lstat(preparedPath)
+	if err != nil {
 		settings.PreparedBinaryPath = ""
 		settings.PreparedVersion = ""
+		settings.PreparedSHA256 = ""
 		settings.LastUpdateStatus = "failed"
 		settings.LastUpdateError = "prepared update package is missing; please download it again"
 		settings.LastUpdateTime = time.Now().Format(time.RFC3339)
 		_ = s.saveSettings(settings)
-		clearRuntimeUpdateState()
+		s.clearRuntimeUpdateState()
 		return errors.New("prepared update package is missing; please download it again")
 	}
+	if !info.Mode().IsRegular() {
+		return errors.New("prepared update package must be a regular file")
+	}
+	expectedSHA := strings.ToLower(strings.TrimSpace(settings.PreparedSHA256))
+	if !isValidSHA256Hex(expectedSHA) {
+		return errors.New("prepared update package missing valid sha256; please download it again")
+	}
+	actualSHA, err := fileSHA256(preparedPath)
+	if err != nil {
+		return fmt.Errorf("verify prepared binary failed: %w", err)
+	}
+	if subtle.ConstantTimeCompare([]byte(actualSHA), []byte(expectedSHA)) != 1 {
+		return errors.New("prepared update package sha256 mismatch; refusing to apply")
+	}
 
-	return s.applyBinaryUpdate(preparedPath, deploy, settings.PreparedVersion)
+	return s.applyBinaryUpdate(preparedPath, deploy, settings.PreparedVersion, expectedSHA)
 }
 
 func (s *UpdateService) GetTaskStatus() (*UpdateTaskStatus, error) {
@@ -407,7 +496,7 @@ func (s *UpdateService) GetTaskStatus() (*UpdateTaskStatus, error) {
 		return nil, err
 	}
 
-	if runtimeState, ok := readRuntimeUpdateState(); ok {
+	if runtimeState, ok := s.readRuntimeUpdateState(); ok {
 		return &UpdateTaskStatus{
 			Status:          runtimeState.Status,
 			Stage:           runtimeState.Stage,
@@ -415,13 +504,13 @@ func (s *UpdateService) GetTaskStatus() (*UpdateTaskStatus, error) {
 			ProgressKnown:   runtimeState.ProgressKnown,
 			LastUpdateTime:  runtimeState.LastUpdateTime,
 			LastError:       runtimeState.LastError,
-			LogLines:        readLastLogLines(updateLogPath, 80),
+			LogLines:        readLastLogLines(s.updateLogPath(), 80),
 			Prepared:        runtimeState.Prepared || strings.TrimSpace(settings.PreparedBinaryPath) != "",
 			PreparedVersion: runtimeState.PreparedVersion,
 		}, nil
 	}
 
-	logLines := readLastLogLines(updateLogPath, 80)
+	logLines := readLastLogLines(s.updateLogPath(), 80)
 	stage, progress, progressKnown := deriveStage(logLines, settings.LastUpdateStatus)
 
 	return &UpdateTaskStatus{
@@ -450,6 +539,7 @@ func (s *UpdateService) loadSettings() (*UpdateSettings, error) {
 		LastUpdateError:    record.LastUpdateError,
 		PreparedBinaryPath: record.PreparedBinaryPath,
 		PreparedVersion:    record.PreparedVersion,
+		PreparedSHA256:     record.PreparedSHA256,
 	}, nil
 }
 
@@ -462,6 +552,7 @@ func (s *UpdateService) saveSettings(settings *UpdateSettings) error {
 		LastUpdateError:    settings.LastUpdateError,
 		PreparedBinaryPath: settings.PreparedBinaryPath,
 		PreparedVersion:    settings.PreparedVersion,
+		PreparedSHA256:     settings.PreparedSHA256,
 	})
 }
 
@@ -519,11 +610,29 @@ func (s *UpdateService) getManifest(ctx context.Context, force bool) (*UpdateMan
 }
 
 func (s *UpdateService) fetchManifest(ctx context.Context) (*UpdateManifest, error) {
+	return s.fetchManifestWithOptions(ctx, true)
+}
+
+// fetchManifestForUpdate 拉取用于实际二进制更新的 manifest：
+// 若配置了 Ed25519 公钥，则允许所有镜像源（随后强制验签）；
+// 若尚未配置公钥，则仅向官方主/备源拉取，不信任第三方 CDN 镜像。
+func (s *UpdateService) fetchManifestForUpdate(ctx context.Context) (*UpdateManifest, error) {
+	_, hasKey, err := resolveUpdatePublicKey()
+	if err != nil {
+		return nil, err
+	}
+	return s.fetchManifestWithOptions(ctx, hasKey)
+}
+
+func (s *UpdateService) fetchManifestWithOptions(ctx context.Context, allowMirror bool) (*UpdateManifest, error) {
 	primaryURL := getEnv("RABBIT_UPDATE_MANIFEST_URL", updateManifestURL)
 	fallbackURL := getEnv("RABBIT_UPDATE_MANIFEST_FALLBACK_URL", updateManifestFallbackURL)
-	mirrorURL := getEnv("RABBIT_UPDATE_MANIFEST_MIRROR_URL", updateManifestMirrorURL)
-	if lower := strings.ToLower(strings.TrimSpace(mirrorURL)); lower == "off" || lower == "-" {
-		mirrorURL = ""
+	mirrorURL := ""
+	if allowMirror {
+		mirrorURL = getEnv("RABBIT_UPDATE_MANIFEST_MIRROR_URL", updateManifestMirrorURL)
+		if lower := strings.ToLower(strings.TrimSpace(mirrorURL)); lower == "off" || lower == "-" {
+			mirrorURL = ""
+		}
 	}
 
 	var urls []string
@@ -601,6 +710,12 @@ func (s *UpdateService) fetchManifestFromURL(ctx context.Context, manifestURL st
 }
 
 func (s *UpdateService) prepareBinaryUpdate(ctx context.Context, manifest *UpdateManifest, deploy DeployConfig) error {
+	if err := validateUpdateVersion(manifest.Version); err != nil {
+		return err
+	}
+	if err := verifyManifestForUpdate(manifest); err != nil {
+		return err
+	}
 	assetURL, assetName, archKey, err := findBinaryAsset(manifest.Assets)
 	if err != nil {
 		return err
@@ -610,27 +725,36 @@ func (s *UpdateService) prepareBinaryUpdate(ctx context.Context, manifest *Updat
 		return err
 	}
 
-	if err := os.MkdirAll(updateBinaryDir, 0755); err != nil {
+	if err := s.ensureUpdateDir(); err != nil {
 		return err
 	}
-	downloadPath := filepath.Join(updateBinaryDir, assetName)
+	binDir := s.updateBinaryDir()
+	if err := os.MkdirAll(binDir, 0700); err != nil {
+		return err
+	}
+	_ = os.Chmod(binDir, 0700)
+	downloadPath := filepath.Join(binDir, assetName)
+	if !isPathWithinDir(downloadPath, binDir) {
+		return fmt.Errorf("invalid release asset filename: %s", assetName)
+	}
 	settings, err := s.loadSettings()
 	if err != nil {
 		return err
 	}
-	if previousPath := strings.TrimSpace(settings.PreparedBinaryPath); previousPath != "" && previousPath != downloadPath {
+	if previousPath := strings.TrimSpace(settings.PreparedBinaryPath); previousPath != "" && previousPath != downloadPath && isPathWithinDir(previousPath, binDir) {
 		_ = os.Remove(previousPath)
 	}
-	_ = os.Remove(updateResultPath)
+	_ = os.Remove(s.updateResultPath())
 	settings.PreparedBinaryPath = ""
 	settings.PreparedVersion = ""
+	settings.PreparedSHA256 = ""
 	settings.LastUpdateStatus = "running"
 	settings.LastUpdateError = ""
 	settings.LastUpdateTime = time.Now().Format(time.RFC3339)
 	if err := s.saveSettings(settings); err != nil {
 		return err
 	}
-	writeRuntimeUpdateState(runtimeUpdateState{
+	s.writeRuntimeUpdateState(runtimeUpdateState{
 		Status:         "running",
 		Stage:          "downloading",
 		Progress:       0,
@@ -645,7 +769,7 @@ func (s *UpdateService) prepareBinaryUpdate(ctx context.Context, manifest *Updat
 
 		if err := s.downloadBinaryWithProgress(downloadCtx, assetURL, downloadPath, expectedSHA); err != nil {
 			s.updateStatus("failed", err.Error())
-			clearRuntimeUpdateState()
+			s.clearRuntimeUpdateState()
 			return
 		}
 
@@ -656,15 +780,16 @@ func (s *UpdateService) prepareBinaryUpdate(ctx context.Context, manifest *Updat
 		}
 		nextSettings.PreparedBinaryPath = downloadPath
 		nextSettings.PreparedVersion = manifest.Version
+		nextSettings.PreparedSHA256 = expectedSHA
 		nextSettings.LastUpdateStatus = "downloaded"
 		nextSettings.LastUpdateError = ""
 		nextSettings.LastUpdateTime = time.Now().Format(time.RFC3339)
 		if err := s.saveSettings(nextSettings); err != nil {
 			s.updateStatus("failed", err.Error())
-			clearRuntimeUpdateState()
+			s.clearRuntimeUpdateState()
 			return
 		}
-		writeRuntimeUpdateState(runtimeUpdateState{
+		s.writeRuntimeUpdateState(runtimeUpdateState{
 			Status:             "downloaded",
 			Stage:              "downloaded",
 			Progress:           100,
@@ -681,6 +806,9 @@ func (s *UpdateService) prepareBinaryUpdate(ctx context.Context, manifest *Updat
 }
 
 func (s *UpdateService) startDockerUpdate(deploy DeployConfig) error {
+	if err := s.ensureUpdateDir(); err != nil {
+		return err
+	}
 	script := fmt.Sprintf(`#!/bin/sh
 set -eu
 LOG_FILE=%s
@@ -701,17 +829,18 @@ if command -v docker >/dev/null 2>&1; then
   docker compose -f "$COMPOSE_FILE" up -d
 else
   echo "using docker:cli helper container"
-  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PROJECT_DIR":"$PROJECT_DIR" -w "$PROJECT_DIR" docker:cli sh -c "docker compose -f \"$COMPOSE_FILE\" pull && docker compose -f \"$COMPOSE_FILE\" up -d"
+  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PROJECT_DIR":"$PROJECT_DIR" -w "$PROJECT_DIR" docker:cli sh -c 'docker compose -f "$1" pull && docker compose -f "$1" up -d' _ "$COMPOSE_FILE"
 fi
 echo "docker update completed"
-`, shellQuote(updateLogPath), time.Now().Format(time.RFC3339), shellQuote(deploy.HostProjectDir), shellQuote(deploy.ComposeFile))
+`, shellQuote(s.updateLogPath()), time.Now().Format(time.RFC3339), shellQuote(deploy.HostProjectDir), shellQuote(deploy.ComposeFile))
 
-	if err := os.WriteFile(updateScriptPath, []byte(script), 0700); err != nil {
+	scriptPath := s.updateScriptPath()
+	if err := atomicWriteFile(scriptPath, []byte(script), 0700); err != nil {
 		return err
 	}
 
 	s.updateStatus("running", "")
-	writeRuntimeUpdateState(runtimeUpdateState{
+	s.writeRuntimeUpdateState(runtimeUpdateState{
 		Status:         "running",
 		Stage:          "recreating",
 		Progress:       0,
@@ -719,17 +848,17 @@ echo "docker update completed"
 		LastUpdateTime: time.Now().Format(time.RFC3339),
 		OwnerPID:       os.Getpid(),
 	})
-	cmd := exec.Command("nohup", "sh", updateScriptPath)
+	cmd := exec.Command("nohup", "sh", scriptPath)
 	if err := cmd.Start(); err != nil {
 		s.updateStatus("failed", err.Error())
-		clearRuntimeUpdateState()
+		s.clearRuntimeUpdateState()
 		return err
 	}
 	go s.watchProcess(cmd)
 	return nil
 }
 
-func (s *UpdateService) applyBinaryUpdate(preparedPath string, deploy DeployConfig, preparedVersion string) error {
+func (s *UpdateService) applyBinaryUpdate(preparedPath string, deploy DeployConfig, preparedVersion, expectedSHA string) error {
 	execPath, err := os.Executable()
 	if err != nil {
 		return err
@@ -739,115 +868,18 @@ func (s *UpdateService) applyBinaryUpdate(preparedPath string, deploy DeployConf
 		return err
 	}
 
-	if err := os.Remove(updateResultPath); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(s.updateResultPath()); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 
-	script := fmt.Sprintf(`#!/bin/sh
-set -eu
-LOG_FILE=%s
-STATE_FILE=%s
-RESULT_FILE=%s
-mkdir -p "$(dirname "$LOG_FILE")"
-: >"$LOG_FILE"
-exec >>"$LOG_FILE" 2>&1
-now() {
-  date --iso-8601=seconds 2>/dev/null || date "+%%Y-%%m-%%dT%%H:%%M:%%S%%z"
-}
-sanitize() {
-  printf "%%s" "$1" | tr '\n' ' ' | tr '\r' ' '
-}
-CURRENT_STAGE="initializing"
-write_state() {
-  status="$1"
-  stage="$2"
-  progress="$3"
-  error_message="${4:-}"
-  cat >"$STATE_FILE" <<EOF
-status=$status
-stage=$stage
-progress=$progress
-progress_known=true
-last_update_time=$(now)
-last_error=$(sanitize "$error_message")
-prepared=true
-prepared_version=%s
-prepared_binary_path=%s
-worker_pid=$$
-EOF
-}
-write_result() {
-  status="$1"
-  error_message="${2:-}"
-  clear_prepared="${3:-false}"
-  cat >"$RESULT_FILE" <<EOF
-status=$status
-last_update_time=$(now)
-last_error=$(sanitize "$error_message")
-clear_prepared=$clear_prepared
-prepared_binary_path=%s
-prepared_version=%s
-EOF
-}
-fail() {
-  message="${1:-update apply failed}"
-  write_result failed "$message" false
-  rm -f "$STATE_FILE"
-  echo "$message"
-  exit 1
-}
-trap 'code=$?; if [ "$code" -ne 0 ] && [ ! -f "$RESULT_FILE" ]; then write_result failed "$CURRENT_STAGE" false; rm -f "$STATE_FILE"; echo "$CURRENT_STAGE"; fi' EXIT
-echo "[%s] applying downloaded update"
-CURRENT_BIN=%s
-BACKUP_BIN="${CURRENT_BIN}.bak"
-TMP_BIN="${CURRENT_BIN}.new"
-NEW_BIN=%s
-if [ ! -f "$NEW_BIN" ]; then
-  fail "prepared binary not found: $NEW_BIN"
-fi
-write_state applying applying 100
-echo "current binary: $CURRENT_BIN"
-echo "prepared binary: $NEW_BIN"
-CURRENT_STAGE="creating backup"
-echo "creating backup: $BACKUP_BIN"
-cp "$CURRENT_BIN" "$BACKUP_BIN"
-echo "backup created"
-CURRENT_STAGE="stopping service: %s"
-write_state applying stopping 100
-echo "stopping service: %s"
-systemctl stop %s
-echo "service stopped"
-CURRENT_STAGE="replacing binary"
-echo "preparing replacement binary"
-cp "$NEW_BIN" "$TMP_BIN"
-chmod +x "$TMP_BIN"
-mv -f "$TMP_BIN" "$CURRENT_BIN"
-echo "binary replaced"
-CURRENT_STAGE="starting service: %s"
-write_state applying restarting 100
-echo "starting service: %s"
-systemctl reset-failed %s || true
-if ! systemctl start %s; then
-  echo "service start failed, rolling back"
-  cp "$BACKUP_BIN" "$CURRENT_BIN"
-  chmod +x "$CURRENT_BIN"
-  systemctl reset-failed %s || true
-  systemctl start %s || true
-  fail "service start failed after replacement, rollback attempted"
-fi
-echo "service started"
-CURRENT_STAGE="completed"
-write_result success "" true
-rm -f "$STATE_FILE" "$NEW_BIN" "$LOG_FILE"
-echo "update apply completed"
-`, shellQuote(updateLogPath), shellQuote(updateStatePath), shellQuote(updateResultPath), preparedVersion, preparedPath, preparedPath, preparedVersion, time.Now().Format(time.RFC3339), shellQuote(execPath), shellQuote(preparedPath), shellQuote(deploy.ServiceName), shellQuote(deploy.ServiceName), shellQuote(deploy.ServiceName), shellQuote(deploy.ServiceName), shellQuote(deploy.ServiceName), shellQuote(deploy.ServiceName), shellQuote(deploy.ServiceName), shellQuote(deploy.ServiceName), shellQuote(deploy.ServiceName))
-
-	if err := os.WriteFile(updateScriptPath, []byte(script), 0700); err != nil {
+	script := s.renderBinaryApplyScript(execPath, preparedPath, deploy.ServiceName, preparedVersion, expectedSHA)
+	scriptPath := s.updateScriptPath()
+	if err := atomicWriteFile(scriptPath, []byte(script), 0700); err != nil {
 		return err
 	}
 
 	s.updateStatus("applying", "")
-	writeRuntimeUpdateState(runtimeUpdateState{
+	s.writeRuntimeUpdateState(runtimeUpdateState{
 		Status:             "applying",
 		Stage:              "applying",
 		Progress:           100,
@@ -858,19 +890,142 @@ echo "update apply completed"
 		PreparedBinaryPath: preparedPath,
 		OwnerPID:           os.Getpid(),
 	})
-	if err := startDetachedUpdateScript(updateScriptPath); err != nil {
+	if err := startDetachedUpdateScript(scriptPath); err != nil {
 		s.updateStatus("failed", err.Error())
-		clearRuntimeUpdateState()
+		s.clearRuntimeUpdateState()
 		return err
 	}
 	return nil
 }
 
+// renderBinaryApplyScript 生成无未引号 heredoc 展开风险的二进制替换脚本。
+// 所有动态参数均通过单引号 shellQuote 传入变量，并用 printf '%s' 写入状态/结果文件；
+// 替换前在脚本内再次校验 SHA-256 防止 TOCTOU 篡改。
+func (s *UpdateService) renderBinaryApplyScript(execPath, preparedPath, serviceName, preparedVersion, expectedSHA string) string {
+	return fmt.Sprintf(`#!/bin/sh
+set -eu
+umask 077
+LOG_FILE=%s
+STATE_FILE=%s
+RESULT_FILE=%s
+PREPARED_VERSION=%s
+PREPARED_BIN=%s
+EXPECTED_SHA=%s
+SERVICE_NAME=%s
+mkdir -p "$(dirname "$LOG_FILE")"
+: >"$LOG_FILE"
+exec >>"$LOG_FILE" 2>&1
+now() {
+  date --iso-8601=seconds 2>/dev/null || date "+%%Y-%%m-%%dT%%H:%%M:%%S%%z"
+}
+sanitize() {
+  printf '%%s' "$1" | tr '\n' ' ' | tr '\r' ' '
+}
+CURRENT_STAGE="initializing"
+write_state() {
+  status="$1"
+  stage="$2"
+  progress="$3"
+  error_message="${4:-}"
+  {
+    printf 'status=%%s\n' "$status"
+    printf 'stage=%%s\n' "$stage"
+    printf 'progress=%%s\n' "$progress"
+    printf 'progress_known=true\n'
+    printf 'last_update_time=%%s\n' "$(now)"
+    printf 'last_error=%%s\n' "$(sanitize "$error_message")"
+    printf 'prepared=true\n'
+    printf 'prepared_version=%%s\n' "$PREPARED_VERSION"
+    printf 'prepared_binary_path=%%s\n' "$PREPARED_BIN"
+    printf 'worker_pid=%%s\n' "$$"
+  } >"$STATE_FILE"
+}
+write_result() {
+  status="$1"
+  error_message="${2:-}"
+  clear_prepared="${3:-false}"
+  {
+    printf 'status=%%s\n' "$status"
+    printf 'last_update_time=%%s\n' "$(now)"
+    printf 'last_error=%%s\n' "$(sanitize "$error_message")"
+    printf 'clear_prepared=%%s\n' "$clear_prepared"
+  } >"$RESULT_FILE"
+}
+fail() {
+  message="${1:-update apply failed}"
+  write_result failed "$message" false
+  rm -f "$STATE_FILE"
+  printf '%%s\n' "$message"
+  exit 1
+}
+trap 'code=$?; if [ "$code" -ne 0 ] && [ ! -f "$RESULT_FILE" ]; then write_result failed "$CURRENT_STAGE" false; rm -f "$STATE_FILE"; printf "%%s\n" "$CURRENT_STAGE"; fi' EXIT
+printf '[%%s] applying downloaded update\n' %s
+CURRENT_BIN=%s
+BACKUP_BIN="${CURRENT_BIN}.bak"
+TMP_BIN="${CURRENT_BIN}.new"
+NEW_BIN="$PREPARED_BIN"
+if [ ! -f "$NEW_BIN" ] || [ -L "$NEW_BIN" ]; then
+  fail "prepared binary not found or invalid: $NEW_BIN"
+fi
+if [ -n "$EXPECTED_SHA" ] && command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL_SHA=$(sha256sum "$NEW_BIN" | awk '{print $1}')
+  if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+    fail "prepared binary sha256 mismatch before apply"
+  fi
+fi
+write_state applying applying 100
+printf 'current binary: %%s\n' "$CURRENT_BIN"
+printf 'prepared binary: %%s\n' "$NEW_BIN"
+CURRENT_STAGE="creating backup"
+printf 'creating backup: %%s\n' "$BACKUP_BIN"
+cp "$CURRENT_BIN" "$BACKUP_BIN"
+echo "backup created"
+CURRENT_STAGE="stopping service: $SERVICE_NAME"
+write_state applying stopping 100
+printf 'stopping service: %%s\n' "$SERVICE_NAME"
+systemctl stop "$SERVICE_NAME"
+echo "service stopped"
+CURRENT_STAGE="replacing binary"
+echo "preparing replacement binary"
+cp "$NEW_BIN" "$TMP_BIN"
+chmod +x "$TMP_BIN"
+mv -f "$TMP_BIN" "$CURRENT_BIN"
+echo "binary replaced"
+CURRENT_STAGE="starting service: $SERVICE_NAME"
+write_state applying restarting 100
+printf 'starting service: %%s\n' "$SERVICE_NAME"
+systemctl reset-failed "$SERVICE_NAME" || true
+if ! systemctl start "$SERVICE_NAME"; then
+  echo "service start failed, rolling back"
+  cp "$BACKUP_BIN" "$CURRENT_BIN"
+  chmod +x "$CURRENT_BIN"
+  systemctl reset-failed "$SERVICE_NAME" || true
+  systemctl start "$SERVICE_NAME" || true
+  fail "service start failed after replacement, rollback attempted"
+fi
+echo "service started"
+CURRENT_STAGE="completed"
+write_result success "" true
+rm -f "$STATE_FILE" "$NEW_BIN" "$LOG_FILE"
+echo "update apply completed"
+`,
+		shellQuote(s.updateLogPath()),
+		shellQuote(s.updateStatePath()),
+		shellQuote(s.updateResultPath()),
+		shellQuote(preparedVersion),
+		shellQuote(preparedPath),
+		shellQuote(expectedSHA),
+		shellQuote(serviceName),
+		shellQuote(time.Now().Format(time.RFC3339)),
+		shellQuote(execPath),
+	)
+}
+
 func (s *UpdateService) downloadBinaryWithProgress(ctx context.Context, downloadURL, outputPath, expectedSHA string) error {
-	if err := os.MkdirAll(filepath.Dir(updateLogPath), 0755); err != nil {
+	if err := s.ensureUpdateDir(); err != nil {
 		return err
 	}
-	logFile, err := os.OpenFile(updateLogPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+	logFile, err := os.OpenFile(s.updateLogPath(), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
@@ -929,7 +1084,7 @@ func (s *UpdateService) downloadBinaryAttempt(ctx context.Context, downloadURL, 
 	totalSize := resp.ContentLength
 	writeLog("content length: %d", totalSize)
 	writeLog("PROGRESS:0")
-	writeRuntimeUpdateState(runtimeUpdateState{
+	s.writeRuntimeUpdateState(runtimeUpdateState{
 		Status:         "running",
 		Stage:          "downloading",
 		Progress:       0,
@@ -938,7 +1093,7 @@ func (s *UpdateService) downloadBinaryAttempt(ctx context.Context, downloadURL, 
 		OwnerPID:       os.Getpid(),
 	})
 
-	out, err := os.Create(outputPath)
+	out, err := os.OpenFile(outputPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0700)
 	if err != nil {
 		return err
 	}
@@ -964,7 +1119,7 @@ func (s *UpdateService) downloadBinaryAttempt(ctx context.Context, downloadURL, 
 				}
 				if percent != lastPercent {
 					writeLog("PROGRESS:%d", percent)
-					writeRuntimeUpdateState(runtimeUpdateState{
+					s.writeRuntimeUpdateState(runtimeUpdateState{
 						Status:         "running",
 						Stage:          "downloading",
 						Progress:       percent,
@@ -985,7 +1140,7 @@ func (s *UpdateService) downloadBinaryAttempt(ctx context.Context, downloadURL, 
 	}
 
 	writeLog("PROGRESS:100")
-	writeRuntimeUpdateState(runtimeUpdateState{
+	s.writeRuntimeUpdateState(runtimeUpdateState{
 		Status:         "running",
 		Stage:          "verifying",
 		Progress:       100,
@@ -999,27 +1154,35 @@ func (s *UpdateService) downloadBinaryAttempt(ctx context.Context, downloadURL, 
 	writeLog("download completed")
 	writeLog("binary chmod +x completed")
 
-	if strings.TrimSpace(expectedSHA) != "" {
-		writeLog("verifying sha256")
-		actualSHA := hasher.Sum()
-		if actualSHA != expectedSHA {
-			return fmt.Errorf("sha256 mismatch: expected %s got %s", expectedSHA, actualSHA)
-		}
-		writeLog("sha256 verified")
+	if !isValidSHA256Hex(expectedSHA) {
+		return errors.New("missing valid expected sha256")
 	}
+	writeLog("verifying sha256")
+	actualSHA := hasher.Sum()
+	if subtle.ConstantTimeCompare([]byte(actualSHA), []byte(strings.ToLower(strings.TrimSpace(expectedSHA)))) != 1 {
+		return fmt.Errorf("sha256 mismatch: expected %s got %s", expectedSHA, actualSHA)
+	}
+	writeLog("sha256 verified")
 
 	return nil
 }
 
-func requireManifestSHA(manifest *UpdateManifest, archKey string) (string, error) {
-	sha := strings.ToLower(strings.TrimSpace(manifest.SHA256[archKey]))
+func isValidSHA256Hex(sha string) bool {
 	if len(sha) != 64 {
-		return "", fmt.Errorf("manifest missing valid sha256 for %s, refusing to update", archKey)
+		return false
 	}
 	for _, c := range sha {
 		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return "", fmt.Errorf("manifest missing valid sha256 for %s, refusing to update", archKey)
+			return false
 		}
+	}
+	return true
+}
+
+func requireManifestSHA(manifest *UpdateManifest, archKey string) (string, error) {
+	sha := strings.ToLower(strings.TrimSpace(manifest.SHA256[archKey]))
+	if !isValidSHA256Hex(sha) {
+		return "", fmt.Errorf("manifest missing valid sha256 for %s, refusing to update", archKey)
 	}
 	return sha, nil
 }
@@ -1043,12 +1206,12 @@ func applyDownloadProxy(rawURL, proxy string) string {
 func (s *UpdateService) watchProcess(cmd *exec.Cmd) {
 	if err := cmd.Wait(); err != nil {
 		s.updateStatus("failed", err.Error())
-		clearRuntimeUpdateState()
+		s.clearRuntimeUpdateState()
 		return
 	}
 	s.updateStatus("success", "")
-	_ = os.Remove(updateLogPath)
-	clearRuntimeUpdateState()
+	_ = os.Remove(s.updateLogPath())
+	s.clearRuntimeUpdateState()
 }
 
 func detectContainerMode() string {
@@ -1147,7 +1310,190 @@ func findBinaryAsset(assets map[string]string) (string, string, string, error) {
 	if !ok || downloadURL == "" {
 		return "", "", "", fmt.Errorf("no release asset found for %s", arch)
 	}
-	return downloadURL, filepath.Base(downloadURL), arch, nil
+	assetName, err := validateAssetDownloadURL(downloadURL)
+	if err != nil {
+		return "", "", "", err
+	}
+	return downloadURL, assetName, arch, nil
+}
+
+// validateAssetDownloadURL 强制二进制下载地址为 HTTPS 且位于受信的官方发布域名白名单内，
+// 同时校验提取出的文件名不含路径穿越字符。
+func validateAssetDownloadURL(rawURL string) (string, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return "", fmt.Errorf("invalid release asset url: %w", err)
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return "", fmt.Errorf("release asset url must use https: %s", rawURL)
+	}
+	if parsed.User != nil {
+		return "", fmt.Errorf("release asset url must not contain userinfo")
+	}
+	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	if !isAllowedAssetHost(host) {
+		return "", fmt.Errorf("release asset host %q is not in trusted allowlist", host)
+	}
+	assetName := path.Base(parsed.Path)
+	if assetName == "" || assetName == "." || assetName == ".." || assetName == "/" ||
+		strings.ContainsAny(assetName, `/\`) || strings.Contains(assetName, "..") {
+		return "", fmt.Errorf("invalid release asset filename: %q", assetName)
+	}
+	return assetName, nil
+}
+
+func isAllowedAssetHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	switch host {
+	case "github.com",
+		"objects.githubusercontent.com",
+		"release-assets.githubusercontent.com",
+		"github-releases.githubusercontent.com":
+		return true
+	}
+	if extra := strings.TrimSpace(os.Getenv("RABBIT_UPDATE_ALLOWED_HOSTS")); extra != "" {
+		for _, item := range strings.Split(extra, ",") {
+			if h := strings.ToLower(strings.TrimSpace(item)); h != "" && h == host {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// validateUpdateVersion 校验版本号字符串不含换行或 shell 特殊字符。
+func validateUpdateVersion(version string) error {
+	v := strings.TrimSpace(version)
+	if v == "" || len(v) > 64 {
+		return fmt.Errorf("invalid update version: %q", version)
+	}
+	for _, r := range v {
+		isOK := (r >= '0' && r <= '9') ||
+			(r >= 'a' && r <= 'z') ||
+			(r >= 'A' && r <= 'Z') ||
+			r == '.' || r == '-' || r == '_' || r == '+'
+		if !isOK {
+			return fmt.Errorf("invalid character in update version: %q", version)
+		}
+	}
+	return nil
+}
+
+// isPathWithinDir 确认 targetPath 严格位于 baseDir 内部（拒绝穿越到外部路径）。
+func isPathWithinDir(targetPath, baseDir string) bool {
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
+func fileSHA256(filePath string) (string, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// manifestSigningPayload 构造规范、确定性的 manifest 签名原文，供 Ed25519 签发与验签共用。
+func manifestSigningPayload(m *UpdateManifest) []byte {
+	keys := make([]string, 0, len(m.SHA256))
+	for k := range m.SHA256 {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString("rabbit-panel-manifest-v1\n")
+	b.WriteString("version=")
+	b.WriteString(strings.TrimSpace(m.Version))
+	b.WriteByte('\n')
+	for _, k := range keys {
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(strings.ToLower(strings.TrimSpace(m.SHA256[k])))
+		b.WriteByte('=')
+		b.WriteString(sanitizeManifestValue(m.Assets[k]))
+		b.WriteByte('\n')
+	}
+	return []byte(b.String())
+}
+
+// SignManifest 使用 Ed25519 私钥为 manifest 生成 base64 签名。
+func SignManifest(m *UpdateManifest, privKey ed25519.PrivateKey) string {
+	sig := ed25519.Sign(privKey, manifestSigningPayload(m))
+	return base64.StdEncoding.EncodeToString(sig)
+}
+
+// VerifyManifestSignature 使用 Ed25519 公钥校验 manifest 签名。
+func VerifyManifestSignature(m *UpdateManifest, pubKey ed25519.PublicKey) error {
+	if m == nil {
+		return errors.New("manifest is nil")
+	}
+	if len(pubKey) != ed25519.PublicKeySize {
+		return errors.New("invalid ed25519 public key size")
+	}
+	rawSig := strings.TrimSpace(m.Signature)
+	if rawSig == "" {
+		return errors.New("manifest missing cryptographic signature, refusing to update")
+	}
+	sig, err := base64.StdEncoding.DecodeString(rawSig)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return errors.New("manifest signature format invalid, refusing to update")
+	}
+	if !ed25519.Verify(pubKey, manifestSigningPayload(m), sig) {
+		return errors.New("manifest signature verification failed, refusing to update")
+	}
+	return nil
+}
+
+func resolveUpdatePublicKey() (ed25519.PublicKey, bool, error) {
+	raw := strings.TrimSpace(os.Getenv("RABBIT_UPDATE_PUBLIC_KEY"))
+	if raw == "" {
+		raw = strings.TrimSpace(UpdateManifestPublicKey)
+	}
+	if raw == "" {
+		return nil, false, nil
+	}
+	if len(raw) == ed25519.PublicKeySize*2 {
+		if decoded, err := hex.DecodeString(raw); err == nil && len(decoded) == ed25519.PublicKeySize {
+			return ed25519.PublicKey(decoded), true, nil
+		}
+	}
+	decoded, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil || len(decoded) != ed25519.PublicKeySize {
+		return nil, false, errors.New("invalid update manifest public key configuration")
+	}
+	return ed25519.PublicKey(decoded), true, nil
+}
+
+func verifyManifestForUpdate(m *UpdateManifest) error {
+	pubKey, configured, err := resolveUpdatePublicKey()
+	if err != nil {
+		return err
+	}
+	if !configured {
+		return nil
+	}
+	return VerifyManifestSignature(m, pubKey)
 }
 
 func currentReleaseArch() (string, error) {
@@ -1325,7 +1671,10 @@ func extractProgress(lines []string) (int, bool) {
 	return 0, false
 }
 
-func writeRuntimeUpdateState(state runtimeUpdateState) {
+func (s *UpdateService) writeRuntimeUpdateState(state runtimeUpdateState) {
+	if err := s.ensureUpdateDir(); err != nil {
+		return
+	}
 	content := fmt.Sprintf(
 		"status=%s\nstage=%s\nprogress=%d\nprogress_known=%t\nlast_update_time=%s\nlast_error=%s\nprepared=%t\nprepared_version=%s\nprepared_binary_path=%s\nowner_pid=%d\nworker_pid=%d\n",
 		state.Status,
@@ -1340,11 +1689,11 @@ func writeRuntimeUpdateState(state runtimeUpdateState) {
 		state.OwnerPID,
 		state.WorkerPID,
 	)
-	_ = atomicWriteFile(updateStatePath, []byte(content), 0644)
+	_ = atomicWriteFile(s.updateStatePath(), []byte(content), 0600)
 }
 
-func readRuntimeUpdateState() (runtimeUpdateState, bool) {
-	data, err := os.ReadFile(updateStatePath)
+func (s *UpdateService) readRuntimeUpdateState() (runtimeUpdateState, bool) {
+	data, err := os.ReadFile(s.updateStatePath())
 	if err != nil {
 		return runtimeUpdateState{}, false
 	}
@@ -1393,8 +1742,8 @@ func readRuntimeUpdateState() (runtimeUpdateState, bool) {
 	return state, true
 }
 
-func clearRuntimeUpdateState() {
-	_ = os.Remove(updateStatePath)
+func (s *UpdateService) clearRuntimeUpdateState() {
+	_ = os.Remove(s.updateStatePath())
 }
 
 func (s *UpdateService) reconcileUpdateArtifacts() error {
@@ -1412,7 +1761,7 @@ func (s *UpdateService) reconcileUpdateArtifacts() error {
 }
 
 func (s *UpdateService) reconcileExternalUpdateResult() error {
-	result, ok := readExternalUpdateResult()
+	result, ok := s.readExternalUpdateResult()
 	if !ok {
 		return nil
 	}
@@ -1427,26 +1776,22 @@ func (s *UpdateService) reconcileExternalUpdateResult() error {
 	if settings.LastUpdateTime == "" {
 		settings.LastUpdateTime = time.Now().Format(time.RFC3339)
 	}
+	// 安全策略：绝不从外部结果文件导入 prepared_binary_path 或 prepared_version，
+	// 仅允许清空已准备状态，防止外部篡改结果文件劫持待替换二进制路径。
 	if result.ClearPrepared {
 		settings.PreparedBinaryPath = ""
 		settings.PreparedVersion = ""
-	} else {
-		if path := strings.TrimSpace(result.PreparedBinaryPath); path != "" {
-			settings.PreparedBinaryPath = path
-		}
-		if version := strings.TrimSpace(result.PreparedVersion); version != "" {
-			settings.PreparedVersion = version
-		}
+		settings.PreparedSHA256 = ""
 	}
 	if err := s.saveSettings(settings); err != nil {
 		return err
 	}
 
 	if result.Status == "success" {
-		_ = os.Remove(updateLogPath)
+		_ = os.Remove(s.updateLogPath())
 	}
-	clearRuntimeUpdateState()
-	_ = os.Remove(updateResultPath)
+	s.clearRuntimeUpdateState()
+	_ = os.Remove(s.updateResultPath())
 	return nil
 }
 
@@ -1455,22 +1800,25 @@ func (s *UpdateService) reconcilePreparedBinaryState(settings *UpdateSettings) e
 	if preparedPath == "" {
 		return nil
 	}
-	if _, err := os.Stat(preparedPath); err == nil {
-		return nil
+	if isPathWithinDir(preparedPath, s.updateBinaryDir()) {
+		if info, err := os.Lstat(preparedPath); err == nil && info.Mode().IsRegular() {
+			return nil
+		}
 	}
 	settings.PreparedBinaryPath = ""
 	settings.PreparedVersion = ""
+	settings.PreparedSHA256 = ""
 	if settings.LastUpdateStatus == "downloaded" || settings.LastUpdateStatus == "applying" {
 		settings.LastUpdateStatus = "failed"
 		settings.LastUpdateError = "prepared update package is missing; please download it again"
 		settings.LastUpdateTime = time.Now().Format(time.RFC3339)
 	}
-	clearRuntimeUpdateState()
+	s.clearRuntimeUpdateState()
 	return s.saveSettings(settings)
 }
 
 func (s *UpdateService) reconcileRuntimeUpdateState(settings *UpdateSettings) error {
-	state, ok := readRuntimeUpdateState()
+	state, ok := s.readRuntimeUpdateState()
 	if !ok {
 		if settings.LastUpdateStatus == "running" || settings.LastUpdateStatus == "applying" {
 			if s.DetectDeployConfig().Mode == "docker" && settings.LastUpdateStatus == "running" {
@@ -1523,17 +1871,18 @@ func (s *UpdateService) markInterruptedUpdate(settings *UpdateSettings, message 
 	settings.LastUpdateStatus = "failed"
 	settings.LastUpdateError = message
 	settings.LastUpdateTime = time.Now().Format(time.RFC3339)
-	clearRuntimeUpdateState()
+	s.clearRuntimeUpdateState()
 	return s.saveSettings(settings)
 }
 
 func (s *UpdateService) markMissingPreparedUpdate(settings *UpdateSettings) error {
 	settings.PreparedBinaryPath = ""
 	settings.PreparedVersion = ""
+	settings.PreparedSHA256 = ""
 	settings.LastUpdateStatus = "failed"
 	settings.LastUpdateError = "prepared update package is missing; please download it again"
 	settings.LastUpdateTime = time.Now().Format(time.RFC3339)
-	clearRuntimeUpdateState()
+	s.clearRuntimeUpdateState()
 	return s.saveSettings(settings)
 }
 
@@ -1555,8 +1904,8 @@ func startDetachedUpdateScript(scriptPath string) error {
 	return nil
 }
 
-func readExternalUpdateResult() (externalUpdateResult, bool) {
-	data, err := os.ReadFile(updateResultPath)
+func (s *UpdateService) readExternalUpdateResult() (externalUpdateResult, bool) {
+	data, err := os.ReadFile(s.updateResultPath())
 	if err != nil {
 		return externalUpdateResult{}, false
 	}
@@ -1577,10 +1926,6 @@ func readExternalUpdateResult() (externalUpdateResult, bool) {
 			result.LastError = value
 		case "clear_prepared":
 			result.ClearPrepared = value == "true"
-		case "prepared_binary_path":
-			result.PreparedBinaryPath = value
-		case "prepared_version":
-			result.PreparedVersion = value
 		}
 	}
 	if result.Status == "" {
@@ -1658,8 +2003,8 @@ func (s *UpdateService) reconcileDockerUpdateStatus(settings *UpdateSettings, cu
 			if err := s.saveSettings(settings); err != nil {
 				return false, err
 			}
-			_ = os.Remove(updateLogPath)
-			clearRuntimeUpdateState()
+			_ = os.Remove(s.updateLogPath())
+			s.clearRuntimeUpdateState()
 			return true, nil
 		}
 	}
@@ -1673,7 +2018,7 @@ func (s *UpdateService) reconcileDockerUpdateStatus(settings *UpdateSettings, cu
 		if err := s.saveSettings(settings); err != nil {
 			return false, err
 		}
-		clearRuntimeUpdateState()
+		s.clearRuntimeUpdateState()
 		return true, nil
 	}
 

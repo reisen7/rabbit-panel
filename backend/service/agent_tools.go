@@ -15,6 +15,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/volume"
 
+	"rabbit-panel/repository"
 	"rabbit-panel/tool"
 )
 
@@ -51,16 +52,17 @@ func (s *AgentService) executeToolCalls(ctx context.Context, responseText string
 
 // executeToolWithConfirm 执行单条工具命令，返回结果文本与展示标题。
 func (s *AgentService) executeToolWithConfirm(ctx context.Context, toolCmd string, onEvent func(ChatEvent) error, interactive bool) (string, string) {
-	name, args, _, ok := parseToolCommand(toolCmd)
+	name, args, nodeHint, ok := parseToolCommand(toolCmd)
 	if !ok || !needsConfirm(name) {
 		return s.executeTool(ctx, toolCmd), "🛠️ **系统正在执行**"
 	}
 
-	summary := confirmSummary(name, args)
+	nodeLabel := s.confirmNodeLabel(ctx, nodeHint)
+	summary := confirmSummary(name, args, nodeLabel)
 
 	// 非交互通道：无人可以确认，按安全策略拒绝并把原因反馈给 LLM
 	if !interactive {
-		return fmt.Sprintf("⚠️ 已拒绝执行「%s」：停止/重启/删除等关键操作需要用户在面板中确认，远程通道无法确认。请告知用户前往面板执行或确认。", summary), "⛔ **已按安全策略拒绝**"
+		return fmt.Sprintf("⚠️ 已拒绝执行「%s」：创建/启动/停止/重启/删除等关键操作需要用户在面板中确认，远程通道无法确认。请告知用户前往面板执行或确认。", summary), "⛔ **已按安全策略拒绝**"
 	}
 
 	pending, err := s.confirms.add(toolCmd)
@@ -172,7 +174,7 @@ func (s *AgentService) executeLocalTool(ctx context.Context, name string, cleanA
 		}
 		defer out.Close()
 		buf := new(bytes.Buffer)
-		_, _ = io.Copy(buf, out)
+		_, _ = io.Copy(buf, io.LimitReader(out, 64*1024))
 		return "```\n" + buf.String() + "\n```"
 
 	case "inspect_container":
@@ -202,8 +204,8 @@ func (s *AgentService) executeLocalTool(ctx context.Context, name string, cleanA
 		return fmt.Sprintf("✅ Container %s deleted.", arg1)
 
 	case "run_container":
-		if arg1 == "" {
-			return "Missing image name"
+		if err := validateRunContainerArgs(cleanArgs); err != nil {
+			return "❌ Error: " + err.Error()
 		}
 		cmdArgs := []string{"run", "-d"}
 		if len(cleanArgs) > 1 && cleanArgs[1] != "" {
@@ -211,15 +213,19 @@ func (s *AgentService) executeLocalTool(ctx context.Context, name string, cleanA
 		}
 		for i := 2; i < len(cleanArgs); i++ {
 			opt := cleanArgs[i]
-			switch {
-			case strings.HasPrefix(opt, "-p"), strings.HasPrefix(opt, "-e"), strings.HasPrefix(opt, "-v"), strings.HasPrefix(opt, "--restart"):
-				cmdArgs = append(cmdArgs, splitToolOption(opt)...)
-			case strings.Contains(opt, ":"):
-				cmdArgs = append(cmdArgs, "-p", opt)
+			parts := splitToolOption(opt)
+			key := strings.ToLower(parts[0])
+			switch key {
+			case "-p", "--publish", "-e", "--env", "-v", "--volume", "--restart", "--network", "--net":
+				cmdArgs = append(cmdArgs, parts...)
+			default:
+				if strings.Contains(opt, ":") {
+					cmdArgs = append(cmdArgs, "-p", opt)
+				}
 			}
 		}
-		cmdArgs = append(cmdArgs, arg1)
-		cmd := exec.Command("docker", cmdArgs...)
+		cmdArgs = append(cmdArgs, "--", arg1)
+		cmd := exec.CommandContext(ctx, "docker", cmdArgs...)
 		output, err := cmd.CombinedOutput()
 		outputStr := strings.TrimSpace(string(output))
 		if err != nil {
@@ -393,7 +399,7 @@ func (s *AgentService) executeLocalTool(ctx context.Context, name string, cleanA
 			}
 			status := "unknown"
 			projectDir := filepath.Join("./compose_projects", entry.Name())
-			cmd := exec.Command("docker", "compose", "-f", "docker-compose.yml", "ps", "--format", "json")
+			cmd := exec.CommandContext(ctx, "docker", "compose", "-f", "docker-compose.yml", "ps", "--format", "json")
 			cmd.Dir = projectDir
 			output, err := cmd.Output()
 			if err == nil {
@@ -431,17 +437,20 @@ func (s *AgentService) executeLocalTool(ctx context.Context, name string, cleanA
 		if arg1 == "" {
 			return "Missing project name"
 		}
+		if err := repository.ValidateComposeProjectName(arg1); err != nil {
+			return "Error: " + err.Error()
+		}
 		projectDir := filepath.Join("./compose_projects", arg1)
 		var cmd *exec.Cmd
 		switch name {
 		case "compose_up":
-			cmd = exec.Command("docker", "compose", "-f", "docker-compose.yml", "up", "-d")
+			cmd = exec.CommandContext(ctx, "docker", "compose", "-f", "docker-compose.yml", "up", "-d")
 		case "compose_down":
-			cmd = exec.Command("docker", "compose", "-f", "docker-compose.yml", "down")
+			cmd = exec.CommandContext(ctx, "docker", "compose", "-f", "docker-compose.yml", "down")
 		case "compose_restart":
-			cmd = exec.Command("docker", "compose", "-f", "docker-compose.yml", "restart")
+			cmd = exec.CommandContext(ctx, "docker", "compose", "-f", "docker-compose.yml", "restart")
 		case "compose_status":
-			cmd = exec.Command("docker", "compose", "-f", "docker-compose.yml", "ps", "--format", "table {{.Name}}\t{{.Status}}")
+			cmd = exec.CommandContext(ctx, "docker", "compose", "-f", "docker-compose.yml", "ps", "--format", "table {{.Name}}\t{{.Status}}")
 		}
 		cmd.Dir = projectDir
 		output, err := cmd.CombinedOutput()
@@ -460,7 +469,7 @@ func (s *AgentService) executeLocalTool(ctx context.Context, name string, cleanA
 		}
 
 	case "prune_containers":
-		cmd := exec.Command("docker", "container", "prune", "-f")
+		cmd := exec.CommandContext(ctx, "docker", "container", "prune", "-f")
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			return fmt.Sprintf("Error: %v\n%s", err, strings.TrimSpace(string(output)))
@@ -468,7 +477,7 @@ func (s *AgentService) executeLocalTool(ctx context.Context, name string, cleanA
 		return fmt.Sprintf("✅ 已清理已停止容器。\n```\n%s\n```", strings.TrimSpace(string(output)))
 
 	case "prune_images":
-		cmd := exec.Command("docker", "image", "prune", "-f")
+		cmd := exec.CommandContext(ctx, "docker", "image", "prune", "-f")
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			return fmt.Sprintf("Error: %v\n%s", err, strings.TrimSpace(string(output)))
@@ -502,13 +511,149 @@ func fallbackToolCommand(message string) string {
 
 func splitToolOption(opt string) []string {
 	opt = strings.TrimSpace(opt)
-	if strings.Contains(opt, "=") {
-		parts := strings.SplitN(opt, "=", 2)
-		return []string{strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])}
+	eqIdx := strings.IndexByte(opt, '=')
+	spIdx := strings.IndexByte(opt, ' ')
+	if eqIdx >= 0 && (spIdx < 0 || eqIdx < spIdx) {
+		return []string{strings.TrimSpace(opt[:eqIdx]), strings.TrimSpace(opt[eqIdx+1:])}
 	}
-	if strings.Contains(opt, " ") {
-		parts := strings.SplitN(opt, " ", 2)
-		return []string{strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])}
+	if spIdx >= 0 {
+		return []string{strings.TrimSpace(opt[:spIdx]), strings.TrimSpace(opt[spIdx+1:])}
 	}
 	return []string{opt}
+}
+
+// confirmNodeLabel 解析本次工具调用的目标节点名称，供确认卡片展示。
+func (s *AgentService) confirmNodeLabel(ctx context.Context, hint string) string {
+	hint = strings.TrimSpace(hint)
+	if hint == "" {
+		if selected, ok := ctx.Value(agentNodeKey{}).(string); ok {
+			hint = strings.TrimSpace(selected)
+		}
+	}
+	if hint == "" {
+		return ""
+	}
+	if s.nodes != nil {
+		if node, err := s.nodes.FindNode(hint); err == nil && node != nil {
+			if name := strings.TrimSpace(node.Name); name != "" {
+				return name
+			}
+			return node.ID
+		}
+	}
+	return hint
+}
+
+// validateRunContainerArgs 校验智能体 run_container 参数，阻断以下风险：
+// 1. 镜像名/容器名以 '-' 开头导致 docker CLI 参数注入（如 --privileged）；
+// 2. 宿主机路径 bind mount（-v /:/host、/var/run/docker.sock 等）；
+// 3. 白名单外的危险选项（--privileged、--cap-add、--pid、--mount、--network=host 等）。
+func validateRunContainerArgs(args []string) error {
+	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+		return fmt.Errorf("Missing image name")
+	}
+	if strings.HasPrefix(strings.TrimSpace(args[0]), "-") {
+		return fmt.Errorf("镜像名不能以 '-' 开头")
+	}
+	if len(args) > 1 && strings.HasPrefix(strings.TrimSpace(args[1]), "-") {
+		return fmt.Errorf("容器名不能以 '-' 开头")
+	}
+	for i := 2; i < len(args); i++ {
+		opt := strings.TrimSpace(args[i])
+		if opt == "" {
+			continue
+		}
+		parts := splitToolOption(opt)
+		key := strings.ToLower(parts[0])
+		val := ""
+		if len(parts) > 1 {
+			val = strings.TrimSpace(parts[1])
+		}
+		switch key {
+		case "-p", "--publish":
+			if val == "" || strings.HasPrefix(val, "-") {
+				return fmt.Errorf("无效的端口映射参数: %s", opt)
+			}
+		case "-e", "--env":
+			if val == "" || strings.HasPrefix(val, "-") {
+				return fmt.Errorf("无效的环境变量参数: %s", opt)
+			}
+		case "-v", "--volume":
+			if val == "" || strings.ContainsAny(val, `\~`) || strings.Contains(val, "..") {
+				return fmt.Errorf("安全策略禁止在智能体中使用宿主机目录挂载（%s），仅允许命名卷；如需挂载宿主机目录请在面板界面手动操作", val)
+			}
+			segs := strings.Split(val, ":")
+			if len(segs) < 2 || len(segs) > 3 {
+				return fmt.Errorf("卷挂载格式应为 <卷名>:<容器路径>[:ro|rw]: %s", opt)
+			}
+			hostSide := strings.TrimSpace(segs[0])
+			containerSide := strings.TrimSpace(segs[1])
+			if !strings.HasPrefix(containerSide, "/") {
+				return fmt.Errorf("安全策略禁止在智能体中使用宿主机目录挂载（%s），仅允许命名卷；如需挂载宿主机目录请在面板界面手动操作", val)
+			}
+			if len(segs) == 3 && strings.ContainsAny(segs[2], `/\`) {
+				return fmt.Errorf("安全策略禁止在智能体中使用宿主机目录挂载（%s），仅允许命名卷；如需挂载宿主机目录请在面板界面手动操作", val)
+			}
+			if !isSafeNamedVolume(hostSide) {
+				return fmt.Errorf("安全策略禁止在智能体中使用宿主机目录挂载（%s），仅允许命名卷；如需挂载宿主机目录请在面板界面手动操作", hostSide)
+			}
+		case "--restart":
+			if !isSafeRestartPolicy(val) {
+				return fmt.Errorf("不支持的重启策略: %s", val)
+			}
+		case "--network", "--net":
+			lowerNet := strings.ToLower(val)
+			if lowerNet == "" || lowerNet == "host" || strings.HasPrefix(lowerNet, "container:") || strings.HasPrefix(val, "-") {
+				return fmt.Errorf("安全策略禁止使用 %s 网络模式", val)
+			}
+		default:
+			if strings.HasPrefix(opt, "-") {
+				return fmt.Errorf("安全策略禁止在智能体 run_container 中使用参数: %s", parts[0])
+			}
+			if !strings.Contains(opt, ":") || strings.Contains(opt, "=") {
+				return fmt.Errorf("不支持的容器参数: %s", opt)
+			}
+		}
+	}
+	return nil
+}
+
+// isSafeNamedVolume 仅允许合法的 Docker 命名卷（禁止绝对/相对路径、路径分隔符与 ".."）。
+func isSafeNamedVolume(name string) bool {
+	if name == "" || len(name) > 128 || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\:~`) || strings.Contains(name, "..") {
+		return false
+	}
+	for i, r := range name {
+		isAlnum := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+		if i == 0 && !isAlnum {
+			return false
+		}
+		if !isAlnum && r != '_' && r != '.' && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeRestartPolicy(policy string) bool {
+	switch policy {
+	case "no", "always", "unless-stopped", "on-failure":
+		return true
+	}
+	if strings.HasPrefix(policy, "on-failure:") {
+		rest := strings.TrimPrefix(policy, "on-failure:")
+		if rest == "" {
+			return false
+		}
+		for _, r := range rest {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }

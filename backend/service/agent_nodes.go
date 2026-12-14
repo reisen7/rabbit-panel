@@ -14,6 +14,7 @@ import (
 
 	"rabbit-panel/middleware"
 	"rabbit-panel/model"
+	"rabbit-panel/repository"
 )
 
 type agentNodeKey struct{}
@@ -362,6 +363,9 @@ func (s *AgentService) executeRemoteTool(ctx context.Context, address, name stri
 		if arg1 == "" {
 			return "Missing project name"
 		}
+		if err := repository.ValidateComposeProjectName(arg1); err != nil {
+			return "Error: " + err.Error()
+		}
 		raw, err := s.callNode(ctx, address, http.MethodGet, "/api/compose/status", url.Values{"project": {arg1}}, nil)
 		if err != nil {
 			return "Error: " + err.Error()
@@ -374,6 +378,9 @@ func (s *AgentService) executeRemoteTool(ctx context.Context, address, name stri
 	case "compose_up", "compose_down", "compose_restart":
 		if arg1 == "" {
 			return "Missing project name"
+		}
+		if err := repository.ValidateComposeProjectName(arg1); err != nil {
+			return "Error: " + err.Error()
 		}
 		action := strings.TrimPrefix(name, "compose_")
 		raw, err := s.callNode(ctx, address, http.MethodPost, "/api/compose/action", nil, map[string]string{"project": arg1, "action": action})
@@ -423,10 +430,9 @@ func (s *AgentService) callNode(ctx context.Context, address, method, path strin
 	if err != nil {
 		return nil, err
 	}
-	// 节点身份认证：时间戳 HMAC 令牌，代替原先自签 24h 用户 JWT。
-	// Worker 运维端点接受节点认证，且令牌最长 1 小时过期，泄露窗口远小于用户 JWT。
+	// 节点身份认证：请求绑定 + 一次性 nonce 的 v2 HMAC 令牌。
 	req.Header.Set("X-Node-ID", "master")
-	req.Header.Set("X-Node-Token", middleware.GenerateNodeToken("master", s.nodeSecret))
+	req.Header.Set("X-Node-Token", middleware.GenerateNodeRequestToken("master", s.nodeSecret, method, path, query.Encode()))
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -459,8 +465,8 @@ func (s *AgentService) callNode(ctx context.Context, address, method, path strin
 }
 
 func remoteRunBody(args []string) (map[string]any, string) {
-	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
-		return nil, "Missing image name"
+	if err := validateRunContainerArgs(args); err != nil {
+		return nil, "❌ Error: " + err.Error()
 	}
 	body := map[string]any{"image": args[0]}
 	if len(args) > 1 && args[1] != "" {

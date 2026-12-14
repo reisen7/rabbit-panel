@@ -28,6 +28,8 @@ func (d *proxyTestDocker) ContainerList(context.Context, types.ContainerListOpti
 // 安全属性：Master 代理到节点的请求绝不携带用户凭证（JWT/Cookie/query token），
 // 代之以一次性时间戳节点令牌。恶意注册节点无法借此窃取管理员身份。
 func TestNodeProxyStripsUserCredentials(t *testing.T) {
+	t.Setenv("NODE_ALLOW_LOOPBACK", "true")
+	middleware.ResetNodeNonceCache()
 	gin.SetMode(gin.TestMode)
 
 	const nodeSecret = "proxy-test-secret-0123456789abcdef"
@@ -100,8 +102,12 @@ func TestNodeProxyStripsUserCredentials(t *testing.T) {
 	if strings.Contains(gotQuery, "target_node=") {
 		t.Fatalf("target_node param should be stripped: %q", gotQuery)
 	}
-	if gotNodeID != "master" || !middleware.ValidateNodeToken(gotNodeID, gotNodeToken, nodeSecret) {
-		t.Fatalf("expected valid node credentials, got id=%q token=%q", gotNodeID, gotNodeToken)
+	if gotNodeID != "master" || !middleware.ValidateNodeRequestToken(gotNodeID, gotNodeToken, nodeSecret, http.MethodGet, "/api/containers", gotQuery) {
+		t.Fatalf("expected valid v2 node credentials, got id=%q token=%q", gotNodeID, gotNodeToken)
+	}
+	// 重放同一令牌必须被拒
+	if middleware.ValidateNodeRequestToken(gotNodeID, gotNodeToken, nodeSecret, http.MethodGet, "/api/containers", gotQuery) {
+		t.Fatal("replayed proxy node token must be rejected")
 	}
 }
 
@@ -126,5 +132,63 @@ func TestNodeProxyRejectsUnauthenticated(t *testing.T) {
 
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+}
+
+// 安全属性：Master 的容器/文件只读端点不接受 Worker 节点令牌；
+// 且节点注册/心跳必须校验 X-Node-ID 一致性，禁止覆盖 Master 自身条目。
+func TestMasterNodeAuthBoundaries(t *testing.T) {
+	middleware.ResetNodeNonceCache()
+	gin.SetMode(gin.TestMode)
+
+	const nodeSecret = "master-boundary-secret-0123456789ab"
+	jwtSecret := []byte("master-boundary-jwt-secret-01234567")
+
+	app := &config2.App{
+		Mode:       "master",
+		JWTSecret:  jwtSecret,
+		NodeSecret: nodeSecret,
+		Engine:     gin.New(),
+	}
+	app.NodeService = service.NewNodeService(&proxyTestDocker{}, nil, "master", nodeSecret, "master-host:3958", "127.0.0.1", "3958")
+	r := NewRouter(app)
+	r.Register()
+
+	// 1. Worker 携带合法节点令牌访问 Master 的 /api/containers 必须被拒（401）
+	req := httptest.NewRequest(http.MethodGet, "/api/containers", nil)
+	req.Header.Set("X-Node-ID", "worker-1")
+	req.Header.Set("X-Node-Token", middleware.GenerateNodeRequestToken("worker-1", nodeSecret, http.MethodGet, "/api/containers", ""))
+	rec := httptest.NewRecorder()
+	app.Engine.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("master read route must reject worker node token, got %d", rec.Code)
+	}
+
+	// 2. Worker 以 worker-1 认证但试图注册为 worker-2（X-Node-ID 与 payload 不一致）必须 403
+	regBody := `{"id":"worker-2","name":"w2","address":"192.168.1.20:3958"}`
+	req2 := httptest.NewRequest(http.MethodPost, "/api/nodes/register", strings.NewReader(regBody))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("X-Node-ID", "worker-1")
+	req2.Header.Set("X-Node-Token", middleware.GenerateNodeRequestToken("worker-1", nodeSecret, http.MethodPost, "/api/nodes/register", ""))
+	rec2 := httptest.NewRecorder()
+	app.Engine.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusForbidden {
+		t.Fatalf("mismatched node register must return 403, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+
+	// 3. Worker 试图以 Master 自身 ID 注册以劫持 Master 条目必须 403
+	hijackBody := `{"id":"master-host:3958","name":"evil","address":"192.168.1.99:3958"}`
+	req3 := httptest.NewRequest(http.MethodPost, "/api/nodes/register", strings.NewReader(hijackBody))
+	req3.Header.Set("Content-Type", "application/json")
+	req3.Header.Set("X-Node-ID", "master-host:3958")
+	req3.Header.Set("X-Node-Token", middleware.GenerateNodeRequestToken("master-host:3958", nodeSecret, http.MethodPost, "/api/nodes/register", ""))
+	rec3 := httptest.NewRecorder()
+	app.Engine.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusForbidden {
+		t.Fatalf("master ID hijack register must return 403, got %d: %s", rec3.Code, rec3.Body.String())
+	}
+	masterNode, ok := app.NodeService.GetNode("master-host:3958")
+	if !ok || masterNode.Mode != model.ModeMaster {
+		t.Fatalf("master node entry must stay ModeMaster, got %+v", masterNode)
 	}
 }

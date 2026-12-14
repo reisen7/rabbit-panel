@@ -81,10 +81,55 @@ func ValidateNodeAddress(address string) error {
 	if err != nil || p < 1 || p > 65535 {
 		return fmt.Errorf("节点端口无效")
 	}
-	if net.ParseIP(host) == nil && !validNodeHostname(host) {
-		return fmt.Errorf("节点主机名无效")
+	if ip := net.ParseIP(host); ip != nil {
+		if isBlockedNodeIP(ip, allowLoopbackNodeAddr()) {
+			return fmt.Errorf("节点地址指向受限或元数据网段，已拒绝")
+		}
+	} else {
+		if !validNodeHostname(host) {
+			return fmt.Errorf("节点主机名无效")
+		}
+		if !allowLoopbackNodeAddr() && isLoopbackHostname(host) {
+			return fmt.Errorf("节点地址不允许使用本地环回主机名")
+		}
 	}
 	return nil
+}
+
+var awsIPv6MetadataIP = net.ParseIP("fd00:ec2::254")
+
+// allowLoopbackNodeAddr 仅在显式配置 NODE_ALLOW_LOOPBACK=true（本机联调/单测）时允许环回节点地址。
+// 链路本地与云元数据地址（169.254.0.0/16、fe80::/10、fd00:ec2::254 等）始终禁止。
+func allowLoopbackNodeAddr() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("NODE_ALLOW_LOOPBACK"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLoopbackHostname(host string) bool {
+	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	return lower == "localhost" || strings.HasSuffix(lower, ".localhost")
+}
+
+// isBlockedNodeIP 拦截 SSRF 高危目标：未指定地址、链路本地/云元数据、组播；
+// 默认同时拦截环回地址（127.0.0.0/8、::1），局域网私网（10/172.16/192.168）保持放行。
+func isBlockedNodeIP(ip net.IP, allowLoopback bool) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return true
+	}
+	if awsIPv6MetadataIP != nil && ip.Equal(awsIPv6MetadataIP) {
+		return true
+	}
+	if !allowLoopback && ip.IsLoopback() {
+		return true
+	}
+	return false
 }
 
 // validNodeHostname 放宽版主机名校验：字母/数字/点/连字符/下划线（兼容 docker 服务名），
@@ -127,10 +172,23 @@ func ValidateNodeID(id string) error {
 	return nil
 }
 
+// LocalNodeID 返回当前进程的节点 ID。
+func (s *NodeService) LocalNodeID() string {
+	return s.nodeID
+}
+
 // RegisterNode 注册节点
 func (s *NodeService) RegisterNode(node *model.NodeInfo) {
+	if node == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// 防护：Master 模式下禁止 Worker 注册覆盖 Master 自身条目，防止劫持调度与代理目标
+	if s.mode == model.ModeMaster && node.Mode == model.ModeWorker &&
+		(node.ID == s.nodeID || strings.EqualFold(node.ID, "master")) {
+		return
+	}
 	node.LastSeen = time.Now()
 	node.Status = model.NodeStatusOnline
 	// 节点 ID = hostname:port，同一台机器换端口重启会产生新 ID。
@@ -352,6 +410,8 @@ func (s *NodeService) ensureLocalNode() {
 		s.nodes[s.nodeID] = node
 	}
 	node.Name = localMasterName()
+	node.Mode = model.ModeMaster
+	node.Address = address
 
 	node.CPU = cpu
 	node.Memory = mem.Usage

@@ -66,9 +66,14 @@ func (r *Router) Register() {
 	engine.POST("/api/auth/login", middleware.RateLimitMiddleware(5, time.Minute), r.handleLogin)
 	engine.GET("/api/health", r.handleHealth)
 
-	// Container routes (supports node auth)
+	// 容器/镜像/系统只读端点：仅在 worker 模式下接受来自 Master 的节点认证；
+	// master/standalone 模式下仅限管理员用户认证，避免被攻破的 Worker 反向读取 Master 容器与文件。
+	readMW := authMW
+	if app.Mode == "worker" {
+		readMW = authOrNodeMW
+	}
 	api := engine.Group("/api")
-	api.Use(authOrNodeMW)
+	api.Use(readMW)
 	{
 		api.GET("/containers", r.handleContainersList)
 		api.GET("/containers/logs", r.handleContainerLogs)
@@ -163,10 +168,12 @@ func (r *Router) Register() {
 		apiAuth.POST("/auth/logout", r.handleLogout)
 		apiAuth.GET("/auth/me", r.handleGetCurrentUser)
 
-		// SSH 凭证与终端（用户名/密码登录节点）
+		// SSH 凭证、主机指纹与终端（用户名/密码登录节点）
 		apiAuth.GET("/ssh/credentials", r.handleSshCredentialsList)
 		apiAuth.POST("/ssh/credentials", r.handleSshCredentialCreate)
 		apiAuth.DELETE("/ssh/credentials", r.handleSshCredentialDelete)
+		apiAuth.GET("/ssh/known-hosts", r.handleSshKnownHostsList)
+		apiAuth.DELETE("/ssh/known-hosts", r.handleSshKnownHostDelete)
 		apiAuth.GET("/ssh/terminal", r.handleSshTerminalWS)
 		// SFTP 文件管理（每次请求独立拨号；连接参数与终端同一套）
 		apiAuth.POST("/ssh/sftp/list", r.handleSshSftpList)
@@ -2501,6 +2508,15 @@ func (r *Router) handleNodeRegister(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	// 校验已认证的 X-Node-ID 与请求体节点 ID 一致，并禁止覆盖主节点自身条目。
+	if authNodeID := c.GetString("node_id"); authNodeID != "" && node.ID != authNodeID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "节点认证身份与注册节点 ID 不一致"})
+		return
+	}
+	if node.ID == r.app.NodeService.LocalNodeID() || strings.EqualFold(node.ID, "master") {
+		c.JSON(http.StatusForbidden, gin.H{"error": "不允许注册为主节点 ID"})
+		return
+	}
 	// 注册通道只用于 Worker 加入集群，不允许自称 Master 混淆拓扑。
 	node.Mode = model.ModeWorker
 	r.app.NodeService.RegisterNode(&node)
@@ -2517,6 +2533,14 @@ func (r *Router) handleNodeHeartbeat(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		return
+	}
+	if authNodeID := c.GetString("node_id"); authNodeID != "" && reqBody.NodeID != authNodeID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "节点认证身份与心跳节点 ID 不一致"})
+		return
+	}
+	if reqBody.NodeID == r.app.NodeService.LocalNodeID() || strings.EqualFold(reqBody.NodeID, "master") {
+		c.JSON(http.StatusForbidden, gin.H{"error": "不允许伪造主节点心跳"})
 		return
 	}
 	r.app.NodeService.UpdateHeartbeat(reqBody.NodeID, model.SystemStats{
