@@ -12,6 +12,7 @@ import {
 import { getWeChatStatus, unbindWeChat, type WeChatStatus } from '@/api/wechat'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
+import { AGENT_CONFIG_UPDATED_EVENT } from '@/composables/useAgentChat'
 import WeChatQRPanel from '@/components/common/WeChatQRPanel.vue'
 import LoadingOverlay from '@/components/common/LoadingOverlay.vue'
 import { Alert, AlertTitle } from '@/components/ui/alert'
@@ -157,6 +158,7 @@ const handleSave = async () => {
       api_key: '',
     })
     await loadConfig()
+    window.dispatchEvent(new CustomEvent(AGENT_CONFIG_UPDATED_EVENT))
     toast.success(t('agent.saveSuccess'))
   } catch (error) {
     console.error(error)
@@ -242,6 +244,7 @@ const handleConfirmKeyChange = async () => {
       api_key: key,
     })
     await loadConfig()
+    window.dispatchEvent(new CustomEvent(AGENT_CONFIG_UPDATED_EVENT))
     showKeyDialog.value = false
     newApiKey.value = ''
     showNewKey.value = false

@@ -12,6 +12,7 @@ import {
   User,
   X,
 } from 'lucide-vue-next'
+import { useRouter } from 'vue-router'
 import { useAgentChat } from '@/composables/useAgentChat'
 import { useFloatWindowsStore } from '@/stores/floatWindows'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
@@ -21,12 +22,12 @@ import { Input } from '@/components/ui/input'
 import AgentConfirmCard from '@/components/common/AgentConfirmCard.vue'
 
 const { t } = useI18n()
+const router = useRouter()
 const floatWindows = useFloatWindowsStore()
 
 const isOpen = ref(false)
 const isExpanded = ref(false)
 const inputMessage = ref('')
-const connected = ref(true)
 const messagesRef = ref<HTMLElement>()
 const inputWrapperRef = ref<HTMLElement>()
 
@@ -40,6 +41,7 @@ const focusInput = () => {
 watch(isOpen, (val) => {
   if (val) {
     floatWindows.active = 'agent'
+    refreshAgentStatus()
     loadHistory()
     focusInput()
     scrollToBottom()
@@ -78,12 +80,19 @@ const {
   isThinking,
   waitingReply,
   confirmations,
+  agentStatus,
   renderMarkdown,
+  refreshAgentStatus,
   loadHistory,
   clearHistory,
   resolveConfirm,
   sendMessage: sendChatMessage,
 } = useAgentChat(scrollToBottom)
+
+const goAgentSettings = () => {
+  isOpen.value = false
+  router.push('/settings/agent')
+}
 
 const clearMessages = clearHistory
 
@@ -97,6 +106,7 @@ const sendMessage = async () => {
 }
 
 onMounted(() => {
+  refreshAgentStatus()
   loadHistory()
 })
 </script>
@@ -127,7 +137,9 @@ onMounted(() => {
           <div class="flex items-center gap-2 font-semibold text-sm">
             <Bot class="size-4 text-primary" />
             <span>{{ t('agent.chatTitle') }}</span>
-            <Badge v-if="connected" variant="success">{{ t('agent.connected') }}</Badge>
+            <Badge v-if="agentStatus === 'ready'" variant="success">{{ t('agent.connected') }}</Badge>
+            <Badge v-else-if="agentStatus === 'disabled'" variant="secondary">{{ t('agent.disabled') }}</Badge>
+            <Badge v-else variant="warning">{{ t('agent.unconfigured') }}</Badge>
           </div>
           <div class="flex items-center gap-1">
             <Button
@@ -146,6 +158,16 @@ onMounted(() => {
               <X class="size-4" />
             </Button>
           </div>
+        </div>
+
+        <div
+          v-if="agentStatus !== 'ready'"
+          class="flex items-center justify-between gap-2 px-3.5 py-2 border-b bg-amber-500/10 text-xs text-amber-600 dark:text-amber-400"
+        >
+          <span>{{ agentStatus === 'disabled' ? t('agent.disabledHint') : t('agent.incompleteHint') }}</span>
+          <Button variant="outline" size="sm" class="h-6 px-2 text-xs shrink-0" @click="goAgentSettings">
+            {{ t('agent.goSettings') }}
+          </Button>
         </div>
 
         <div ref="messagesRef" class="flex-1 overflow-y-auto p-3.5 bg-muted/20 space-y-3">

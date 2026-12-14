@@ -21,6 +21,10 @@ export interface ConfirmRequest {
   state: ConfirmState
 }
 
+export type AgentStatus = 'ready' | 'disabled' | 'unconfigured'
+
+export const AGENT_CONFIG_UPDATED_EVENT = 'rabbit:agent-config-updated'
+
 // 后端 SSE 事件协议（见 backend/service/agent_confirm.go ChatEvent）
 interface ChatEvent {
   type: 'chunk' | 'confirm' | 'error'
@@ -44,7 +48,47 @@ export function useAgentChat(scrollToBottom: () => void) {
   // waitingReply 仅控制"思考中"气泡：收到首个内容（文本或确认请求）后消失。
   const waitingReply = ref(false)
   const confirmations = ref<ConfirmRequest[]>([])
+  const agentStatus = ref<AgentStatus>('ready')
   let activeStreamController: AbortController | null = null
+
+  const refreshAgentStatus = async () => {
+    try {
+      const response = await fetch('/api/settings/agent')
+      if (response.status === 401) {
+        handleUnauthorized()
+        return
+      }
+      if (!response.ok) return
+      const cfg = (await response.json()) as {
+        enabled?: boolean
+        api_url?: string
+        api_key?: string
+        model?: string
+      }
+      if (!cfg.enabled) {
+        agentStatus.value = 'disabled'
+      } else if (!cfg.api_url?.trim() || !cfg.api_key?.trim() || !cfg.model?.trim()) {
+        agentStatus.value = 'unconfigured'
+      } else {
+        agentStatus.value = 'ready'
+      }
+    } catch {
+      // ignore transient status refresh error
+    }
+  }
+
+  const mapFriendlyError = (raw: string): string => {
+    const trimmed = raw.trim()
+    if (trimmed === 'agent is disabled') {
+      agentStatus.value = 'disabled'
+      return t('agent.disabledHint')
+    }
+    if (trimmed === 'agent config is incomplete') {
+      agentStatus.value = 'unconfigured'
+      return t('agent.incompleteHint')
+    }
+    return trimmed
+  }
 
   const abortChat = () => {
     if (activeStreamController) {
@@ -53,9 +97,19 @@ export function useAgentChat(scrollToBottom: () => void) {
     }
   }
 
+  const handleConfigUpdated = () => {
+    void refreshAgentStatus()
+  }
+
   if (getCurrentInstance()) {
+    if (typeof window !== 'undefined') {
+      window.addEventListener(AGENT_CONFIG_UPDATED_EVENT, handleConfigUpdated)
+    }
     onUnmounted(() => {
       abortChat()
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(AGENT_CONFIG_UPDATED_EVENT, handleConfigUpdated)
+      }
     })
   }
 
@@ -174,7 +228,24 @@ export function useAgentChat(scrollToBottom: () => void) {
         return
       }
       if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`)
+        let serverError = ''
+        const text = await response.text()
+        if (text) {
+          try {
+            const parsed = JSON.parse(text) as { error?: string; message?: string }
+            serverError = parsed.error || parsed.message || text
+          } catch {
+            serverError = text
+          }
+        }
+        const friendly = serverError ? mapFriendlyError(serverError) : `HTTP ${response.status}`
+        toast.error(friendly)
+        messages.value.push({
+          role: 'assistant',
+          content: `**${t('agent.error')}**: ${friendly}`,
+        })
+        scrollToBottom()
+        return
       }
       if (!response.body) {
         throw new Error('Response body is null')
@@ -264,7 +335,9 @@ export function useAgentChat(scrollToBottom: () => void) {
     isThinking,
     waitingReply,
     confirmations,
+    agentStatus,
     renderMarkdown,
+    refreshAgentStatus,
     loadHistory,
     clearHistory,
     resolveConfirm,

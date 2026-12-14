@@ -2300,6 +2300,18 @@ func (r *Router) handleAgentChat(c *gin.Context) {
 		return
 	}
 
+	// 前置校验智能体开关与配置：未启用/配置不完整时直接返回明确 JSON 错误，
+	// 不污染聊天历史，也不先写入 text/event-stream 头导致前端误判。
+	cfg := r.app.AgentService.GetConfig()
+	if !cfg.Enabled {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "agent is disabled"})
+		return
+	}
+	if strings.TrimSpace(cfg.APIURL) == "" || strings.TrimSpace(cfg.APIKey) == "" || strings.TrimSpace(cfg.Model) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "agent config is incomplete"})
+		return
+	}
+
 	// Save user message
 	_ = r.app.AgentService.SaveChatMessage("user", reqBody.Message)
 

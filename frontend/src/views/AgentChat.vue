@@ -2,6 +2,7 @@
 import { ref, nextTick, onMounted, onUpdated } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Bot, Loader2, Send, User } from 'lucide-vue-next'
+import { useRouter } from 'vue-router'
 import { useAgentChat } from '@/composables/useAgentChat'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
@@ -11,9 +12,9 @@ import { Textarea } from '@/components/ui/textarea'
 import AgentConfirmCard from '@/components/common/AgentConfirmCard.vue'
 
 const { t } = useI18n()
+const router = useRouter()
 
 const inputMessage = ref('')
-const connected = ref(true)
 const messagesRef = ref<HTMLElement>()
 
 const scrollToBottom = () => {
@@ -29,11 +30,17 @@ const {
   isThinking,
   waitingReply,
   confirmations,
+  agentStatus,
   renderMarkdown,
+  refreshAgentStatus,
   loadHistory,
   resolveConfirm,
   sendMessage: sendChatMessage,
 } = useAgentChat(scrollToBottom)
+
+const goAgentSettings = () => {
+  router.push('/settings/agent')
+}
 
 const setInput = (text: string) => {
   inputMessage.value = text
@@ -47,6 +54,7 @@ const sendMessage = async () => {
 }
 
 onMounted(() => {
+  refreshAgentStatus()
   loadHistory()
 })
 
@@ -63,9 +71,20 @@ onUpdated(() => {
           <Bot class="size-4 text-primary" />
           <CardTitle class="text-base">{{ t('agent.chatTitle') }}</CardTitle>
         </div>
-        <Badge v-if="connected" variant="success">{{ t('agent.connected') }}</Badge>
-        <Badge v-else variant="info">{{ t('agent.disconnected') }}</Badge>
+        <Badge v-if="agentStatus === 'ready'" variant="success">{{ t('agent.connected') }}</Badge>
+        <Badge v-else-if="agentStatus === 'disabled'" variant="secondary">{{ t('agent.disabled') }}</Badge>
+        <Badge v-else variant="warning">{{ t('agent.unconfigured') }}</Badge>
       </CardHeader>
+
+      <div
+        v-if="agentStatus !== 'ready'"
+        class="flex items-center justify-between gap-3 px-5 py-2.5 border-b bg-amber-500/10 text-xs text-amber-600 dark:text-amber-400"
+      >
+        <span>{{ agentStatus === 'disabled' ? t('agent.disabledHint') : t('agent.incompleteHint') }}</span>
+        <Button variant="outline" size="sm" class="h-7 px-2.5 text-xs shrink-0" @click="goAgentSettings">
+          {{ t('agent.goSettings') }}
+        </Button>
+      </div>
 
       <CardContent class="flex-1 flex flex-col min-h-0 p-0">
         <div ref="messagesRef" class="flex-1 overflow-y-auto p-5 bg-muted/20 space-y-5">
