@@ -1,5 +1,39 @@
 # 更新日志
 
+## v2.3.8 (2026-12-15)
+
+### 新功能
+
+- **容器异常实时告警引擎**：补齐「通知绑定」完整闭环，后台持续订阅本机 Master 与所有 Worker 节点的 Docker `events` 事件流（Worker 通过 v2 节点认证上报至 Master `POST /api/nodes/events`），支持非零退出、OOM 内存溢出合并、健康检查失败、5 分钟内频繁重启风暴、恢复通知与冷却时间去重；面板主动停止/重启/删除自动标记预期停止防误报。
+- **告警推送历史**：SQLite 新增 `notify_alerts` 表（自动滚动保留最近 500 条），通知绑定页底部实时展示各节点告警记录、推送状态与错误原因，支持刷新与一键清空。
+- **官方中英双语文档与宣传站**：新增基于 VitePress 的 `docs/` 官网与文档站（亮/暗双主题、本地搜索、一键安装命令切换、9 张实机截图灯箱画廊），随 `main` 自动发布至 GitHub Pages 并与在线更新 `latest.json` 共存。
+
+### 安全
+
+- **在线更新链加固**：更新临时文件与脚本迁出 `/tmp` 改用私有 `0700` 目录（`./data/update`）；消除 unquoted heredoc 命令注入；下载与应用两阶段强制校验 SHA-256 与非符号链接归属；资产下载强制 HTTPS 与 GitHub 白名单域名并阻断降级跳转；支持可选 Ed25519 离线清单签名校验（`RABBIT_UPDATE_PUBLIC_KEY`）。
+- **AI 智能体权限与边界防护**：将 `run_container`、`compose_up`、`start_container`、`pull_image` 纳入面板二次确认（非交互通道如微信自动拒绝），确认卡片补充目标节点名；拦截宿主机路径挂载、`--privileged`、`--cap-add`、`--network=host`、`--pid`、`--mount` 等逃逸参数；补齐 Compose 工具路径遍历校验并对工具输出做不可信数据边界隔离。
+- **多节点认证与 SSRF 防护**：节点认证升级为绑定 `(method, path, query)` + 单次 Nonce 防重放的 v2 HMAC-SHA256；Master 只读/运维端点严格限制为管理员用户认证，禁止 Worker 伪造 Master ID 或跨节点 ID 注册/上报；拨号期 `DialContext` 阻断环回与云元数据地址（`169.254.169.254` 等）防 SSRF 与 DNS Rebinding。
+- **SSH 主机指纹固定（TOFU）**：替换 `InsecureIgnoreHostKey`，通过 SQLite `ssh_known_hosts` 首次自动固定主机公钥并在变更时拦截防中间人攻击，新增已知主机指纹查询与重置接口。
+- **敏感文件权限收紧**：`registries.json`、`agent.json`、`system_update.json`、`notify.json`、`wechat.json` 统一 `0600` 原子落盘（临时文件 + `fsync` + `rename`），`auth.db` 及 WAL 文件收紧为 `0600`。
+
+### 性能与可靠性
+
+- **优雅关闭与连接复用**：`App` 统一管理 HTTP 服务、Worker 心跳、容器事件监听、微信轮询（确保发出 `notifystop`）、验证码/限流清理协程以及 SQLite/Docker 客户端退出；跨节点 `http.Transport` 改为单例连接池复用；SQLite 开启 `WAL`、`SetMaxOpenConns(1)`、`busy_timeout=5000`、`synchronous=NORMAL`。
+- **低内存流式优化**：容器日志无论 `follow=true/false` 均改用流式逐行输出与 Docker 官方 `stdcopy.StdCopy` 解帧，彻底消除 `tail=all` OOM、`>64KB` 帧错位与 TTY 容器日志乱码；容器文件上传/保存增加请求体体积上限（超限返回 `413`）。
+- **系统监控与多节点降开销**：Linux CPU 改为 `/proc/stat` 两次采样差值（含 `steal`）并统一保留 1 位小数，磁盘占用改用 `syscall.Statfs("/")` 消除 `df` 子进程 fork；Worker 心跳改为每周期单次采集并在 Master 重启返回 `404` 时立即回退重注册；Compose 列表消除 N+1 `ContainerList` 调用；全量路由补齐 `c.Request.Context()` 传播与健康检查超时。
+- **并发崩溃与泄漏修复**：修复 `FileRepository` 并发 map 读写、`NodeService` 读锁下写字段与指针逃逸、`handleContainerRunRaw` 并发写响应与管道等待、`UpdateService` 锁序与单飞竞态、`ImagePull` FD 泄漏与畸形 JSON 死循环、容器 WebSocket 终端双向关闭泄漏。
+
+### 修复与体验优化
+
+- 修复多节点 Worker 写端点重复鉴权 `401` 与跨节点容器 WebSocket 终端 `403` 问题。
+- 修复容器目录下载仅读取首个 0 字节目录头的问题，改为完整 `.tar` 流式下载。
+- 统一前端 `vue-i18n` 状态与参数插值（修复 8 个组件无法切英文及分页 `共  条` 空占位符）；修复离开仪表盘停摆顶栏监控、SSH 返回重连黑屏与旧 WS 竞态、SSE 跨 chunk 丢事件与卸载取消。
+- 优化 AI 助手真实状态徽章（已连接 / 未启用 / 未配置）与友好引导提示；重构顶栏窄屏/宽屏响应式排版（`1024px`–`1920px+` 零重叠），恢复仪表盘内存/磁盘真实容量与 1 位小数仪表图显示。
+
+### 升级注意
+
+- **Master 与所有 Worker 必须同步升级到 v2.3.8**：节点认证已升级为防重放 v2 请求绑定令牌，新旧版本混用会导致节点心跳与跨节点代理认证失败。
+
 ## v2.3.7 (2026-12-04)
 
 ### 安全

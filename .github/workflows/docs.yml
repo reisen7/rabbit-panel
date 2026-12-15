@@ -1,0 +1,71 @@
+name: Deploy Docs to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gh-pages-branch
+  cancel-in-progress: false
+
+jobs:
+  deploy-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+
+      - name: Install dependencies
+        working-directory: docs
+        run: npm ci
+
+      - name: Build VitePress site
+        working-directory: docs
+        env:
+          DOCS_BASE: /rabbit-panel/
+        run: npm run build
+
+      - name: Publish docs to gh-pages (preserving latest.json)
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          cp -a docs/.vitepress/dist/. "$tmp/"
+          touch "$tmp/.nojekyll"
+
+          # 保留在线更新系统依赖的 latest.json，确保 reisen7.github.io/rabbit-panel/latest.json 持续可用
+          if git fetch origin gh-pages --depth=1 2>/dev/null; then
+            if git show origin/gh-pages:latest.json > "$tmp/latest.json" 2>/dev/null; then
+              echo "Preserved existing latest.json from origin/gh-pages"
+            else
+              rm -f "$tmp/latest.json"
+            fi
+          fi
+
+          git reset --hard HEAD
+          git clean -ffdx
+          git switch --orphan gh-pages-tmp
+          git rm -rf . >/dev/null 2>&1 || true
+          git clean -ffdx
+          cp -a "$tmp"/. .
+          git add -A
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "docs: deploy VitePress site"
+          git branch -M gh-pages
+          git push origin gh-pages --force

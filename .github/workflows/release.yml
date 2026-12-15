@@ -287,18 +287,31 @@ jobs:
           cp -a public/. "$tmp/"
           touch "$tmp/.nojekyll"
           # 构建过程会留下本地改动（chmod +x 改 rabbit.sh 权限位、npm install 改
-          # package-lock.json 等）。git switch --orphan 要求工作区干净，否则报
-          # "local changes would be overwritten" 直接失败，所以先复位工作区。
+          # package-lock.json 等）。切换分支前先复位工作区。
           git reset --hard HEAD
           git clean -ffdx
-          git switch --orphan gh-pages-tmp
-          git rm -rf . >/dev/null 2>&1 || true
-          git clean -ffdx
-          cp -a "$tmp"/. .
-          git add latest.json index.html .nojekyll
+
+          # 若 gh-pages 已存在（例如已发布 VitePress 官网），增量更新 latest.json 而保留官网页面；
+          # 仅在首次初始化 gh-pages 且尚无 index.html 时写入默认占位页。
+          if git fetch origin gh-pages --depth=1 2>/dev/null; then
+            git checkout -B gh-pages FETCH_HEAD
+            cp -f "$tmp/latest.json" ./latest.json
+            touch ./.nojekyll
+            if [ ! -f ./index.html ]; then
+              cp -f "$tmp/index.html" ./index.html
+            fi
+          else
+            git switch --orphan gh-pages
+            git rm -rf . >/dev/null 2>&1 || true
+            git clean -ffdx
+            cp -a "$tmp"/. .
+          fi
+
+          git add -A
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "publish update manifest for ${TAG}"
-          git branch -M gh-pages
-          git push origin gh-pages --force
+          if ! git diff --cached --quiet; then
+            git commit -m "publish update manifest for ${TAG}"
+          fi
+          git push origin gh-pages
 

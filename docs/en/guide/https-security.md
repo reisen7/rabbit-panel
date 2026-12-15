@@ -1,0 +1,32 @@
+# HTTPS & Security Architecture
+
+## Native HTTPS
+
+Rabbit Panel defaults to HTTP on port `3958`. Set `TLS_ENABLED=true` to serve native HTTPS:
+
+- **Automatic Self-Signed ECDSA Cert (`TLS_SELF_SIGNED=true`)**: Generates a 10-year cert under `./data/certs/` covering `localhost`, loopback IPs, hostname, local interface IPs, and any extra entries in `TLS_HOSTS`. Reissues automatically if expired or when `TLS_HOSTS` changes, while never overwriting user-supplied certs.
+- **HTTP→HTTPS Redirect**: Set `HTTP_PORT` (and `TLS_REDIRECT_PORT` if external port mapping differs) to redirect HTTP traffic with `301` while serving `/api/health` directly.
+
+### External Certificates (Let's Encrypt)
+
+```bash
+-v /etc/letsencrypt:/etc/letsencrypt:ro \
+-e TLS_ENABLED=true \
+-e TLS_SELF_SIGNED=false \
+-e TLS_CERT_FILE=/etc/letsencrypt/live/panel.example.com/fullchain.pem \
+-e TLS_KEY_FILE=/etc/letsencrypt/live/panel.example.com/privkey.pem
+```
+
+Mount the full `/etc/letsencrypt` directory so symlinks inside `live/` resolve properly.
+
+### Behind Reverse Proxy
+
+Keep HTTP enabled on the panel and set `TRUSTED_PROXIES` (e.g. `127.0.0.1`) so IP rate limiting reads real client IPs. Ensure WebSocket upgrade headers are forwarded for container and SSH terminals.
+
+## Security Highlights
+
+- **Authentication**: Random 16-char initial admin password, forced first-login password change, `HttpOnly` + `SameSite=Lax` cookies, image captcha, and fixed-window rate limiting.
+- **Multi-Node Isolation & SSRF Defense**: Request-bound v2 HMAC tokens with single-use nonces, user-only read/write isolation on Master, and dial-time blocking of link-local/cloud metadata (`169.254.169.254`) and loopback targets.
+- **SSH Host Key Pinning (TOFU)**: Persists target host public keys in SQLite and blocks changed keys to prevent MITM attacks.
+- **Strict File Permissions**: Secrets and config files (`secrets.env`, `auth.db`, `agent.json`, `registries.json`, `notify.json`, `wechat.json`) are atomically written with `fsync` and `0600` permissions.
+- **Hardened Online Updates**: Private `0700` update staging directory, HTTPS + GitHub host allowlist, two-phase SHA-256 verification, and optional Ed25519 manifest signature verification.

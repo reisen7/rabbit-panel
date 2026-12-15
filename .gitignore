@@ -48,3 +48,8 @@ compose_projects
 data/secrets.env
 backend/data/secrets.env
 backend/config/data/
+
+# 官网文档站（VitePress）
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
