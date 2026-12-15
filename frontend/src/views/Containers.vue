@@ -239,7 +239,10 @@ watch(
   }
 )
 
-useNodeRefresh(() => containerStore.fetchContainers())
+useNodeRefresh(() => {
+  showConfigDialog.value = false
+  return containerStore.fetchContainers()
+})
 
 onMounted(async () => {
   if (containerCreateStore.restorePending) {

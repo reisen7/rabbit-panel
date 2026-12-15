@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/docker/docker/api/types"
@@ -16,15 +17,16 @@ import (
 
 // ContainerService 容器服务
 type ContainerService struct {
+	configMu   sync.Mutex
 	dockerRepo repository.IDockerRepository
-	cacheRepo repository.ICacheRepository
+	cacheRepo  repository.ICacheRepository
 }
 
 // NewContainerService 创建容器服务
 func NewContainerService(dr repository.IDockerRepository, cr repository.ICacheRepository) *ContainerService {
 	return &ContainerService{
 		dockerRepo: dr,
-		cacheRepo: cr,
+		cacheRepo:  cr,
 	}
 }
 

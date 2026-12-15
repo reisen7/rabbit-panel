@@ -11,6 +11,9 @@ export interface ContainerInfo {
 }
 
 export interface ContainerConfig {
+  revision: string
+  isSelf: boolean
+  autoRemove: boolean
   id: string
   fullId: string
   name: string
@@ -35,7 +38,7 @@ export interface ContainerConfig {
   macAddress: string
   ipAddress: string
   gateway: string
-  volumes: Array<{ host: string; container: string; mode: string }>
+  volumes: Array<{ host: string; container: string; mode: string; original?: string }>
   workingDir: string
   readOnly: boolean
   env: Array<{ key: string; value: string }>
@@ -90,17 +93,17 @@ export interface CreateContainerRequest {
   volumes: Array<{ host: string; container: string }>
 }
 
-export interface RecreateContainerRequest {
-  container_id: string
-  image: string
-  name: string
-  restart: string
-  network: string
-  ports: Array<{ host: string; container: string }>
-  env: Array<{ key: string; value: string }>
-  volumes: Array<{ host: string; container: string }>
-}
+export type ContainerChanges = Partial<Pick<ContainerConfig,
+  'name' | 'image' | 'hostname' | 'ports' | 'volumes' | 'env' | 'memory' | 'cpus' | 'restart'
+  | 'user' | 'privileged' | 'capAdd' | 'capDrop' | 'cmd' | 'entrypoint' | 'workingDir'
+> & { network: string }>
 
+export interface ContainerConfigRequest {
+  container_id: string
+  revision: string
+  changes: ContainerChanges
+  confirm_recreate: boolean
+}
 
 // File Types
 export interface FileInfo {

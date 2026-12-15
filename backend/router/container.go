@@ -1,13 +1,15 @@
 package router
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 
+	"github.com/docker/docker/api/types"
 	"github.com/gin-gonic/gin"
 
-	execlib "rabbit-panel/exec"
 	"rabbit-panel/model"
+	"rabbit-panel/service"
 )
 
 func (r *Router) handleContainersList(c *gin.Context) {
@@ -63,6 +65,7 @@ func (r *Router) handleContainerAction(c *gin.Context) {
 }
 
 func (r *Router) handleContainerInspect(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	id := c.Query("id")
 	inspect, err := r.app.TerminalService.GetContainerInspect(c.Request.Context(), id)
 	if err != nil {
@@ -70,6 +73,10 @@ func (r *Router) handleContainerInspect(c *gin.Context) {
 		return
 	}
 
+	if inspect.ContainerJSONBase == nil || inspect.HostConfig == nil || inspect.Config == nil || inspect.State == nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "容器配置不完整"})
+		return
+	}
 	ports := []map[string]string{}
 	for containerPort, bindings := range inspect.HostConfig.PortBindings {
 		for _, binding := range bindings {
@@ -81,20 +88,13 @@ func (r *Router) handleContainerInspect(c *gin.Context) {
 		}
 	}
 
-	volumes := []map[string]string{}
-	for _, bind := range inspect.HostConfig.Binds {
-		parts := strings.SplitN(bind, ":", 3)
-		vol := map[string]string{"host": "", "container": "", "mode": "rw"}
-		if len(parts) >= 1 {
-			vol["host"] = parts[0]
-		}
-		if len(parts) >= 2 {
-			vol["container"] = parts[1]
-		}
-		if len(parts) >= 3 {
-			vol["mode"] = parts[2]
-		}
-		volumes = append(volumes, vol)
+	volumes, err := service.ConfigVolumes(inspect)
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+	if inspect.NetworkSettings == nil {
+		inspect.NetworkSettings = &types.NetworkSettings{}
 	}
 
 	envs := []map[string]string{}
@@ -109,7 +109,10 @@ func (r *Router) handleContainerInspect(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"id":              inspect.ID[:12],
+		"id":              inspect.ID[:min(12, len(inspect.ID))],
+		"revision":        service.ConfigRevision(inspect),
+		"isSelf":          service.IsPanel(inspect),
+		"autoRemove":      inspect.HostConfig.AutoRemove,
 		"fullId":          inspect.ID,
 		"name":            strings.TrimPrefix(inspect.Name, "/"),
 		"image":           inspect.Config.Image,
@@ -144,10 +147,10 @@ func (r *Router) handleContainerInspect(c *gin.Context) {
 		"stdin":           inspect.Config.OpenStdin,
 		"restart":         string(inspect.HostConfig.RestartPolicy.Name),
 		"restartMaxRetry": inspect.HostConfig.RestartPolicy.MaximumRetryCount,
-		"memory":          inspect.HostConfig.Memory / 1024 / 1024,
+		"memory":          float64(inspect.HostConfig.Memory) / (1 << 20),
 		"memorySwap":      inspect.HostConfig.MemorySwap / 1024 / 1024,
 		"memoryRes":       inspect.HostConfig.MemoryReservation / 1024 / 1024,
-		"cpus":            float64(inspect.HostConfig.NanoCPUs) / 1e9,
+		"cpus":            service.ConfigCPUs(inspect.HostConfig),
 		"cpuShares":       inspect.HostConfig.CPUShares,
 		"cpusetCpus":      inspect.HostConfig.CpusetCpus,
 		"cpusetMems":      inspect.HostConfig.CpusetMems,
@@ -201,45 +204,56 @@ func (r *Router) handleContainerRename(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "success"})
 }
 
+func (r *Router) handleContainerConfig(c *gin.Context) {
+	var req model.ContainerConfigRequest
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&req) != nil || req.ContainerID == "" || req.Revision == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "配置无效，请刷新后重试"})
+		return
+	}
+	r.saveContainerConfig(c, req, false)
+}
+
+// Older clients post a flat request directly to /recreate.
 func (r *Router) handleContainerRecreate(c *gin.Context) {
-	var reqBody model.RecreateContainerRequest
-	if err := c.ShouldBindJSON(&reqBody); err != nil {
+	var legacy struct {
+		ContainerID string `json:"container_id"`
+		model.ContainerChanges
+	}
+	if err := c.ShouldBindJSON(&legacy); err != nil || legacy.ContainerID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
 		return
 	}
-	execReq := &execlib.RecreateRequest{
-		ContainerID: reqBody.ContainerID,
-		Name:        reqBody.Name,
-		Image:       reqBody.Image,
-		Restart:     reqBody.Restart,
-		Network:     reqBody.Network,
-		Memory:      reqBody.Memory,
-		CPUs:        reqBody.CPUs,
-		Privileged:  reqBody.Privileged,
-		TTY:         reqBody.TTY,
+	p := legacy.ContainerChanges
+	if p.Memory != nil && *p.Memory == 0 {
+		p.Memory = nil
 	}
-	for _, port := range reqBody.Ports {
-		execReq.Ports = append(execReq.Ports, execlib.PortMapping{
-			Host:      port.Host,
-			Container: port.Container,
-		})
+	if p.CPUs != nil && *p.CPUs == 0 {
+		p.CPUs = nil
 	}
-	for _, volume := range reqBody.Volumes {
-		execReq.Volumes = append(execReq.Volumes, execlib.VolumeMapping{
-			Host:      volume.Host,
-			Container: volume.Container,
-		})
+	for _, field := range []**string{&p.Name, &p.Image, &p.Network, &p.Restart} {
+		if *field != nil && **field == "" {
+			*field = nil
+		}
 	}
-	for _, env := range reqBody.Env {
-		execReq.Env = append(execReq.Env, execlib.EnvVar{
-			Key:   env.Key,
-			Value: env.Value,
-		})
+	if len(p.Ports) == 0 {
+		p.Ports = nil
 	}
-	newContainerID, err := r.app.TerminalService.RecreateContainer(c.Request.Context(), execReq)
+	if len(p.Volumes) == 0 {
+		p.Volumes = nil
+	}
+	if len(p.Env) == 0 {
+		p.Env = nil
+	}
+	r.saveContainerConfig(c, model.ContainerConfigRequest{ContainerID: legacy.ContainerID, Changes: p, ConfirmRecreate: true}, true)
+}
+
+func (r *Router) saveContainerConfig(c *gin.Context, req model.ContainerConfigRequest, legacy bool) {
+	result, err := r.app.ContainerService.SaveConfig(c.Request.Context(), req, legacy, r.app.NotifyService.MarkExpectedStop)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success", "container_id": newContainerID})
+	c.JSON(http.StatusOK, result)
 }

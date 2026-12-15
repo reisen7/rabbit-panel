@@ -1,535 +1,261 @@
 <script setup lang="ts">
-import { ref, computed, reactive, watch } from 'vue'
-import { Check, Edit3, X } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { Eye, EyeOff, Loader2, Plus, Trash2 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { containerApi } from '@/api/containers'
 import type { ContainerConfig } from '@/types'
+import { makeDraft, mergeEnv, planChanges, type ConfigDraft } from '@/utils/containerConfig'
 import RecreateContainerDialog from './RecreateContainerDialog.vue'
-import LoadingOverlay from '@/components/common/LoadingOverlay.vue'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import {
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-} from '@/components/ui/tabs'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
+import { Textarea } from '@/components/ui/textarea'
+import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-const props = defineProps<{
-  visible: boolean
-  containerId: string
-  containerName: string
-}>()
-
-const emit = defineEmits<{
-  'update:visible': [value: boolean]
-  updated: []
-}>()
-
+const props = defineProps<{ visible: boolean; containerId: string; containerName: string }>()
+const emit = defineEmits<{ 'update:visible': [value: boolean]; updated: [] }>()
 const { t } = useI18n()
 const toast = useToast()
+const tabs = ['config.basicInfo', 'config.network', 'config.storage', 'container.envVars',
+  'config.resources', 'config.security', 'config.command']
+const config = ref<ContainerConfig>()
+const draft = ref<ConfigDraft>()
+const review = ref(false)
+const saving = ref(false)
+const importing = ref(false)
+const bulk = ref('')
+const reveal = ref(false)
+const plan = computed(() => config.value && draft.value && planChanges(config.value, draft.value))
+const error = computed(() => bulk.value.trim() ? 'importPending' : plan.value?.error)
+const changed = computed(() => !!plan.value?.rows.length)
+const canSave = computed(() => changed.value && !error.value && !plan.value?.blocked && !saving.value)
 
-const dialogVisible = computed({
-  get: () => props.visible,
-  set: (value) => emit('update:visible', value),
-})
-
-const loading = ref(false)
-const activeTab = ref('basic')
-const config = ref<ContainerConfig | null>(null)
-const editingName = ref(false)
-const newName = ref('')
-const showRecreateDialog = ref(false)
-
-const resourceForm = reactive({
-  memory: 0,
-  cpus: 0,
-  restart: 'no',
-})
-
-async function loadConfig() {
-  if (!props.containerId) return
-
-  loading.value = true
+watch(() => [props.visible, props.containerId] as const, async ([open, id], _, onCleanup) => {
+  let stale = false
+  onCleanup(() => { stale = true })
+  config.value = undefined
+  draft.value = undefined
+  review.value = reveal.value = importing.value = false
+  bulk.value = ''
+  if (!open || !id) return
   try {
-    config.value = await containerApi.inspect(props.containerId)
-    resourceForm.memory = config.value.memory || 0
-    resourceForm.cpus = config.value.cpus || 0
-    resourceForm.restart = config.value.restart || 'no'
+    const data = await containerApi.inspect(id)
+    if (stale) return
+    draft.value = makeDraft(data)
+    config.value = data
   } catch {
-    toast.error(t('config.loadError'))
-    dialogVisible.value = false
-  } finally {
-    loading.value = false
+    if (!stale) {
+      toast.error(t('config.loadError'))
+      emit('update:visible', false)
+    }
   }
+}, { immediate: true })
+
+function close() {
+  if (saving.value || review.value) return
+  if ((changed.value || error.value) && !window.confirm(t('config.discard'))) return
+  emit('update:visible', false)
 }
 
-function startEditName() {
-  newName.value = config.value?.name || ''
-  editingName.value = true
+function importEnv() {
+  if (!draft.value) return
+  const merged = mergeEnv(draft.value.env, bulk.value)
+  if (!merged) return toast.warning(t('config.invalidImport'))
+  draft.value.env = merged
+  bulk.value = ''
+  importing.value = false
 }
 
-function cancelEditName() {
-  editingName.value = false
-  newName.value = ''
-}
-
-async function handleRename() {
-  if (!newName.value.trim()) {
-    toast.warning(t('config.nameRequired'))
+async function save() {
+  const original = config.value
+  const current = plan.value
+  if (!original || !current || !canSave.value) return
+  if (current.recreate && !review.value) {
+    review.value = true
     return
   }
-
+  saving.value = true
   try {
-    await containerApi.rename(props.containerId, newName.value.trim())
-    toast.success(t('config.renameSuccess'))
-    if (config.value) {
-      config.value.name = newName.value.trim()
-    }
-    editingName.value = false
+    const result = await containerApi.saveConfig({
+      container_id: original.fullId, revision: original.revision,
+      changes: current.changes, confirm_recreate: current.recreate,
+    })
+    if (result.warning) toast.warning(result.warning)
+    else toast.success(t(result.recreated ? 'config.recreateSuccess' : 'config.updateSuccess'))
     emit('updated')
+    if (config.value === original) emit('update:visible', false)
   } catch {
-    // Error handled by interceptor
+    // The request interceptor displays Docker's error. Keep the draft for correction.
+    if (config.value === original) review.value = false
+  } finally {
+    saving.value = false
   }
 }
-
-async function updateMemory() {
-  try {
-    await containerApi.update(props.containerId, { memory: resourceForm.memory })
-    toast.success(t('config.updateSuccess'))
-    emit('updated')
-  } catch {
-    // Error handled by interceptor
-  }
-}
-
-async function updateCpus() {
-  try {
-    await containerApi.update(props.containerId, { cpus: resourceForm.cpus })
-    toast.success(t('config.updateSuccess'))
-    emit('updated')
-  } catch {
-    // Error handled by interceptor
-  }
-}
-
-async function updateRestart() {
-  try {
-    await containerApi.update(props.containerId, { restart: resourceForm.restart })
-    toast.success(t('config.updateSuccess'))
-    emit('updated')
-  } catch {
-    // Error handled by interceptor
-  }
-}
-
-function handleRecreated() {
-  emit('updated')
-  dialogVisible.value = false
-}
-
-function formatTime(time?: string): string {
-  if (!time) return '-'
-  return new Date(time).toLocaleString()
-}
-
-function handleOpen() {
-  activeTab.value = 'basic'
-  editingName.value = false
-  loadConfig()
-}
-
-watch(
-  () => props.visible,
-  (val) => {
-    if (val) {
-      handleOpen()
-    }
-  },
-  { immediate: true }
-)
 </script>
 
 <template>
-  <Dialog v-model:open="dialogVisible">
-    <DialogContent class="sm:max-w-[760px] max-h-[88vh] flex flex-col" @interact-outside.prevent>
-      <DialogHeader>
-        <DialogTitle>{{ t('container.config') + ' - ' + containerName }}</DialogTitle>
+  <Dialog :open="visible" @update:open="value => { if (!value) close() }">
+    <DialogContent class="flex h-[min(640px,90dvh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[780px]" :show-close-button="!saving">
+      <DialogHeader class="px-5 pt-5 pb-3 text-left">
+        <DialogTitle class="truncate pr-10">{{ t('container.config') }} · {{ containerName }}</DialogTitle>
+        <DialogDescription class="font-mono text-xs">
+          {{ config ? [config.id, config.platform, config.state].filter(Boolean).join('  /  ') : t('common.loading') }}
+        </DialogDescription>
       </DialogHeader>
-
-      <TooltipProvider>
-        <div class="relative flex-1 overflow-y-auto min-h-[420px] pr-1">
-          <LoadingOverlay :loading="loading" />
-
-          <Tabs v-model="activeTab" class="w-full">
-            <TabsList class="w-full flex flex-wrap h-auto justify-start gap-1">
-              <TabsTrigger value="basic">{{ t('config.basicInfo') }}</TabsTrigger>
-              <TabsTrigger value="network">{{ t('config.network') }}</TabsTrigger>
-              <TabsTrigger value="storage">{{ t('config.storage') }}</TabsTrigger>
-              <TabsTrigger value="env">{{ t('container.envVars') }}</TabsTrigger>
-              <TabsTrigger value="resources">{{ t('config.resources') }}</TabsTrigger>
-              <TabsTrigger value="security">{{ t('config.security') }}</TabsTrigger>
-              <TabsTrigger value="command">{{ t('config.command') }}</TabsTrigger>
-            </TabsList>
-
-            <!-- Basic Info Tab -->
-            <TabsContent value="basic" class="pt-3">
-              <div class="grid grid-cols-1 sm:grid-cols-2 rounded-lg border divide-y sm:divide-y-0 sm:divide-x text-sm overflow-hidden">
-                <div class="p-3 border-b space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.containerId') }}</div>
-                  <div class="font-mono text-xs">{{ config?.id || '-' }}</div>
-                </div>
-                <div class="p-3 border-b space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.fullId') }}</div>
-                  <Tooltip>
-                    <TooltipTrigger as-child>
-                      <div class="font-mono text-xs truncate max-w-[280px]">{{ config?.fullId || '-' }}</div>
-                    </TooltipTrigger>
-                    <TooltipContent class="max-w-md break-all font-mono text-xs">
-                      {{ config?.fullId }}
-                    </TooltipContent>
-                  </Tooltip>
-                </div>
-                <div class="p-3 border-b space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('common.name') }}</div>
-                  <div class="flex items-center gap-2">
-                    <span v-if="!editingName" class="font-medium">{{ config?.name || '-' }}</span>
-                    <Input v-else v-model="newName" class="h-7 w-44 text-sm" />
-                    <Button v-if="!editingName" variant="ghost" size="icon-sm" @click="startEditName">
-                      <Edit3 class="size-3.5" />
-                    </Button>
-                    <template v-else>
-                      <Button variant="ghost" size="icon-sm" class="text-emerald-600" @click="handleRename">
-                        <Check class="size-3.5" />
-                      </Button>
-                      <Button variant="ghost" size="icon-sm" @click="cancelEditName">
-                        <X class="size-3.5" />
-                      </Button>
-                    </template>
-                  </div>
-                </div>
-                <div class="p-3 border-b space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('container.image') }}</div>
-                  <div class="font-mono text-xs break-all">{{ config?.image || '-' }}</div>
-                </div>
-                <div class="p-3 border-b space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('common.status') }}</div>
-                  <div>
-                    <Badge :variant="config?.running ? 'success' : 'destructive'">
-                      {{ config?.state || '-' }}
-                    </Badge>
-                  </div>
-                </div>
-                <div class="p-3 border-b space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.platform') }}</div>
-                  <div>{{ config?.platform || '-' }}</div>
-                </div>
-                <div class="p-3 border-b sm:border-b-0 space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.created') }}</div>
-                  <div class="text-xs tabular-nums">{{ formatTime(config?.created) }}</div>
-                </div>
-                <div class="p-3 space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.started') }}</div>
-                  <div class="text-xs tabular-nums">{{ formatTime(config?.started) }}</div>
-                </div>
-              </div>
-            </TabsContent>
-
-            <!-- Network Tab -->
-            <TabsContent value="network" class="pt-3 space-y-4">
-              <div class="grid grid-cols-1 sm:grid-cols-2 rounded-lg border divide-y sm:divide-y-0 sm:divide-x text-sm overflow-hidden">
-                <div class="p-3 border-b space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.networkMode') }}</div>
-                  <div class="font-mono text-xs">{{ config?.networkMode || '-' }}</div>
-                </div>
-                <div class="p-3 border-b space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.hostname') }}</div>
-                  <div class="font-mono text-xs">{{ config?.hostname || '-' }}</div>
-                </div>
-                <div class="p-3 border-b space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.ipAddress') }}</div>
-                  <div class="font-mono text-xs">{{ config?.ipAddress || '-' }}</div>
-                </div>
-                <div class="p-3 border-b space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.gateway') }}</div>
-                  <div class="font-mono text-xs">{{ config?.gateway || '-' }}</div>
-                </div>
-                <div class="p-3 sm:col-span-2 space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.macAddress') }}</div>
-                  <div class="font-mono text-xs">{{ config?.macAddress || '-' }}</div>
-                </div>
-              </div>
-
-              <div class="space-y-2">
-                <h4 class="text-sm font-semibold">{{ t('container.ports') }}</h4>
-                <div class="rounded-md border">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{{ t('config.hostIP') }}</TableHead>
-                        <TableHead>{{ t('container.hostPort') }}</TableHead>
-                        <TableHead>{{ t('container.containerPort') }}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      <TableRow v-if="!config?.ports?.length">
-                        <TableCell colspan="3" class="text-center text-muted-foreground py-6">
-                          {{ t('common.none') }}
-                        </TableCell>
-                      </TableRow>
-                      <TableRow v-for="(port, idx) in config?.ports || []" :key="idx">
-                        <TableCell class="font-mono text-xs">{{ port.hostIP || '-' }}</TableCell>
-                        <TableCell class="font-mono text-xs">{{ port.host }}</TableCell>
-                        <TableCell class="font-mono text-xs">{{ port.container }}</TableCell>
-                      </TableRow>
-                    </TableBody>
-                  </Table>
-                </div>
-              </div>
-            </TabsContent>
-
-            <!-- Storage Tab -->
-            <TabsContent value="storage" class="pt-3 space-y-4">
-              <div class="space-y-2">
-                <h4 class="text-sm font-semibold">{{ t('container.volumes') }}</h4>
-                <div class="rounded-md border">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{{ t('container.hostPath') }}</TableHead>
-                        <TableHead>{{ t('container.containerPath') }}</TableHead>
-                        <TableHead class="w-24">{{ t('config.mode') }}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      <TableRow v-if="!config?.volumes?.length">
-                        <TableCell colspan="3" class="text-center text-muted-foreground py-6">
-                          {{ t('common.none') }}
-                        </TableCell>
-                      </TableRow>
-                      <TableRow v-for="(vol, idx) in config?.volumes || []" :key="idx">
-                        <TableCell class="font-mono text-xs break-all">{{ vol.host }}</TableCell>
-                        <TableCell class="font-mono text-xs break-all">{{ vol.container }}</TableCell>
-                        <TableCell class="font-mono text-xs">{{ vol.mode }}</TableCell>
-                      </TableRow>
-                    </TableBody>
-                  </Table>
-                </div>
-              </div>
-
-              <div class="grid grid-cols-1 sm:grid-cols-2 rounded-lg border divide-y sm:divide-y-0 sm:divide-x text-sm overflow-hidden">
-                <div class="p-3 space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.workingDir') }}</div>
-                  <div class="font-mono text-xs break-all">{{ config?.workingDir || '-' }}</div>
-                </div>
-                <div class="p-3 space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.readOnly') }}</div>
-                  <div>{{ config?.readOnly ? t('common.yes') : t('common.no') }}</div>
-                </div>
-              </div>
-            </TabsContent>
-
-            <!-- Environment Tab -->
-            <TabsContent value="env" class="pt-3">
-              <div class="rounded-md border">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{{ t('container.key') }}</TableHead>
-                      <TableHead>{{ t('container.value') }}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    <TableRow v-if="!config?.env?.length">
-                      <TableCell colspan="2" class="text-center text-muted-foreground py-6">
-                        {{ t('common.none') }}
-                      </TableCell>
-                    </TableRow>
-                    <TableRow v-for="(env, idx) in config?.env || []" :key="idx">
-                      <TableCell class="font-mono text-xs font-medium">{{ env.key }}</TableCell>
-                      <TableCell class="font-mono text-xs break-all">{{ env.value }}</TableCell>
-                    </TableRow>
-                  </TableBody>
-                </Table>
-              </div>
-            </TabsContent>
-
-            <!-- Resources Tab -->
-            <TabsContent value="resources" class="pt-3 space-y-4">
-              <div class="space-y-3 rounded-lg border p-4">
-                <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
-                  <Label class="sm:w-36 shrink-0">{{ t('config.memory') }}</Label>
-                  <div class="flex flex-wrap items-center gap-2.5 flex-1">
-                    <Input
-                      type="number"
-                      min="0"
-                      step="64"
-                      :model-value="resourceForm.memory"
-                      class="w-32 h-8 font-mono tabular-nums"
-                      @update:model-value="(v) => resourceForm.memory = Number(v) || 0"
-                    />
-                    <span class="text-xs text-muted-foreground">
-                      MB (0 = {{ t('config.unlimited') }})
-                    </span>
-                    <Button size="sm" @click="updateMemory">{{ t('config.apply') }}</Button>
-                  </div>
-                </div>
-
-                <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
-                  <Label class="sm:w-36 shrink-0">{{ t('config.cpus') }}</Label>
-                  <div class="flex flex-wrap items-center gap-2.5 flex-1">
-                    <Input
-                      type="number"
-                      min="0"
-                      max="64"
-                      step="0.1"
-                      :model-value="resourceForm.cpus"
-                      class="w-32 h-8 font-mono tabular-nums"
-                      @update:model-value="(v) => resourceForm.cpus = Number(v) || 0"
-                    />
-                    <span class="text-xs text-muted-foreground">
-                      {{ t('config.cores') }} (0 = {{ t('config.unlimited') }})
-                    </span>
-                    <Button size="sm" @click="updateCpus">{{ t('config.apply') }}</Button>
-                  </div>
-                </div>
-
-                <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
-                  <Label class="sm:w-36 shrink-0">{{ t('container.restartPolicy') }}</Label>
-                  <div class="flex flex-wrap items-center gap-2.5 flex-1">
-                    <Select v-model="resourceForm.restart">
-                      <SelectTrigger class="w-48 h-8">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="no">{{ t('container.restartPolicies.no') }}</SelectItem>
-                        <SelectItem value="always">{{ t('container.restartPolicies.always') }}</SelectItem>
-                        <SelectItem value="on-failure">{{ t('container.restartPolicies.onFailure') }}</SelectItem>
-                        <SelectItem value="unless-stopped">{{ t('container.restartPolicies.unlessStopped') }}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <Button size="sm" @click="updateRestart">{{ t('config.apply') }}</Button>
-                  </div>
-                </div>
-              </div>
-
-              <div class="grid grid-cols-1 sm:grid-cols-3 rounded-lg border divide-y sm:divide-y-0 sm:divide-x text-sm overflow-hidden">
-                <div class="p-3 space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.cpuShares') }}</div>
-                  <div class="font-mono text-xs">{{ config?.cpuShares ?? '-' }}</div>
-                </div>
-                <div class="p-3 space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.pidsLimit') }}</div>
-                  <div class="font-mono text-xs">
-                    {{ config?.pidsLimit === 0 ? t('config.unlimited') : config?.pidsLimit }}
-                  </div>
-                </div>
-                <div class="p-3 space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.oomKillDisable') }}</div>
-                  <div>{{ config?.oomKillDisable ? t('common.yes') : t('common.no') }}</div>
-                </div>
-              </div>
-            </TabsContent>
-
-            <!-- Security Tab -->
-            <TabsContent value="security" class="pt-3 space-y-4">
-              <div class="grid grid-cols-1 sm:grid-cols-2 rounded-lg border divide-y sm:divide-y-0 sm:divide-x text-sm overflow-hidden">
-                <div class="p-3 space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.privileged') }}</div>
-                  <div>
-                    <Badge :variant="config?.privileged ? 'destructive' : 'success'">
-                      {{ config?.privileged ? t('common.yes') : t('common.no') }}
-                    </Badge>
-                  </div>
-                </div>
-                <div class="p-3 space-y-1">
-                  <div class="text-xs text-muted-foreground">{{ t('config.user') }}</div>
-                  <div class="font-mono text-xs">{{ config?.user || 'root' }}</div>
-                </div>
-              </div>
-
-              <div class="space-y-2">
-                <h4 class="text-sm font-semibold">{{ t('config.capAdd') }}</h4>
-                <div class="flex flex-wrap gap-2">
-                  <Badge v-for="cap in config?.capAdd" :key="cap" variant="success">{{ cap }}</Badge>
-                  <span v-if="!config?.capAdd?.length" class="text-sm text-muted-foreground">-</span>
-                </div>
-              </div>
-
-              <div class="space-y-2">
-                <h4 class="text-sm font-semibold">{{ t('config.capDrop') }}</h4>
-                <div class="flex flex-wrap gap-2">
-                  <Badge v-for="cap in config?.capDrop" :key="cap" variant="destructive">{{ cap }}</Badge>
-                  <span v-if="!config?.capDrop?.length" class="text-sm text-muted-foreground">-</span>
-                </div>
-              </div>
-            </TabsContent>
-
-            <!-- Command Tab -->
-            <TabsContent value="command" class="pt-3">
-              <div class="rounded-lg border divide-y text-sm overflow-hidden">
-                <div class="p-3.5 space-y-1.5">
-                  <div class="text-xs text-muted-foreground">{{ t('config.entrypoint') }}</div>
-                  <code class="block rounded bg-muted px-2.5 py-1.5 font-mono text-xs break-all">
-                    {{ config?.entrypoint?.join(' ') || '-' }}
-                  </code>
-                </div>
-                <div class="p-3.5 space-y-1.5">
-                  <div class="text-xs text-muted-foreground">{{ t('config.cmd') }}</div>
-                  <code class="block rounded bg-muted px-2.5 py-1.5 font-mono text-xs break-all">
-                    {{ config?.cmd?.join(' ') || '-' }}
-                  </code>
-                </div>
-              </div>
-            </TabsContent>
-          </Tabs>
+      <template v-if="config && draft && plan">
+        <div v-if="!config.revision || config.isSelf || config.autoRemove || config.labels?.['com.docker.compose.project']"
+          class="mx-5 mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+          <p v-if="!config.revision">{{ t('config.oldNode') }}</p>
+          <p v-if="config.isSelf">{{ t('config.self') }}</p>
+          <p v-if="config.autoRemove">{{ t('config.auto') }}</p>
+          <p v-if="config.labels?.['com.docker.compose.project']">{{ t('config.compose') }}</p>
         </div>
-      </TooltipProvider>
-
-      <DialogFooter class="gap-2 pt-2">
-        <Button variant="outline" class="text-amber-600 dark:text-amber-400" @click="showRecreateDialog = true">
-          {{ t('config.recreate') }}
-        </Button>
-        <Button variant="outline" @click="dialogVisible = false">{{ t('common.close') }}</Button>
-      </DialogFooter>
-
-      <RecreateContainerDialog
-        v-model:visible="showRecreateDialog"
-        :container-id="containerId"
-        :container-config="config"
-        @recreated="handleRecreated"
-      />
+        <Tabs default-value="config.basicInfo" class="min-h-0 flex-1 gap-0">
+          <div class="mx-5 overflow-x-auto">
+            <TabsList class="min-w-full">
+              <TabsTrigger v-for="tab in tabs" :key="tab" :value="tab">{{ t(tab) }}</TabsTrigger>
+            </TabsList>
+          </div>
+          <fieldset :disabled="saving" class="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5 text-sm">
+            <TabsContent value="config.basicInfo">
+              <div class="grid gap-4 sm:grid-cols-2">
+                <label>{{ t('container.containerName') }}<Input v-model="draft.name" /></label>
+                <label>{{ t('config.hostname') }}<Input v-model="draft.hostname" /></label>
+                <label class="sm:col-span-2">{{ t('container.image') }}<Input v-model="draft.image" />
+                  <span class="hint">{{ t('config.imageHint') }}</span>
+                </label>
+              </div>
+              <dl>
+                <div class="sm:col-span-2"><dt>{{ t('config.fullId') }}</dt><dd class="break-all font-mono">{{ config.fullId }}</dd></div>
+                <div><dt>{{ t('config.created') }}</dt><dd>{{ config.created ? new Date(config.created).toLocaleString() : '—' }}</dd></div>
+                <div><dt>{{ t('config.started') }}</dt><dd>{{ config.started && !config.started.startsWith('0001') ? new Date(config.started).toLocaleString() : '—' }}</dd></div>
+              </dl>
+            </TabsContent>
+            <TabsContent value="config.network">
+              <label>{{ t('config.networkMode') }}
+                <Input v-model="draft.network" list="config-network-modes" />
+                <datalist id="config-network-modes">
+                  <option v-for="mode in ['bridge', 'host', 'none', 'default']" :key="mode" :value="mode" />
+                </datalist>
+                <span class="hint">{{ t('config.networkHint') }}</span>
+              </label>
+              <div class="flex items-center justify-between">
+                <strong>{{ t('container.ports') }}</strong>
+                <Button size="sm" variant="outline" @click="draft.ports.push({ hostIP: '', host: '', container: '', protocol: 'tcp' })">
+                  <Plus />{{ t('container.addPort') }}
+                </Button>
+              </div>
+              <div v-for="(p, i) in draft.ports" :key="i" class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1.5fr_1fr_1fr_1fr_auto]">
+                <label>{{ t('config.hostIP') }}<Input v-model="p.hostIP" placeholder="0.0.0.0" /></label>
+                <label>{{ t('container.hostPort') }}<Input v-model="p.host" inputmode="numeric" placeholder="8080" /></label>
+                <label>{{ t('container.containerPort') }}<Input v-model="p.container" inputmode="numeric" placeholder="80" /></label>
+                <div class="col-span-1 flex items-end gap-1 sm:contents">
+                  <label class="grow">{{ t('config.protocol') }}<select v-model="p.protocol"><option v-for="proto in ['tcp','udp','sctp']" :key="proto" :value="proto">{{ proto.toUpperCase() }}</option></select></label>
+                  <Button variant="ghost" size="icon" :aria-label="t('common.delete')" @click="draft.ports.splice(i, 1)"><Trash2 /></Button>
+                </div>
+              </div>
+              <dl class="sm:grid-cols-3">
+                <div><dt>{{ t('config.ipAddress') }}</dt><dd>{{ config.ipAddress || '—' }}</dd></div>
+                <div><dt>{{ t('config.gateway') }}</dt><dd>{{ config.gateway || '—' }}</dd></div>
+                <div><dt>{{ t('config.macAddress') }}</dt><dd>{{ config.macAddress || '—' }}</dd></div>
+              </dl>
+            </TabsContent>
+            <TabsContent value="config.storage">
+              <div class="flex justify-between items-center">
+                <strong>{{ t('container.volumes') }}</strong>
+                <Button size="sm" variant="outline" @click="draft.volumes.push({ host: '', container: '', mode: 'rw' })"><Plus />{{ t('container.addVolume') }}</Button>
+              </div>
+              <div v-for="(v, i) in draft.volumes" :key="i" class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_1fr_auto_auto]">
+                <label>{{ t('config.volumeSource') }}<Input v-model="v.host" placeholder="/srv/data" /></label>
+                <label>{{ t('container.containerPath') }}<Input v-model="v.container" placeholder="/data" /></label>
+                <label class="flex h-9 flex-row items-center"><input type="checkbox" v-model="v.mode" true-value="ro" false-value="rw" />{{ t('config.readOnly') }}</label>
+                <Button class="justify-self-end" variant="ghost" size="icon" :aria-label="t('common.delete')" @click="draft.volumes.splice(i, 1)"><Trash2 /></Button>
+              </div>
+              <dl><div><dt>{{ t('config.workingDir') }}</dt><dd>{{ draft.workingDir || '/' }}</dd></div>
+                <div><dt>Root FS</dt><dd>{{ config.readOnly ? 'ro' : 'rw' }}</dd></div>
+              </dl>
+            </TabsContent>
+            <TabsContent value="container.envVars">
+              <div class="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="ghost" @click="reveal = !reveal">
+                  <EyeOff v-if="reveal" /><Eye v-else />{{ t(reveal ? 'config.hide' : 'config.show') }}
+                </Button>
+                <Button size="sm" variant="outline" class="ml-auto" @click="importing = !importing">{{ t('config.envImport') }}</Button>
+                <Button size="sm" variant="outline" @click="draft.env.unshift({ key: '', value: '' })"><Plus />{{ t('container.addEnv') }}</Button>
+              </div>
+              <div v-if="importing" class="space-y-2">
+                <label>{{ t('config.envHint') }}<Textarea v-model="bulk" class="font-mono" placeholder="TZ=Asia/Shanghai" /></label>
+                <Button size="sm" :disabled="!bulk.trim()" @click="importEnv">{{ t('config.importApply') }}</Button>
+              </div>
+              <div class="space-y-2">
+                <div v-for="(e, i) in draft.env" :key="i" class="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto] gap-2">
+                  <Input v-model="e.key" :placeholder="t('container.key')" :aria-label="t('container.key')" autocomplete="off" />
+                  <Textarea v-if="reveal" v-model="e.value" class="min-h-9 py-1.5 font-mono" :aria-label="t('container.value')" />
+                  <Input v-else v-model="e.value" type="password" autocomplete="new-password" :aria-label="t('container.value')" />
+                  <Button variant="ghost" size="icon" :aria-label="t('common.delete')" @click="draft.env.splice(i, 1)"><Trash2 /></Button>
+                </div>
+              </div>
+            </TabsContent>
+            <TabsContent value="config.resources">
+              <div class="grid gap-4 sm:grid-cols-2">
+                <label>{{ t('config.memory') }} (MiB)<Input type="number" v-model="draft.memory" min="0" /></label>
+                <label>{{ t('config.cpus') }} ({{ t('config.cores') }})<Input type="number" v-model="draft.cpus" min="0" step="0.01" /></label>
+              </div>
+              <p class="hint">{{ t('config.zero') }}</p>
+              <label>{{ t('container.restartPolicy') }}
+                <select v-model="draft.restart">
+                  <option v-for="(key, value) in { no: 'no', always: 'always', 'on-failure': 'onFailure', 'unless-stopped': 'unlessStopped' }" :key="value" :value="value">
+                    {{ t('container.restartPolicies.' + key) }} ({{ value }})
+                  </option>
+                </select>
+              </label>
+              <dl class="sm:grid-cols-3">
+                <div><dt>{{ t('config.cpuShares') }}</dt><dd>{{ config.cpuShares || '—' }}</dd></div>
+                <div><dt>{{ t('config.pidsLimit') }}</dt><dd>{{ (config.pidsLimit ?? 0) > 0 ? config.pidsLimit : t('config.unlimited') }}</dd></div>
+                <div><dt>{{ t('config.oomKillDisable') }}</dt><dd>{{ t(config.oomKillDisable ? 'common.yes' : 'common.no') }}</dd></div>
+              </dl>
+            </TabsContent>
+            <TabsContent value="config.security">
+              <div class="flex items-center justify-between"><strong>{{ t('config.privileged') }}</strong><Switch v-model="draft.privileged" :aria-label="t('config.privileged')" /></div>
+              <label>{{ t('config.user') }}<Input v-model="draft.user" placeholder="1000:1000" /></label>
+              <label v-for="key in (['capAdd', 'capDrop'] as const)" :key="key">{{ t('config.' + key) }}<Input v-model="draft[key]" :placeholder="t('config.capHint')" /></label>
+            </TabsContent>
+            <TabsContent value="config.command">
+              <p class="hint">{{ t('config.argsHint') }}</p>
+              <label v-for="key in (['entrypoint', 'cmd'] as const)" :key="key">
+                {{ t('config.' + key) }} ({{ key }})<Textarea v-model="draft[key]" class="font-mono" spellcheck="false" />
+              </label>
+              <label>{{ t('config.workingDir') }}<Input v-model="draft.workingDir" placeholder="/app" /></label>
+            </TabsContent>
+          </fieldset>
+        </Tabs>
+        <div class="flex flex-wrap items-center justify-end gap-2 border-t px-5 py-4">
+          <p aria-live="polite" class="mr-auto w-full text-xs sm:w-auto sm:flex-1"
+            :class="error ? 'text-destructive' : changed && plan.recreate ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'">
+            <template v-if="error">{{ t('config.' + error) }}</template>
+            <template v-else-if="changed">{{ t('config.count', { count: plan.rows.length }) }} · {{ t(plan.recreate ? 'config.rebuild' : 'config.live') }}</template>
+            <template v-else>{{ t('config.noChanges') }}</template>
+          </p>
+          <Button size="sm" variant="ghost" :disabled="saving" @click="close">{{ t('common.cancel') }}</Button>
+          <Button size="sm" variant="outline" :disabled="!changed || !!error || saving" @click="review = true">{{ t('config.review') }}</Button>
+          <Button size="sm" :disabled="!canSave" @click="save"><Loader2 v-if="saving" class="animate-spin" />{{ t(saving ? 'config.saving' : 'common.save') }}</Button>
+        </div>
+        <RecreateContainerDialog v-model:visible="review" :plan="plan" :running="config.running" :saving="saving" @confirm="save" />
+      </template>
+      <Loader2 v-else class="m-auto animate-spin" />
     </DialogContent>
   </Dialog>
 </template>
+
+<style scoped>
+@reference "../../styles/index.css";
+[data-slot="tabs-content"] { @apply space-y-4; }
+label { @apply flex min-w-0 flex-col gap-1.5 text-sm font-medium; }
+label:has([type="checkbox"]) { @apply flex-row; }
+select { @apply h-9 w-full rounded-md border bg-background px-2 text-sm font-normal shadow-xs; }
+dl { @apply grid gap-3 border-t pt-4 text-sm sm:grid-cols-2; }
+dt, .hint { @apply text-xs font-normal leading-relaxed text-muted-foreground; }
+dd { @apply mt-1 break-all; }
+</style>

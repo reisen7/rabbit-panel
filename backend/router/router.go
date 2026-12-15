@@ -74,6 +74,7 @@ func (r *Router) Register() {
 		apiOps.POST("/containers/run/raw", r.handleContainerRunRaw)
 		apiOps.POST("/containers/exec", r.handleContainerExec)
 		apiOps.GET("/containers/inspect", r.handleContainerInspect)
+		apiOps.POST("/containers/config", r.handleContainerConfig)
 		apiOps.POST("/containers/update", r.handleContainerUpdate)
 		apiOps.POST("/containers/rename", r.handleContainerRename)
 		apiOps.POST("/containers/recreate", r.handleContainerRecreate)

@@ -14,14 +14,14 @@ type ContainerInfo struct {
 
 // ImageInfo 镜像列表项
 type ImageInfo struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Tag          string   `json:"tag"`
-	Size         string   `json:"size"`
-	Created      string   `json:"created"`
-	InUse        bool     `json:"in_use"`
-	UsedBy       []string `json:"used_by"`
-	UsedByCount  int      `json:"used_by_count"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Tag         string   `json:"tag"`
+	Size        string   `json:"size"`
+	Created     string   `json:"created"`
+	InUse       bool     `json:"in_use"`
+	UsedBy      []string `json:"used_by"`
+	UsedByCount int      `json:"used_by_count"`
 }
 
 // SystemStats 系统监控数据
@@ -31,8 +31,8 @@ type SystemStats struct {
 	MemoryUsed  uint64  `json:"memory_used"`  // KB
 	MemoryTotal uint64  `json:"memory_total"` // KB
 	Disk        float64 `json:"disk"`
-	DiskUsed    uint64  `json:"disk_used"`    // KB
-	DiskTotal   uint64  `json:"disk_total"`   // KB
+	DiskUsed    uint64  `json:"disk_used"`  // KB
+	DiskTotal   uint64  `json:"disk_total"` // KB
 	Time        string  `json:"time"`
 }
 
@@ -92,12 +92,15 @@ type FileInfo struct {
 
 // PortMapping 端口映射
 type PortMapping struct {
+	HostIP    string `json:"hostIP"`
 	Host      string `json:"host"`
 	Container string `json:"container"`
 }
 
 // VolumeMapping 卷映射
 type VolumeMapping struct {
+	Mode      string `json:"mode"`
+	Original  string `json:"original,omitempty"`
 	Host      string `json:"host"`
 	Container string `json:"container"`
 }
@@ -108,11 +111,10 @@ type EnvVar struct {
 	Value string `json:"value"`
 }
 
-// RecreateContainerRequest 重建容器请求
-type RecreateContainerRequest struct {
-	ContainerID string          `json:"container_id"`
-	Name       string          `json:"name"`
+// CreateContainerRequest 创建容器请求
+type CreateContainerRequest struct {
 	Image      string          `json:"image"`
+	Name       string          `json:"name"`
 	Ports      []PortMapping   `json:"ports"`
 	Volumes    []VolumeMapping `json:"volumes"`
 	Env        []EnvVar        `json:"env"`
@@ -120,23 +122,8 @@ type RecreateContainerRequest struct {
 	Network    string          `json:"network"`
 	Memory     int64           `json:"memory"`
 	CPUs       float64         `json:"cpus"`
-	Privileged bool             `json:"privileged"`
-	TTY        bool             `json:"tty"`
-}
-
-// CreateContainerRequest 创建容器请求
-type CreateContainerRequest struct {
-	Image     string          `json:"image"`
-	Name      string          `json:"name"`
-	Ports     []PortMapping   `json:"ports"`
-	Volumes   []VolumeMapping `json:"volumes"`
-	Env       []EnvVar        `json:"env"`
-	Restart   string          `json:"restart"`
-	Network   string          `json:"network"`
-	Memory    int64           `json:"memory"`
-	CPUs      float64         `json:"cpus"`
 	Privileged bool            `json:"privileged"`
-	TTY       bool             `json:"tty"`
+	TTY        bool            `json:"tty"`
 }
 
 // ContainerActionRequest 容器操作请求

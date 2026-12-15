@@ -7,7 +7,7 @@ import type {
   ContainerConfig,
   ContainerStats,
   CreateContainerRequest,
-  RecreateContainerRequest,
+  ContainerConfigRequest,
   FileInfo,
 } from '@/types'
 
@@ -227,13 +227,10 @@ export const containerApi = {
     await request.post('/containers/rename', { container_id: containerId, new_name: newName })
   },
 
-  /**
-   * Recreate container with new configuration
-   * @param data Recreate configuration
-   * @returns New container ID
-   */
-  async recreate(data: RecreateContainerRequest): Promise<{ container_id: string }> {
-    const response = await request.post<{ container_id: string }>('/containers/recreate', data)
+  async saveConfig(data: ContainerConfigRequest) {
+    const response = await request.post<{ container_id: string; recreated: boolean; warning?: string }>(
+      '/containers/config', data, { timeout: 200000 }
+    )
     return response.data
   },
 
