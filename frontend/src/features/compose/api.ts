@@ -1,16 +1,16 @@
-import request from '@/utils/request'
+import { isAxiosError } from 'axios'
+import request, { handleUnauthorized } from '@/utils/request'
+import { getTargetNodeId } from '@/features/node/targetNode'
+import { isGatewayInterruption } from '@/utils/gateway'
 import type { ComposeProject } from './types'
-import { handleUnauthorized } from '@/utils/request'
-import { targetNodeHeaders } from '@/features/node/targetNode'
-import { consumeSSEStream, isAbortError } from '@/utils/sse'
 
-/**
- * Compose action SSE callback
- */
-export interface ComposeActionCallbacks {
-  onLog?: (message: string) => void
-  onError?: (message: string) => void
-  onDone?: (success: boolean) => void
+export class ComposeUnauthorized extends Error {}
+export class ComposeFileChanged extends Error {}
+export class ComposeSaveUnconfirmed extends Error {}
+
+// Capture even the local target before Axios schedules its asynchronous interceptors.
+function nodeHeaders() {
+  return { 'X-Target-Node': getTargetNodeId() }
 }
 
 /**
@@ -23,7 +23,7 @@ export const composeApi = {
    * @returns Array of compose projects
    */
   async list(): Promise<ComposeProject[]> {
-    const response = await request.get<ComposeProject[]>('/compose/list')
+    const response = await request.get<ComposeProject[]>('/compose/list', { headers: nodeHeaders() })
     return response.data
   },
 
@@ -32,7 +32,7 @@ export const composeApi = {
    * @param name Project name
    */
   async create(name: string): Promise<void> {
-    await request.post('/compose/create', { name })
+    await request.post('/compose/create', { name }, { headers: nodeHeaders() })
   },
 
   /**
@@ -40,7 +40,7 @@ export const composeApi = {
    * @param project Project name
    */
   async delete(project: string): Promise<void> {
-    await request.post('/compose/delete', { project })
+    await request.post('/compose/delete', { project }, { headers: nodeHeaders() })
   },
 
   /**
@@ -48,12 +48,16 @@ export const composeApi = {
    * @param project Project name
    * @returns File content as string
    */
-  async getFile(project: string): Promise<string> {
+  async getFile(project: string) {
     const response = await request.get<string>('/compose/file', {
+      headers: nodeHeaders(),
       params: { project },
       transformResponse: [(data) => data], // Return raw string
     })
-    return response.data as unknown as string
+    if (typeof response.data !== 'string' || response.headers?.['content-type']?.includes('text/html')) {
+      throw new Error('Invalid Compose file response')
+    }
+    return { content: response.data, revision: response.headers?.etag as string | undefined }
   },
 
   /**
@@ -61,9 +65,28 @@ export const composeApi = {
    * @param project Project name
    * @param content File content
    */
-  async saveFile(project: string, content: string): Promise<void> {
-    const { data } = await request.post<{ status: string }>('/compose/save', { project, content })
-    if (data?.status !== 'success') throw new Error('Missing Compose save confirmation')
+  async saveFile(project: string, content: string, base: { content: string; revision?: string }) {
+    const { revision } = base
+    const body = { project, content, base_content: revision ? undefined : base.content }
+    try {
+      const response = await request.post<{ status: string }>('/compose/save', body, {
+        headers: { ...nodeHeaders(), ...(revision ? { 'If-Match': revision } : {}) },
+        suppressErrorMessage: true,
+      })
+      if (response.data?.status !== 'success') throw new ComposeSaveUnconfirmed()
+      return response.headers?.etag as string | undefined
+    } catch (error) {
+      if (!isAxiosError<{ error?: string }>(error)) throw error
+      const response = error.response
+      if (!response || isGatewayInterruption(response.status)) throw new ComposeSaveUnconfirmed()
+      if (response.status === 412) throw new ComposeFileChanged()
+      if (response.status === 401) {
+        handleUnauthorized()
+        throw new ComposeUnauthorized()
+      }
+      if (response.status >= 500 && !response.data?.error) throw new ComposeSaveUnconfirmed()
+      throw new Error(response.data?.error || error.message)
+    }
   },
 
   /**
@@ -73,72 +96,10 @@ export const composeApi = {
    */
   async status(project: string): Promise<ComposeProject> {
     const response = await request.get<ComposeProject>('/compose/status', {
+      headers: nodeHeaders(),
       params: { project },
     })
     return response.data
-  },
-
-  /**
-   * Execute Compose action with SSE streaming (up, down, restart, pull, logs)
-   * @param project Project name
-   * @param action Action to perform
-   * @param callbacks SSE event callbacks
-   * @returns AbortController to cancel the request
-   */
-  actionStream(
-    project: string,
-    action: 'up' | 'down' | 'restart' | 'pull' | 'logs',
-    callbacks: ComposeActionCallbacks
-  ): AbortController {
-    const controller = new AbortController()
-
-    fetch(`/api/compose/action`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...targetNodeHeaders(),
-      },
-      body: JSON.stringify({ project, action }),
-      signal: controller.signal
-    }).then(async response => {
-      if (response.status === 401) {
-        handleUnauthorized()
-        return
-      }
-      if (!response.ok) {
-        const text = await response.text()
-        callbacks.onError?.(text || `HTTP ${response.status}`)
-        callbacks.onDone?.(false)
-        return
-      }
-
-      if (!response.body) {
-        callbacks.onError?.('无法读取响应流')
-        callbacks.onDone?.(false)
-        return
-      }
-
-      await consumeSSEStream(
-        response.body,
-        ({ event, data }) => {
-          if (event === 'log') {
-            callbacks.onLog?.(data)
-          } else if (event === 'error') {
-            callbacks.onError?.(data)
-          } else if (event === 'done') {
-            callbacks.onDone?.(data === 'success')
-          }
-        },
-        controller.signal
-      )
-    }).catch(err => {
-      if (!isAbortError(err)) {
-        callbacks.onError?.(err instanceof Error ? err.message : '请求失败')
-        callbacks.onDone?.(false)
-      }
-    })
-
-    return controller
   },
 }
 

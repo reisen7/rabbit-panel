@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -68,11 +69,14 @@ func (r *handlers) handleComposeFile(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		c.String(http.StatusOK, content)
+		c.Header("Cache-Control", "private, no-store")
+		c.Header("ETag", compose.FileETag(content))
+		c.String(http.StatusOK, "%s", content)
 	} else if c.Request.Method == http.MethodPost {
 		var reqBody struct {
-			Project string `json:"project"`
-			Content string `json:"content"`
+			Project     string  `json:"project"`
+			Content     string  `json:"content"`
+			BaseContent *string `json:"base_content"`
 		}
 		if err := c.ShouldBindJSON(&reqBody); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
@@ -86,11 +90,21 @@ func (r *handlers) handleComposeFile(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		err := r.service.SaveProjectFile(targetProject, reqBody.Content)
+		expected := c.GetHeader("If-Match")
+		// Some older proxies omit the response ETag. An empty file is still a valid baseline.
+		if expected == "" && reqBody.BaseContent != nil {
+			expected = compose.FileETag(*reqBody.BaseContent)
+		}
+		err := r.service.SaveProjectFile(targetProject, reqBody.Content, expected)
+		if errors.Is(err, compose.ErrFileChanged) {
+			c.JSON(http.StatusPreconditionFailed, gin.H{"code": "compose_changed", "error": err.Error()})
+			return
+		}
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
+		c.Header("ETag", compose.FileETag(reqBody.Content))
 		c.JSON(http.StatusOK, gin.H{"status": "success"})
 	}
 }

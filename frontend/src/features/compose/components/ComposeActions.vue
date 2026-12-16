@@ -3,6 +3,8 @@ import { ref, watch, nextTick } from 'vue'
 import { Download, Loader2, Play, RotateCw, Square, Terminal, X } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
+import { Badge } from '@/components/ui/badge'
+import type { ComposeAction, ActionResult } from '../action'
 import { Button } from '@/components/ui/button'
 import {
   Tooltip,
@@ -14,12 +16,12 @@ import {
 const { t } = useI18n()
 const toast = useToast()
 
-type ComposeAction = 'up' | 'down' | 'restart' | 'pull'
-
 const props = defineProps<{
   projectName: string | null
   output: string
   loading?: boolean
+  disabled?: boolean
+  result?: ActionResult | null
   status?: 'running' | 'partial' | 'stopped' | 'unknown'
 }>()
 
@@ -31,6 +33,17 @@ const emit = defineEmits<{
 const currentAction = ref<ComposeAction | null>(null)
 const outputEl = ref<HTMLElement | null>(null)
 const stickToBottom = ref(true)
+const elapsedSeconds = ref(0)
+
+watch(() => props.loading, (running, _, onCleanup) => {
+  elapsedSeconds.value = 0
+  if (!running) return
+  const start = Date.now()
+  const timer = setInterval(() => {
+    elapsedSeconds.value = Math.floor((Date.now() - start) / 1000)
+  }, 1000)
+  onCleanup(() => clearInterval(timer))
+}, { immediate: true })
 
 function handleOutputScroll() {
   const el = outputEl.value
@@ -78,7 +91,7 @@ defineExpose({
               <Button
                 size="sm"
                 class="bg-emerald-600 text-white hover:bg-emerald-600/90"
-                :disabled="!projectName || loading || status === 'running'"
+                :disabled="!projectName || loading || disabled || status === 'running'"
                 @click="handleAction('up')"
               >
                 <Loader2 v-if="loading && currentAction === 'up'" class="animate-spin" />
@@ -96,7 +109,7 @@ defineExpose({
               <Button
                 size="sm"
                 variant="destructive"
-                :disabled="!projectName || loading || status === 'stopped'"
+                :disabled="!projectName || loading || disabled || status === 'stopped'"
                 @click="handleAction('down')"
               >
                 <Loader2 v-if="loading && currentAction === 'down'" class="animate-spin" />
@@ -115,7 +128,7 @@ defineExpose({
                 size="sm"
                 variant="outline"
                 class="text-amber-600 dark:text-amber-400"
-                :disabled="!projectName || loading || status === 'stopped'"
+                :disabled="!projectName || loading || disabled || status === 'stopped'"
                 @click="handleAction('restart')"
               >
                 <Loader2 v-if="loading && currentAction === 'restart'" class="animate-spin" />
@@ -130,7 +143,7 @@ defineExpose({
         <Button
           size="sm"
           variant="outline"
-          :disabled="!projectName || loading"
+          :disabled="!projectName || loading || disabled"
           @click="handleAction('pull')"
         >
           <Loader2 v-if="loading && currentAction === 'pull'" class="animate-spin" />
@@ -138,16 +151,22 @@ defineExpose({
           {{ t('compose.pull') }}
         </Button>
 
-        <Button v-if="output" size="sm" variant="ghost" @click="handleClear">
+        <Button v-if="(output || result) && !loading" size="sm" variant="ghost" @click="handleClear">
           <X />
           {{ t('compose.clearOutput') }}
         </Button>
       </div>
 
-      <div v-if="output || loading" class="rounded-lg border overflow-hidden">
+      <div v-if="output || loading || result" class="rounded-lg border overflow-hidden">
         <div class="flex items-center gap-1.5 px-3 py-1.5 bg-muted/50 border-b text-xs font-medium">
           <Terminal class="size-3.5 text-muted-foreground" />
           <span>{{ t('compose.output') }}</span>
+          <Badge v-if="loading" variant="info" class="tabular-nums">{{ t('compose.executing') }} {{ elapsedSeconds }} s</Badge>
+          <Badge v-else-if="result === 'unknown'" role="status" variant="warning" class="whitespace-normal">
+            {{ t('compose.actionUnknown') }}
+          </Badge>
+          <Badge v-else-if="result === 'failed'" role="status" variant="destructive">{{ t('compose.actionFailed') }}</Badge>
+          <Badge v-else-if="result === 'success'" role="status" variant="success">{{ t('compose.actionSuccess') }}</Badge>
         </div>
         <div ref="outputEl" class="max-h-[140px] overflow-auto bg-zinc-950 text-zinc-100" @scroll="handleOutputScroll">
           <pre

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/docker/docker/api/types"
 
@@ -18,6 +19,7 @@ import (
 
 // Service Docker Compose 服务
 type Service struct {
+	filesMu    sync.RWMutex
 	dockerRepo dockerrepo.Repository
 	fileRepo   filerepo.Repository
 }
@@ -95,21 +97,22 @@ func (s *Service) FetchProjectStatusWithContext(ctx context.Context, name string
 
 // CreateProject 创建 Compose 项目
 func (s *Service) CreateProject(name, content string) error {
+	s.filesMu.Lock()
+	defer s.filesMu.Unlock()
 	return s.fileRepo.CreateComposeProject(name, content)
 }
 
 // GetProjectFile 获取项目 Compose 文件
 func (s *Service) GetProjectFile(name string) (string, error) {
+	s.filesMu.RLock()
+	defer s.filesMu.RUnlock()
 	return s.fileRepo.GetComposeFile(name)
-}
-
-// SaveProjectFile 保存项目 Compose 文件
-func (s *Service) SaveProjectFile(name, content string) error {
-	return s.fileRepo.SaveComposeFile(name, content)
 }
 
 // DeleteProject 删除项目
 func (s *Service) DeleteProject(name string) error {
+	s.filesMu.Lock()
+	defer s.filesMu.Unlock()
 	return s.fileRepo.DeleteComposeProject(name)
 }
 

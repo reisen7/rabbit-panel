@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, watch } from 'vue'
+import { ref, computed, nextTick, onUnmounted, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { AlertTriangle, ChevronDown, ChevronUp, Loader2, Save, Search, Upload, X } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
@@ -156,11 +156,20 @@ function triggerUpload() {
   filePicker.value?.open()
 }
 
+let uploadVersion = 0
+function invalidateUpload() {
+  uploadVersion++
+}
+
+watch([() => props.projectName, () => props.loading, () => props.saving, localContent], invalidateUpload, { flush: 'sync' })
+onUnmounted(invalidateUpload)
+
 function handleFileSelect(file: File) {
+  const version = ++uploadVersion
   const project = props.projectName
   const reader = new FileReader()
   reader.onload = (e) => {
-    if (project !== props.projectName || props.loading || props.saving) return
+    if (version !== uploadVersion || project !== props.projectName || props.loading || props.saving) return
     const content = e.target?.result as string
     if (content) {
       localContent.value = content
@@ -169,7 +178,7 @@ function handleFileSelect(file: File) {
     }
   }
   reader.onerror = () => {
-    toast.error(t('compose.uploadFailed'))
+    if (version === uploadVersion) toast.error(t('compose.uploadFailed'))
   }
   reader.readAsText(file)
 }

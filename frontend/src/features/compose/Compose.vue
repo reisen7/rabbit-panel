@@ -18,7 +18,8 @@ import {
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
-import { useNodeRefresh } from '@/features/node/useNodeRefresh'
+import { getTargetNodeId } from '@/features/node/targetNode'
+import { ComposeFileChanged, ComposeSaveUnconfirmed, ComposeUnauthorized } from './api'
 import { useComposeStore } from './store'
 import ComposeEditor from './components/ComposeEditor.vue'
 import ComposeActions from './components/ComposeActions.vue'
@@ -58,6 +59,8 @@ const {
   fileContent,
   fileLoading,
   fileSaving,
+  fileReadFailed,
+  actionResult,
   actionLoading,
   actionOutput,
   currentProject,
@@ -114,7 +117,8 @@ async function handleRefresh() {
 }
 
 async function handleSelectProject(name: string) {
-  if (fileSaving.value || selectedProject.value === name) return
+  if (fileSaving.value || actionLoading.value || selectedProject.value === name) return
+  const node = getTargetNodeId()
   if (editorRef.value?.hasChanges) {
     const ok = await confirm({
       title: t('common.warning'),
@@ -124,10 +128,11 @@ async function handleSelectProject(name: string) {
     })
     if (!ok) return
   }
-  await composeStore.selectProject(name)
+  if (node === getTargetNodeId() && !fileSaving.value) await composeStore.selectProject(name)
 }
 
 async function handleDeleteProject(name: string) {
+  const node = getTargetNodeId()
   const ok = await confirm({
     title: t('common.warning'),
     description: t('compose.confirmDelete'),
@@ -135,10 +140,10 @@ async function handleDeleteProject(name: string) {
     cancelText: t('common.cancel'),
     destructive: true,
   })
-  if (!ok) return
+  if (!ok || node !== getTargetNodeId() || fileSaving.value || actionLoading.value) return
 
   try {
-    await composeStore.deleteProject(name)
+    if (!await composeStore.deleteProject(name)) return
     toast.success(t('compose.deleteSuccess'))
   } catch (error) {
     toast.error(error instanceof Error ? error.message : t('compose.deleteFailed'))
@@ -164,7 +169,7 @@ async function handleCreate() {
 
   try {
     creating.value = true
-    await composeStore.createProject(createForm.name.trim())
+    if (!await composeStore.createProject(createForm.name.trim())) return
     toast.success(t('compose.createSuccess'))
     showCreateDialog.value = false
     resetCreateForm()
@@ -212,6 +217,9 @@ async function handleSaveFile(content: string) {
     const saved = await composeStore.saveFileContent(selectedProject.value, content)
     if (saved) toast.success(t('compose.saveSuccess'))
   } catch (error) {
+    if (error instanceof ComposeUnauthorized) return
+    if (error instanceof ComposeFileChanged) return toast.warning(t('compose.fileChanged'))
+    if (error instanceof ComposeSaveUnconfirmed) return toast.warning(t('compose.saveUnknown'))
     toast.error(error instanceof Error ? error.message : t('compose.saveFailed'))
   }
 }
@@ -251,10 +259,13 @@ watch(searchQuery, () => {
   composeStore.setSearch(searchQuery.value)
 })
 
-useNodeRefresh(async () => {
+watch(getTargetNodeId, () => {
   showEditorDialog.value = false
-  composeStore.selectProject(null)
-  await composeStore.fetchProjects()
+  showCreateDialog.value = false
+  showTerminalDialog.value = false
+  showLogsDialog.value = false
+  showFilesDialog.value = false
+  resetCreateForm()
 })
 
 onMounted(async () => {
@@ -269,7 +280,7 @@ onMounted(async () => {
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
       <h2 class="text-xl font-semibold tracking-tight">{{ t('compose.title') }}</h2>
       <div class="flex flex-wrap items-center gap-2">
-        <Button :disabled="fileSaving" @click="showCreateDialog = true">
+        <Button :disabled="fileSaving || actionLoading" @click="showCreateDialog = true">
           <Plus />
           {{ t('compose.create') }}
         </Button>
@@ -317,7 +328,7 @@ onMounted(async () => {
               variant="ghost"
               size="icon-sm"
               class="text-destructive hover:text-destructive opacity-80 group-hover:opacity-100 shrink-0"
-              :disabled="fileSaving"
+              :disabled="fileSaving || actionLoading"
               @click.stop="handleDeleteProject(project.name)"
             >
               <Trash2 class="size-3.5" />
@@ -413,6 +424,8 @@ onMounted(async () => {
             :project-name="selectedProject"
             :output="actionOutput"
             :loading="actionLoading"
+            :result="actionResult"
+            :disabled="fileSaving"
             :status="currentProject?.status"
             @action="handleAction"
             @clear="handleClearOutput"
@@ -428,13 +441,19 @@ onMounted(async () => {
                 size="icon-sm"
                 class="ml-auto"
                 :title="t('compose.editorExpand')"
-                :disabled="fileSaving || fileLoading"
+                :disabled="fileSaving || fileLoading || fileReadFailed"
                 @click="openEditorDialog"
               >
                 <Maximize2 class="size-3.5" />
               </Button>
             </div>
+            <div v-if="fileReadFailed" class="p-4 text-sm text-muted-foreground">
+              <Button variant="outline" :disabled="fileLoading" @click="composeStore.selectProject(selectedProject)">
+                <RefreshCw /> {{ t('compose.fileReadFailed') }}
+              </Button>
+            </div>
             <ComposeEditor
+              v-else
               ref="editorRef"
               :project-name="selectedProject"
               :content="fileContent"

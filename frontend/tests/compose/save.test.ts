@@ -4,6 +4,8 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ComposeEditor from '@/features/compose/components/ComposeEditor.vue'
 import { useComposeStore } from '@/features/compose/store'
 import request from '@/utils/request'
+import { ComposeSaveUnconfirmed } from '@/features/compose/api'
+import { FilePicker } from '@/components/ui/input'
 
 vi.mock('@/utils/request', () => ({ default: { post: vi.fn(), get: vi.fn() } }))
 enableAutoUnmount(afterEach)
@@ -90,4 +92,74 @@ it('ignores a late read when the next project has already loaded', async () => {
   await pending
   expect(store.fileContent).toBe('current')
   expect(store.fileLoading).toBe(false)
+})
+
+it('sends the loaded revision and keeps the baseline after a conflict', async () => {
+  const store = openedProject()
+  vi.mocked(request.get).mockResolvedValueOnce({ data: 'initial', headers: { etag: '"v1"' } })
+  await store.loadFileContent('app')
+  vi.mocked(request.post).mockResolvedValueOnce({ data: { status: 'success' }, headers: { etag: '"v2"' } })
+    .mockRejectedValueOnce({ isAxiosError: true, response: { status: 412 } })
+  await store.saveFileContent('app', 'new')
+  expect(vi.mocked(request.post).mock.calls[0][2]?.headers?.['If-Match']).toBe('"v1"')
+  await expect(store.saveFileContent('app', 'draft')).rejects.toThrow()
+  expect(vi.mocked(request.post).mock.calls[1][2]?.headers?.['If-Match']).toBe('"v2"')
+  expect(store.fileContent).toBe('new')
+  expect(store.fileSaving).toBe(false)
+})
+
+it('waits for an earlier write before reopening the same project', async () => {
+  const store = openedProject()
+  let finish!: () => void
+  vi.mocked(request.post).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ data: { status: 'success' } })
+  }))
+  vi.mocked(request.get).mockResolvedValueOnce({ data: 'latest' })
+  const pending = store.saveFileContent('app', 'draft')
+  store.prepareNodeSwitch()
+  store.selectedProject = 'app'
+  const reload = store.loadFileContent('app')
+  await flushPromises()
+  expect(request.get).not.toHaveBeenCalled()
+  expect(await store.saveFileContent('app', 'overlap')).toBe(false)
+  finish()
+  expect(await pending).toBe(false)
+  await reload
+  expect(store.fileContent).toBe('latest')
+})
+
+it('does not write after a failed read', async () => {
+  const store = openedProject()
+  vi.mocked(request.get).mockRejectedValueOnce(new Error('offline'))
+  await expect(store.loadFileContent('app')).rejects.toThrow()
+  expect(await store.saveFileContent('app', 'draft')).toBe(false)
+  expect(request.post).not.toHaveBeenCalled()
+})
+
+it('compares the original content when a proxy does not return an ETag', async () => {
+  const store = openedProject()
+  vi.mocked(request.get).mockResolvedValueOnce({ data: '' })
+  await store.loadFileContent('app')
+  vi.mocked(request.post).mockRejectedValueOnce({ isAxiosError: true, response: { status: 524 } })
+  await expect(store.saveFileContent('app', 'draft')).rejects.toBeInstanceOf(ComposeSaveUnconfirmed)
+  expect(vi.mocked(request.post).mock.calls[0][1]).toEqual({project: 'app', content: 'draft', base_content: ''})
+  expect(store.fileContent).toBe('')
+  expect(store.fileSaving).toBe(false)
+})
+
+it('discards a file upload that finished after the draft changed', async () => {
+  let finish!: () => void
+  vi.stubGlobal('FileReader', class {
+    onload?: (event: unknown) => void
+    readAsText() { finish = () => this.onload?.({ target: { result: 'old upload' } }) }
+  })
+  try {
+    const wrapper = mount(ComposeEditor, { props: { projectName: 'app', content: 'before' } })
+    wrapper.getComponent(FilePicker).vm.$emit('select', new File(['old upload'], 'compose.yml'))
+    await wrapper.get('textarea').setValue('typed later')
+    finish()
+    expect(wrapper.vm.getContent()).toBe('typed later')
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
