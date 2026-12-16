@@ -9,16 +9,16 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/pkg/stdcopy"
 
-	"rabbit-panel/repository"
+	dockerrepo "rabbit-panel/repository/docker"
 )
 
 // TerminalService 终端服务
 type TerminalService struct {
-	dockerRepo repository.IDockerRepository
+	dockerRepo dockerrepo.Repository
 }
 
 // NewTerminalService 创建终端服务
-func NewTerminalService(dr repository.IDockerRepository) *TerminalService {
+func NewTerminalService(dr dockerrepo.Repository) *TerminalService {
 	return &TerminalService{dockerRepo: dr}
 }
 

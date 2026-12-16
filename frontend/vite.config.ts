@@ -19,6 +19,7 @@ export default defineConfig({
       dts: 'src/auto-imports.d.ts',
     }),
     Components({
+      globs: ['src/components/**/*.vue', 'src/features/*/components/**/*.vue', 'src/layouts/components/**/*.vue'],
       dts: 'src/components.d.ts',
     }),
   ],

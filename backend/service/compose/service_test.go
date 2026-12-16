@@ -1,0 +1,62 @@
+package compose
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+
+	"github.com/docker/docker/api/types"
+
+	dockerrepo "rabbit-panel/repository/docker"
+	filerepo "rabbit-panel/repository/file"
+)
+
+type countingDockerRepo struct {
+	dockerrepo.Repository
+	listCalls  atomic.Int32
+	containers []types.Container
+}
+
+func (m *countingDockerRepo) ContainerList(context.Context, types.ContainerListOptions) ([]types.Container, error) {
+	m.listCalls.Add(1)
+	return m.containers, nil
+}
+
+func TestComposeListProjectsSingleContainerList(t *testing.T) {
+	t.Chdir(t.TempDir())
+	fileRepo := filerepo.New()
+	if err := fileRepo.EnsureComposeDir(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"app-a", "app-b", "app-c", "app-d"} {
+		if err := fileRepo.CreateComposeProject(name, "services:\n  web:\n    image: nginx\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dockerRepo := &countingDockerRepo{
+		containers: []types.Container{
+			{ID: "111111111111", State: "running", Labels: map[string]string{"com.docker.compose.project": "app-a", "com.docker.compose.service": "web"}},
+			{ID: "222222222222", State: "running", Labels: map[string]string{"com.docker.compose.project": "app-b", "com.docker.compose.service": "web"}},
+			{ID: "333333333333", State: "exited", Labels: map[string]string{"com.docker.compose.project": "app-b", "com.docker.compose.service": "db"}},
+			{ID: "444444444444", State: "exited", Labels: map[string]string{"com.docker.compose.project": "app-c", "com.docker.compose.service": "web"}},
+		},
+	}
+
+	svc := New(dockerRepo, fileRepo)
+	projects, err := svc.ListProjectsWithContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls := dockerRepo.listCalls.Load(); calls != 1 {
+		t.Fatalf("expected 1 ContainerList call for 4 projects, got %d", calls)
+	}
+
+	statusByName := make(map[string]string, len(projects))
+	for _, p := range projects {
+		statusByName[p.Name] = p.Status
+	}
+	if statusByName["app-a"] != "running" || statusByName["app-b"] != "partial" || statusByName["app-c"] != "stopped" || statusByName["app-d"] != "stopped" {
+		t.Fatalf("unexpected compose statuses: %+v", statusByName)
+	}
+}

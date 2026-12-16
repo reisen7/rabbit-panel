@@ -1,0 +1,288 @@
+package update
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"rabbit-panel/internal/atomicfile"
+)
+
+func (s *Service) startDockerUpdate(deploy DeployConfig) error {
+	if err := s.ensureUpdateDir(); err != nil {
+		return err
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+LOG_FILE=%s
+mkdir -p "$(dirname "$LOG_FILE")"
+: >"$LOG_FILE"
+exec >>"$LOG_FILE" 2>&1
+echo "[%s] docker update started"
+PROJECT_DIR=%s
+COMPOSE_FILE=%s
+echo "project dir: $PROJECT_DIR"
+echo "compose file: $COMPOSE_FILE"
+if command -v docker >/dev/null 2>&1; then
+  echo "using local docker cli"
+  cd "$PROJECT_DIR"
+  echo "docker compose pull"
+  docker compose -f "$COMPOSE_FILE" pull
+  echo "docker compose up -d"
+  docker compose -f "$COMPOSE_FILE" up -d
+else
+  echo "using docker:cli helper container"
+  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PROJECT_DIR":"$PROJECT_DIR" -w "$PROJECT_DIR" docker:cli sh -c 'docker compose -f "$1" pull && docker compose -f "$1" up -d' _ "$COMPOSE_FILE"
+fi
+echo "docker update completed"
+`, shellQuote(s.updateLogPath()), time.Now().Format(time.RFC3339), shellQuote(deploy.HostProjectDir), shellQuote(deploy.ComposeFile))
+
+	scriptPath := s.updateScriptPath()
+	if err := atomicfile.Write(scriptPath, []byte(script), 0700); err != nil {
+		return err
+	}
+
+	s.updateStatusLocked("running", "")
+	s.writeRuntimeUpdateState(runtimeUpdateState{
+		Status:         "running",
+		Stage:          "recreating",
+		Progress:       0,
+		ProgressKnown:  false,
+		LastUpdateTime: time.Now().Format(time.RFC3339),
+		OwnerPID:       os.Getpid(),
+	})
+	cmd := exec.Command("nohup", "sh", scriptPath)
+	if err := cmd.Start(); err != nil {
+		s.updateStatusLocked("failed", err.Error())
+		s.clearRuntimeUpdateState()
+		return err
+	}
+	go s.watchProcess(cmd)
+	return nil
+}
+
+func (s *Service) applyBinaryUpdate(prepared *verifiedBinary, deploy DeployConfig) error {
+	execPath, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	execPath, err = filepath.Abs(execPath)
+	if err != nil {
+		return err
+	}
+
+	if err := os.Remove(s.updateResultPath()); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+
+	script := s.renderBinaryApplyScript(execPath, prepared.path, deploy.ServiceName, prepared.version, prepared.sha256)
+	scriptPath := s.updateScriptPath()
+	if err := atomicfile.Write(scriptPath, []byte(script), 0700); err != nil {
+		return err
+	}
+
+	s.updateStatusLocked("applying", "")
+	s.writeRuntimeUpdateState(runtimeUpdateState{
+		Status:             "applying",
+		Stage:              "applying",
+		Progress:           100,
+		ProgressKnown:      true,
+		LastUpdateTime:     time.Now().Format(time.RFC3339),
+		Prepared:           true,
+		PreparedVersion:    prepared.version,
+		PreparedBinaryPath: prepared.path,
+		OwnerPID:           os.Getpid(),
+	})
+	if err := startDetachedUpdateScript(scriptPath); err != nil {
+		s.updateStatusLocked("failed", err.Error())
+		s.clearRuntimeUpdateState()
+		return err
+	}
+	return nil
+}
+
+// renderBinaryApplyScript 生成无未引号 heredoc 展开风险的二进制替换脚本。
+// 所有动态参数均通过单引号 shellQuote 传入变量，并用 printf '%s' 写入状态/结果文件；
+// 替换前在脚本内再次校验 SHA-256 防止 TOCTOU 篡改。
+func (s *Service) renderBinaryApplyScript(execPath, preparedPath, serviceName, preparedVersion, expectedSHA string) string {
+	return fmt.Sprintf(`#!/bin/sh
+set -eu
+umask 077
+LOG_FILE=%s
+STATE_FILE=%s
+RESULT_FILE=%s
+PREPARED_VERSION=%s
+PREPARED_BIN=%s
+EXPECTED_SHA=%s
+SERVICE_NAME=%s
+mkdir -p "$(dirname "$LOG_FILE")"
+: >"$LOG_FILE"
+exec >>"$LOG_FILE" 2>&1
+now() {
+  date --iso-8601=seconds 2>/dev/null || date "+%%Y-%%m-%%dT%%H:%%M:%%S%%z"
+}
+sanitize() {
+  printf '%%s' "$1" | tr '\n' ' ' | tr '\r' ' '
+}
+CURRENT_STAGE="initializing"
+write_state() {
+  status="$1"
+  stage="$2"
+  progress="$3"
+  error_message="${4:-}"
+  {
+    printf 'status=%%s\n' "$status"
+    printf 'stage=%%s\n' "$stage"
+    printf 'progress=%%s\n' "$progress"
+    printf 'progress_known=true\n'
+    printf 'last_update_time=%%s\n' "$(now)"
+    printf 'last_error=%%s\n' "$(sanitize "$error_message")"
+    printf 'prepared=true\n'
+    printf 'prepared_version=%%s\n' "$PREPARED_VERSION"
+    printf 'prepared_binary_path=%%s\n' "$PREPARED_BIN"
+    printf 'worker_pid=%%s\n' "$$"
+  } >"$STATE_FILE"
+}
+write_result() {
+  status="$1"
+  error_message="${2:-}"
+  clear_prepared="${3:-false}"
+  {
+    printf 'status=%%s\n' "$status"
+    printf 'last_update_time=%%s\n' "$(now)"
+    printf 'last_error=%%s\n' "$(sanitize "$error_message")"
+    printf 'clear_prepared=%%s\n' "$clear_prepared"
+  } >"$RESULT_FILE"
+}
+fail() {
+  message="${1:-update apply failed}"
+  write_result failed "$message" false
+  rm -f "$STATE_FILE"
+  printf '%%s\n' "$message"
+  exit 1
+}
+trap 'code=$?; if [ "$code" -ne 0 ] && [ ! -f "$RESULT_FILE" ]; then write_result failed "$CURRENT_STAGE" false; rm -f "$STATE_FILE"; printf "%%s\n" "$CURRENT_STAGE"; fi' EXIT
+printf '[%%s] applying downloaded update\n' %s
+CURRENT_BIN=%s
+BACKUP_BIN="${CURRENT_BIN}.bak"
+TMP_BIN="${CURRENT_BIN}.new"
+NEW_BIN="$PREPARED_BIN"
+if [ ! -f "$NEW_BIN" ] || [ -L "$NEW_BIN" ]; then
+  fail "prepared binary not found or invalid: $NEW_BIN"
+fi
+if [ -n "$EXPECTED_SHA" ] && command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL_SHA=$(sha256sum "$NEW_BIN" | awk '{print $1}')
+  if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+    fail "prepared binary sha256 mismatch before apply"
+  fi
+fi
+write_state applying applying 100
+printf 'current binary: %%s\n' "$CURRENT_BIN"
+printf 'prepared binary: %%s\n' "$NEW_BIN"
+CURRENT_STAGE="creating backup"
+printf 'creating backup: %%s\n' "$BACKUP_BIN"
+cp "$CURRENT_BIN" "$BACKUP_BIN"
+echo "backup created"
+CURRENT_STAGE="stopping service: $SERVICE_NAME"
+write_state applying stopping 100
+printf 'stopping service: %%s\n' "$SERVICE_NAME"
+systemctl stop "$SERVICE_NAME"
+echo "service stopped"
+CURRENT_STAGE="replacing binary"
+echo "preparing replacement binary"
+cp "$NEW_BIN" "$TMP_BIN"
+chmod +x "$TMP_BIN"
+mv -f "$TMP_BIN" "$CURRENT_BIN"
+echo "binary replaced"
+CURRENT_STAGE="starting service: $SERVICE_NAME"
+write_state applying restarting 100
+printf 'starting service: %%s\n' "$SERVICE_NAME"
+systemctl reset-failed "$SERVICE_NAME" || true
+if ! systemctl start "$SERVICE_NAME"; then
+  echo "service start failed, rolling back"
+  cp "$BACKUP_BIN" "$CURRENT_BIN"
+  chmod +x "$CURRENT_BIN"
+  systemctl reset-failed "$SERVICE_NAME" || true
+  systemctl start "$SERVICE_NAME" || true
+  fail "service start failed after replacement, rollback attempted"
+fi
+echo "service started"
+CURRENT_STAGE="completed"
+write_result success "" true
+rm -f "$STATE_FILE" "$NEW_BIN" "$LOG_FILE"
+echo "update apply completed"
+`,
+		shellQuote(s.updateLogPath()),
+		shellQuote(s.updateStatePath()),
+		shellQuote(s.updateResultPath()),
+		shellQuote(preparedVersion),
+		shellQuote(preparedPath),
+		shellQuote(expectedSHA),
+		shellQuote(serviceName),
+		shellQuote(time.Now().Format(time.RFC3339)),
+		shellQuote(execPath),
+	)
+}
+
+func (s *Service) watchProcess(cmd *exec.Cmd) {
+	if err := cmd.Wait(); err != nil {
+		s.stateMu.Lock()
+		s.updateStatusLocked("failed", err.Error())
+		s.clearRuntimeUpdateState()
+		s.stateMu.Unlock()
+		return
+	}
+	s.stateMu.Lock()
+	s.updateStatusLocked("success", "")
+	_ = os.Remove(s.updateLogPath())
+	s.clearRuntimeUpdateState()
+	s.stateMu.Unlock()
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+func ensureSystemctlAvailable() error {
+	if runtime.GOOS != "linux" {
+		return fmt.Errorf("binary auto update only supports linux, current os is %s", runtime.GOOS)
+	}
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return errors.New("systemctl not found; binary auto update requires running Rabbit Panel as a systemd service")
+	}
+	return nil
+}
+
+func normalizeSystemdServiceName(serviceName string) string {
+	serviceName = strings.TrimSpace(serviceName)
+	if serviceName == "" {
+		return "rabbit-panel.service"
+	}
+	if strings.Contains(serviceName, ".") {
+		return serviceName
+	}
+	return serviceName + ".service"
+}
+
+func startDetachedUpdateScript(scriptPath string) error {
+	if _, err := exec.LookPath("systemd-run"); err != nil {
+		return errors.New("systemd-run is required for binary update apply")
+	}
+
+	unitName := fmt.Sprintf("rabbit-panel-updater-%d", time.Now().UnixNano())
+	cmd := exec.Command("systemd-run", "--unit", unitName, "/bin/sh", scriptPath)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		message := strings.TrimSpace(string(output))
+		if message == "" {
+			message = err.Error()
+		}
+		return fmt.Errorf("failed to start updater helper: %s", message)
+	}
+	return nil
+}

@@ -1,0 +1,268 @@
+package container
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/docker/docker/api/types"
+	"github.com/gin-gonic/gin"
+
+	model "rabbit-panel/model/container"
+	containers "rabbit-panel/service/container"
+)
+
+func (r *handlers) handleContainersList(c *gin.Context) {
+	containers, err := r.app.ContainerService.ListContainers(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, containers)
+}
+
+func (r *handlers) handleContainerAction(c *gin.Context) {
+	var reqBody struct {
+		ContainerID string `json:"container_id"`
+		Action      string `json:"action"`
+	}
+	if err := c.ShouldBindJSON(&reqBody); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		return
+	}
+
+	ctx := c.Request.Context()
+	var err error
+	switch reqBody.Action {
+	case "start":
+		err = r.app.ContainerService.StartContainer(ctx, reqBody.ContainerID)
+	case "stop":
+		if r.app.NotifyService != nil {
+			r.app.NotifyService.MarkExpectedStop(reqBody.ContainerID)
+		}
+		err = r.app.ContainerService.StopContainer(ctx, reqBody.ContainerID)
+	case "restart":
+		if r.app.NotifyService != nil {
+			r.app.NotifyService.MarkExpectedStop(reqBody.ContainerID)
+		}
+		err = r.app.ContainerService.RestartContainer(ctx, reqBody.ContainerID)
+	case "remove":
+		if r.app.NotifyService != nil {
+			r.app.NotifyService.MarkExpectedStop(reqBody.ContainerID)
+		}
+		err = r.app.ContainerService.RemoveContainer(ctx, reqBody.ContainerID, true)
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown action"})
+		return
+	}
+
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"status": "success"})
+}
+
+func (r *handlers) handleContainerInspect(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	id := c.Query("id")
+	inspect, err := r.app.TerminalService.GetContainerInspect(c.Request.Context(), id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	if inspect.ContainerJSONBase == nil || inspect.HostConfig == nil || inspect.Config == nil || inspect.State == nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "容器配置不完整"})
+		return
+	}
+	ports := []map[string]string{}
+	for containerPort, bindings := range inspect.HostConfig.PortBindings {
+		for _, binding := range bindings {
+			ports = append(ports, map[string]string{
+				"host":      binding.HostPort,
+				"container": string(containerPort),
+				"hostIP":    binding.HostIP,
+			})
+		}
+	}
+
+	volumes, err := containers.ConfigVolumes(inspect)
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+	if inspect.NetworkSettings == nil {
+		inspect.NetworkSettings = &types.NetworkSettings{}
+	}
+
+	envs := []map[string]string{}
+	for _, env := range inspect.Config.Env {
+		parts := strings.SplitN(env, "=", 2)
+		if len(parts) == 2 {
+			envs = append(envs, map[string]string{
+				"key":   parts[0],
+				"value": parts[1],
+			})
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"id":              inspect.ID[:min(12, len(inspect.ID))],
+		"revision":        containers.ConfigRevision(inspect),
+		"isSelf":          containers.IsPanel(inspect),
+		"autoRemove":      inspect.HostConfig.AutoRemove,
+		"fullId":          inspect.ID,
+		"name":            strings.TrimPrefix(inspect.Name, "/"),
+		"image":           inspect.Config.Image,
+		"imageId":         inspect.Image,
+		"created":         inspect.Created,
+		"started":         inspect.State.StartedAt,
+		"finished":        inspect.State.FinishedAt,
+		"state":           inspect.State.Status,
+		"running":         inspect.State.Running,
+		"paused":          inspect.State.Paused,
+		"pid":             inspect.State.Pid,
+		"exitCode":        inspect.State.ExitCode,
+		"platform":        inspect.Platform,
+		"hostname":        inspect.Config.Hostname,
+		"domainname":      inspect.Config.Domainname,
+		"networkMode":     string(inspect.HostConfig.NetworkMode),
+		"ports":           ports,
+		"dns":             inspect.HostConfig.DNS,
+		"dnsSearch":       inspect.HostConfig.DNSSearch,
+		"extraHosts":      inspect.HostConfig.ExtraHosts,
+		"macAddress":      inspect.NetworkSettings.MacAddress,
+		"ipAddress":       inspect.NetworkSettings.IPAddress,
+		"gateway":         inspect.NetworkSettings.Gateway,
+		"volumes":         volumes,
+		"workingDir":      inspect.Config.WorkingDir,
+		"readOnly":        inspect.HostConfig.ReadonlyRootfs,
+		"env":             envs,
+		"cmd":             inspect.Config.Cmd,
+		"entrypoint":      inspect.Config.Entrypoint,
+		"user":            inspect.Config.User,
+		"tty":             inspect.Config.Tty,
+		"stdin":           inspect.Config.OpenStdin,
+		"restart":         string(inspect.HostConfig.RestartPolicy.Name),
+		"restartMaxRetry": inspect.HostConfig.RestartPolicy.MaximumRetryCount,
+		"memory":          float64(inspect.HostConfig.Memory) / (1 << 20),
+		"memorySwap":      inspect.HostConfig.MemorySwap / 1024 / 1024,
+		"memoryRes":       inspect.HostConfig.MemoryReservation / 1024 / 1024,
+		"cpus":            containers.ConfigCPUs(inspect.HostConfig),
+		"cpuShares":       inspect.HostConfig.CPUShares,
+		"cpusetCpus":      inspect.HostConfig.CpusetCpus,
+		"cpusetMems":      inspect.HostConfig.CpusetMems,
+		"cpuPeriod":       inspect.HostConfig.CPUPeriod,
+		"cpuQuota":        inspect.HostConfig.CPUQuota,
+		"pidsLimit":       inspect.HostConfig.PidsLimit,
+		"oomKillDisable":  inspect.HostConfig.OomKillDisable,
+		"privileged":      inspect.HostConfig.Privileged,
+		"capAdd":          inspect.HostConfig.CapAdd,
+		"capDrop":         inspect.HostConfig.CapDrop,
+		"securityOpt":     inspect.HostConfig.SecurityOpt,
+		"labels":          inspect.Config.Labels,
+		"logDriver":       inspect.HostConfig.LogConfig.Type,
+		"logOptions":      inspect.HostConfig.LogConfig.Config,
+	})
+}
+
+func (r *handlers) handleContainerUpdate(c *gin.Context) {
+	var reqBody struct {
+		ContainerID string  `json:"container_id"`
+		Memory      int64   `json:"memory"`
+		CPUs        float64 `json:"cpus"`
+		Restart     string  `json:"restart"`
+	}
+	if err := c.ShouldBindJSON(&reqBody); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		return
+	}
+	err := r.app.TerminalService.UpdateContainer(c.Request.Context(), reqBody.ContainerID, reqBody.Memory, reqBody.CPUs, reqBody.Restart)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "success"})
+}
+
+func (r *handlers) handleContainerRename(c *gin.Context) {
+	var reqBody struct {
+		ContainerID string `json:"container_id"`
+		NewName     string `json:"new_name"`
+	}
+	if err := c.ShouldBindJSON(&reqBody); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		return
+	}
+	err := r.app.TerminalService.RenameContainer(c.Request.Context(), reqBody.ContainerID, reqBody.NewName)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "success"})
+}
+
+func (r *handlers) handleContainerConfig(c *gin.Context) {
+	var req model.ContainerConfigRequest
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&req) != nil || req.ContainerID == "" || req.Revision == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "配置无效，请刷新后重试"})
+		return
+	}
+	r.saveContainerConfig(c, req, containers.SaveChanges)
+}
+
+// Older clients post a flat request directly to /recreate.
+func (r *handlers) handleContainerRecreate(c *gin.Context) {
+	var legacy struct {
+		ContainerID string `json:"container_id"`
+		model.ContainerChanges
+	}
+	if err := c.ShouldBindJSON(&legacy); err != nil || legacy.ContainerID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		return
+	}
+	req := model.ContainerConfigRequest{
+		ContainerID:     legacy.ContainerID,
+		Changes:         legacyRecreateChanges(legacy.ContainerChanges),
+		ConfirmRecreate: true,
+	}
+	r.saveContainerConfig(c, req, containers.LegacyRecreate)
+}
+
+// Unlike PATCH-style edits, the old form sent zero values for omitted fields.
+func legacyRecreateChanges(p model.ContainerChanges) model.ContainerChanges {
+	if p.Memory != nil && *p.Memory == 0 {
+		p.Memory = nil
+	}
+	if p.CPUs != nil && *p.CPUs == 0 {
+		p.CPUs = nil
+	}
+	for _, field := range []**string{&p.Name, &p.Image, &p.Network, &p.Restart} {
+		if *field != nil && **field == "" {
+			*field = nil
+		}
+	}
+	if len(p.Ports) == 0 {
+		p.Ports = nil
+	}
+	if len(p.Volumes) == 0 {
+		p.Volumes = nil
+	}
+	if len(p.Env) == 0 {
+		p.Env = nil
+	}
+	return p
+}
+
+func (r *handlers) saveContainerConfig(c *gin.Context, req model.ContainerConfigRequest, mode containers.ConfigSaveMode) {
+	result, err := r.app.ContainerService.SaveConfig(c.Request.Context(), req, mode, r.app.NotifyService.MarkExpectedStop)
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}

@@ -12,9 +12,11 @@ import (
 
 	"rabbit-panel/config"
 	"rabbit-panel/router"
-	"rabbit-panel/service"
+	"rabbit-panel/service/update"
 )
 
+// Vite emits _-prefixed chunks; without all: Go silently omits them.
+//
 //go:embed all:.dist
 var embeddedDist embed.FS
 
@@ -25,7 +27,7 @@ var (
 )
 
 func main() {
-	app, err := config.NewApp(service.BuildInfo{
+	app, err := config.NewApp(update.BuildInfo{
 		Version:   Version,
 		Commit:    Commit,
 		BuildTime: BuildTime,

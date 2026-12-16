@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { ref, watch, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { useAuthStore } from '@/stores/auth'
-import { useUpdateStore } from '@/stores/update'
+import { useAuthStore } from '@/features/auth/store'
+import { useUpdateStore } from '@/features/update/store'
 import { useTheme } from '@/composables/useTheme'
 import { useI18n } from '@/composables/useI18n'
-import ChangePasswordDialog from '@/components/common/ChangePasswordDialog.vue'
+import ChangePasswordDialog from '@/features/auth/components/ChangePasswordDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { Sonner } from '@/components/ui/sonner'
 

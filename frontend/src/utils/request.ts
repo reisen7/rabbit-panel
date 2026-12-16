@@ -1,8 +1,8 @@
 import axios, { type AxiosError, type AxiosInstance, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios'
 import { toast } from '@/composables/useToast'
 import router from '@/router'
-import { getTargetNodeId } from '@/utils/targetNode'
-import { useAuthStore } from '@/stores/auth'
+import { getTargetNodeId } from '@/features/node/targetNode'
+import { useAuthStore } from '@/features/auth/store'
 
 declare module 'axios' {
   interface AxiosRequestConfig {

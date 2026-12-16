@@ -1,119 +1,33 @@
-# CLAUDE.md
+# Rabbit Panel · Code as Docs
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Rabbit Panel 使用 Go/Gin 管理 Docker，Vue 3 + TypeScript 前端嵌入单个可执行文件。支持独立运行和 Master/Worker 多节点部署。
 
-## Project Overview
+## 如何修改代码
 
-Rabbit Panel is an AI-powered, lightweight Docker container management panel built with Go (backend) and Vue 3 (frontend). It supports multi-node management (Master/Worker architecture), runs as a single static binary with no external database, and targets resource-constrained devices (4GB+ RAM, ARM64/armv7/x86_64).
+- 从业务入口追到实际实现和测试。把相同原因变更的代码和测试放在一起，不维护平行的项目说明、索引或知识库。
+- 目录表达业务边界。router 根目录负责路由组和中间件，service 根目录仅保留构建兼容项。业务实现、路由注册和测试放进对应的二级包，相关的小功能可共用一个包；包内文件名省去重复前缀，各层不必一一对应。
+- 名称说明意图：函数用动词和业务对象，判断用 Is / Has / Can / Needs / Should，数量标明单位。保留 ctx、err 等惯用短名；避免含义不明的布尔参数。
+- 主流程按业务顺序编排，先处理异常，再走正常路径。将复杂条件命名为业务判断，分开决策、外部操作和失败恢复。避免为每行代码创建包装函数。
+- 用具体类型区分外部输入、内部状态与输出，明确缺省、空集合、false 和零值的语义。规则尽量只实现一次；跨语言必须重复的规则用同一组测试输入校验。
+- 前端页面、组件、API、状态和类型按业务放在 `src/features/<业务>/`，测试按相同业务分组。跨业务共用的组件和类型留在共享目录。
+- Vue 组件负责展示和交互。可独立验证的转换、判断和校验写成纯函数；不要把领域逻辑放进通用工具集合。
+- 保留失败步骤及原始错误，区分操作失败、恢复失败和清理告警。注释就近解释原因、兼容约束和容易误改的例外，不复述语句。
+- 以“场景 + 预期行为”命名测试，覆盖正常、边界与失败路径。先锁定现有行为，再重构；行为变更单独评审。
 
-## Build & Run Commands
+## 审查提示
 
-### Development
+Go 业务文件约 200–400 行、Vue 组件约 200–350 行、函数约 15–50 行、主流程约 40 行以内。超过三层嵌套或四个参数时检查职责。仅作提示，不为凑行数拆文件；声明、模板与测试数据按可读性判断。
 
-**Frontend (hot-reload dev server):**
-```bash
-cd frontend && npm install && npm run dev
-# Runs on http://localhost:3000, proxies API/WS to the backend (http://localhost:3958 by default).
-# Override with RABBIT_DEV_BACKEND=https://localhost:3958 when the backend runs with TLS_ENABLED=true
-# (proxy sets secure:false so a self-signed cert still works).
-```
+## 必须保留的约束
 
-**Backend (local):**
-```bash
-cd backend && go run main.go
-# Listens on 0.0.0.0:3958 over HTTP by default
-# JWT_SECRET and NODE_SECRET are optional in master/standalone mode: if unset, random values are generated on each start and printed to the log.
-# If set, they must be at least 32 chars and not placeholder values. Worker mode requires both, matching the master.
-# Use TLS_ENABLED=true go run main.go for HTTPS (self-signed cert auto-generated into ./data/certs)
-```
+- 通过 App 注入服务和仓库，测试使用可替换的仓库接口。容器管理依赖 Docker socket。
+- 保留 `//go:embed all:.dist`，否则会丢失下划线开头的 Vite 资源。缺失的 assets 文件返回 404，不回退到 SPA 首页。
+- HTTPS 保持 HTTP/1.1，容器终端依赖 gorilla/websocket 升级。改动终端协议需联合验证 xterm.js。保留自签和外部证书的区分。
+- 跨节点请求使用 NewNodeHTTPClient，反向代理复用 NodeTransport。保留节点认证、目标路由和 TLS 策略。Worker 的 JWT_SECRET 与 NODE_SECRET 须与 Master 一致，保持节点时钟同步。
 
-### Production Build
+## 开发与验证
 
-```bash
-./rabbit.sh build                  # Builds frontend + backend for current host architecture
-./rabbit.sh build all              # Cross-compile all architectures (amd64, arm64, armv7)
-./rabbit.sh build arm64            # Cross-compile for ARM64
-./rabbit.sh build --skip-frontend  # Skip frontend build (use existing .dist/)
-```
-
-### Runtime Management
-
-```bash
-./rabbit.sh start    # Start the panel
-./rabbit.sh stop     # Stop the panel
-./rabbit.sh restart  # Restart
-./rabbit.sh status   # Check running status
-./rabbit.sh log      # Tail log file
-```
-
-### Frontend Tests
-
-```bash
-cd frontend && npm run test          # Run tests once
-npm run test:watch                   # Watch mode
-npm run test:coverage                # With coverage report
-```
-
-## Architecture
-
-### Backend (Go, `/backend`)
-
-Multi-package Go application using **Gin Web Framework**. Entry point is `main.go` which wires up the `App` struct (dependency injection container) and starts the Gin engine. Key packages:
-
-| Package | Responsibility |
-|---------|---------------|
-| `config/` | App struct, env var loading, all service/repository injection |
-| `router/` | All HTTP/WebSocket handlers (Gin), route registration |
-| `service/` | Business logic layer (ContainerService, ImageService, etc.) |
-| `repository/` | Data access layer — Docker API, SQLite, files |
-| `middleware/` | JWT auth middleware, node auth middleware |
-| `exec/` | Container terminal (WebSocket ↔ docker exec) |
-| `agent/` | AI agent prompt templates |
-| `tool/` | System stats utilities (CPU, memory, disk — Linux only) |
-| `model/` | Data models |
-
-**Architecture:**
-- All services injected via `App` struct — no globals
-- `IDockerRepository` interface wraps `*docker/client.Client` (testable)
-- `ICacheRepository` for in-memory caches
-- `ISQLiteRepository` for auth/sessions
-- Frontend assets embedded via `//go:embed all:.dist` (the `all:` prefix is required — Go embed silently skips `_`-prefixed Vite chunks like `_plugin-vue_export-helper-*.js` otherwise)
-
-**Data storage:** SQLite at `backend/data/auth.db` (modernc.org/sqlite, CGO-free) + JSON config at `backend/data/agent.json`. No external database required.
-
-**Frontend assets** are embedded at compile time via `//go:embed all:.dist`. Missing paths under `assets/` return 404 (never `index.html`); other unknown paths fall back to `index.html` for SPA routing.
-
-### Frontend (Vue 3 + TypeScript, `/frontend/src`)
-
-- **Views** (`views/`): Page-level components — Dashboard, Containers, Images, Networks, Volumes, Registry, DockerConfig, Compose, Nodes, Login, AgentChat, AgentSettings
-- **API clients** (`api/`): One file per backend resource (auth.ts, containers.ts, images.ts, etc.)
-- **Pinia stores** (`stores/`): State management per feature domain
-- **Locales** (`locales/`): i18n translations (Chinese/English)
-- **Types** (`types/`): Shared TypeScript interfaces
-
-The frontend is built by Vite into `backend/.dist/` and embedded into the Go binary.
-
-### Multi-Node Architecture
-
-- **Master**: Runs the full web UI + API, orchestrates workers
-- **Worker**: Registers with master via `MASTER_URL`, receives container exec/scheduler commands, exposes only internal API endpoints
-- **Communication**: Workers poll master heartbeat; master dispatches container operations to workers via HTTP; auth uses HMAC-SHA256 via shared `NODE_SECRET`
-
-Environment variables `MODE` (master/worker), `JWT_SECRET`, `NODE_SECRET`, `MASTER_URL`, `PORT`, `HOST` control runtime behavior.
-
-**Native HTTPS** (`config/tls.go`, `config/server.go`): HTTP is the **default** — `TLS_ENABLED` defaults to `false`. Set `TLS_ENABLED=true` to serve HTTPS. `TLS_SELF_SIGNED` defaults to `true`, so a first HTTPS run with no certs auto-generates a 10-year ECDSA self-signed cert (SANs from `TLS_HOSTS`, hostname, loopback and local interface IPs) under `./data/certs`. `TLS_CERT_FILE`/`TLS_KEY_FILE` point at an external cert. Self-signed certs are reissued when they expire **or when the host list changes** (tracked via a `<cert>.hosts` sidecar marker recording the cert's SHA-256 fingerprint plus the host list; a cert whose fingerprint no longer matches the marker — i.e. the user dropped in their own cert at the same path — is treated as user-provided and never overwritten). `HTTP_PORT` adds an optional HTTP→HTTPS redirect listener whose `/api/health` answers `OK` directly, and `TLS_REDIRECT_PORT` sets the public port used in the redirect target. The server is pinned to **HTTP/1.1** (`http.Server.Protocols` with only HTTP1) because `gorilla/websocket` cannot upgrade over HTTP/2 — do not re-enable h2 or the container terminal breaks (`config/tls_test.go` covers this). Node-to-node calls honour `NODE_TLS_INSECURE` / `NODE_CA_FILE`, and node addresses may carry an `https://` prefix (`service/node_tls.go`: `ParseNodeAddress`, `WithNodeScheme`, `nodeEndpoint`, `NewNodeHTTPClient`) — **every** cross-node HTTP call must go through `NewNodeHTTPClient`, never a bare `&http.Client{}`.
-
-## Key Frameworks & Dependencies
-
-**Backend:** Go 1.25, gin-gonic/gin v1.12, docker/docker v25, gorilla/websocket, golang-jwt/jwt/v5, modernc.org/sqlite
-
-**Frontend:** Vue 3.5, Vite 7, shadcn-vue (Reka UI) + Tailwind CSS 4 + lucide-vue-next, Pinia 3, Vue Router 4, Vue i18n 11, ECharts + vue-echarts, Xterm.js 6, Axios, Marked, vue-sonner
-
-## Important Notes
-
-- Username is `admin`; the initial password is randomly generated on first boot (printed in the startup log, backed up to `data/secrets.env` until changed) or set via `ADMIN_PASSWORD` (password must be changed on first login)
-- Default port: `3958`
-- Docker socket must be mounted into the container/binary for container management
-- Time sync between Master and Worker nodes must be within 1 hour (node auth uses JWT with 1-hour tolerance)
-- The backend's WebSocket terminal handler lives in `router/container_terminal.go` — any changes to the exec/session protocol should be tested against the xterm.js frontend client
-- Set `RABBIT_UPDATE_CHECK_DISABLED=true` to skip the update check (no outbound `MANIFEST_URL` fetch) — see `backend/service/update.go`
+- `frontend/`：`npm ci`（首次安装），`npm run dev`（端口 3000）。默认代理到 HTTP 3958；HTTPS 后端用 `RABBIT_DEV_BACKEND=https://localhost:3958`。
+- `backend/`：先确保存在 .dist（在 frontend 执行 `npm run build`），再用 `go run main.go`。按需设置 `TLS_ENABLED=true` 或 `RABBIT_UPDATE_CHECK_DISABLED=true`。
+- 后端验证：`go test ./...`、`go vet ./...`。前端验证：`npm run test`、`npm run build`。先跑受影响测试，再跑相关全量检查；报告实际结果和未验证项。
+- 根目录：`./rabbit.sh build`，跨平台用 `./rabbit.sh build all`。已构建前端时可加 `--skip-frontend`。

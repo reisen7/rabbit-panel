@@ -3,7 +3,6 @@ package config
 import (
 	"context"
 	"embed"
-	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -12,10 +11,25 @@ import (
 	"github.com/docker/docker/client"
 	"github.com/gin-gonic/gin"
 
+	"rabbit-panel/config/bootstrap"
+	"rabbit-panel/config/dockerhost"
+	"rabbit-panel/config/https"
 	"rabbit-panel/exec"
 	"rabbit-panel/middleware"
-	"rabbit-panel/repository"
+	cacherepo "rabbit-panel/repository/cache"
+	dockerrepo "rabbit-panel/repository/docker"
+	filerepo "rabbit-panel/repository/file"
+	"rabbit-panel/repository/sqlite"
 	"rabbit-panel/service"
+	"rabbit-panel/service/agent"
+	"rabbit-panel/service/compose"
+	"rabbit-panel/service/container"
+	"rabbit-panel/service/docker"
+	"rabbit-panel/service/node"
+	"rabbit-panel/service/notify"
+	"rabbit-panel/service/ssh"
+	"rabbit-panel/service/update"
+	"rabbit-panel/service/wechat"
 )
 
 // App 应用全局结构体，所有服务通过依赖注入
@@ -34,32 +48,32 @@ type App struct {
 	NodeSecret   string
 	NodeID       string
 	ServerIP     string
-	BuildInfo    service.BuildInfo
+	BuildInfo    update.BuildInfo
 	StaticFS     embed.FS
-	TLS          TLSConfig
+	TLS          https.TLSConfig
 
 	// Repositories
-	DockerRepo repository.IDockerRepository
-	SQLiteRepo *repository.SQLiteRepository
-	FileRepo   repository.IFileRepository
-	CacheRepo  repository.ICacheRepository
+	DockerRepo dockerrepo.Repository
+	SQLiteRepo *sqlite.Store
+	FileRepo   filerepo.Repository
+	CacheRepo  cacherepo.Repository
 
 	// Services
-	ContainerService    *service.ContainerService
-	ImageService        *service.ImageService
-	NetworkService      *service.NetworkService
-	VolumeService       *service.VolumeService
-	ComposeService      *service.ComposeService
-	RegistryService     *service.RegistryService
-	DockerConfigService *service.DockerConfigService
-	AgentService        *service.AgentService
-	WeChatService       *service.WeChatService
-	NotifyService       *service.NotifyService
-	EventWatcher        *service.ContainerEventWatcher
-	NodeService         *service.NodeService
-	Scheduler           *service.Scheduler
-	UpdateService       *service.UpdateService
-	SshService          *service.SshService
+	ContainerService    *container.Service
+	ImageService        *docker.ImageService
+	NetworkService      *docker.NetworkService
+	VolumeService       *docker.VolumeService
+	ComposeService      *compose.Service
+	RegistryService     *docker.RegistryService
+	DockerConfigService *docker.DockerConfigService
+	AgentService        *agent.Service
+	WeChatService       *wechat.Service
+	NotifyService       *notify.Service
+	EventWatcher        *notify.ContainerEventWatcher
+	NodeService         *node.Service
+	Scheduler           *node.Scheduler
+	UpdateService       *update.Service
+	SshService          *ssh.Service
 
 	// Terminal service
 	TerminalService *exec.TerminalService
@@ -74,15 +88,15 @@ type App struct {
 }
 
 // NewApp 创建并初始化 App 实例
-func NewApp(buildInfo service.BuildInfo) (*App, error) {
-	// 最先加载约定位置的环境变量文件（/etc/rabbit-panel.env 或 ./rabbit-panel.env），
+func NewApp(buildInfo update.BuildInfo) (*App, error) {
+	// 最先加载 ./data/secrets.env，
 	// 使后续所有 getEnv 读取天然获得「真实环境变量 > env 文件 > 程序默认」的优先级。
-	loadEnvFile()
+	bootstrap.LoadEnvFile()
 	// 默认 HTTP。需要 HTTPS 时设置 TLS_ENABLED=true；未提供证书且 TLS_SELF_SIGNED=true 时自动生成自签证书。
-	tlsConf := TLSConfig{
+	tlsConf := https.TLSConfig{
 		Enabled:    getBoolEnv("TLS_ENABLED", false),
-		CertFile:   getEnv("TLS_CERT_FILE", defaultTLSCertFile),
-		KeyFile:    getEnv("TLS_KEY_FILE", defaultTLSKeyFile),
+		CertFile:   getEnv("TLS_CERT_FILE", https.DefaultCertFile),
+		KeyFile:    getEnv("TLS_KEY_FILE", https.DefaultKeyFile),
 		SelfSigned: getBoolEnv("TLS_SELF_SIGNED", true),
 		Hosts:      splitEnvList(getEnv("TLS_HOSTS", "")),
 	}
@@ -93,11 +107,11 @@ func NewApp(buildInfo service.BuildInfo) (*App, error) {
 	mode := getEnv("MODE", "master")
 	// Worker 必须与 Master 使用相同密钥，不允许自动生成
 	allowGenerate := mode != "worker"
-	jwtSecret, err := resolveSecret("JWT_SECRET", os.Getenv("JWT_SECRET"), allowGenerate)
+	jwtSecret, err := bootstrap.ResolveSecret("JWT_SECRET", os.Getenv("JWT_SECRET"), allowGenerate)
 	if err != nil {
 		return nil, err
 	}
-	nodeSecret, err := resolveSecret("NODE_SECRET", os.Getenv("NODE_SECRET"), allowGenerate)
+	nodeSecret, err := bootstrap.ResolveSecret("NODE_SECRET", os.Getenv("NODE_SECRET"), allowGenerate)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +139,7 @@ func NewApp(buildInfo service.BuildInfo) (*App, error) {
 	// DOCKER_HOST 优先。未设置时沿用 Docker CLI 当前 context，
 	// 这样在 Windows 上会连到 dockerDesktopLinuxEngine，而不是需要管理员权限的 docker_engine。
 	dockerOpts := []client.Opt{client.WithAPIVersionNegotiation()}
-	if host := dockerHostFromContext(); host != "" {
+	if host := dockerhost.FromContext(); host != "" {
 		log.Printf("Docker host: %s (docker context)", host)
 		dockerOpts = append(dockerOpts, client.WithHost(host))
 	} else {
@@ -136,10 +150,10 @@ func NewApp(buildInfo service.BuildInfo) (*App, error) {
 		return nil, err
 	}
 	app.Docker = cli
-	app.DockerRepo = repository.NewDockerRepository(cli)
+	app.DockerRepo = dockerrepo.New(cli)
 
 	// Initialize SQLite
-	sqliteRepo, err := repository.NewSQLiteRepository("./data/auth.db")
+	sqliteRepo, err := sqlite.New("./data/auth.db")
 	if err != nil {
 		return nil, err
 	}
@@ -149,21 +163,21 @@ func NewApp(buildInfo service.BuildInfo) (*App, error) {
 	// Worker 只暴露节点内部 API，面板登录在 Master 上，不建本地用户，
 	// 避免 worker 日志里出现一条永远用不到的初始密码 banner。
 	if mode != "worker" {
-		if err := EnsureInitialAdmin(sqliteRepo, "./data"); err != nil {
+		if err := bootstrap.EnsureInitialAdmin(sqliteRepo, "./data"); err != nil {
 			return nil, err
 		}
 	}
 
 	// SSH 服务（凭证加密存储 + 用户名/密码终端）
-	sshService, err := service.NewSshService(sqliteRepo, "./data")
+	sshService, err := ssh.New(sqliteRepo, "./data")
 	if err != nil {
 		return nil, err
 	}
 	app.SshService = sshService
 
 	// Initialize other repositories
-	app.FileRepo = repository.NewFileRepository()
-	app.CacheRepo = repository.NewCacheRepository()
+	app.FileRepo = filerepo.New()
+	app.CacheRepo = cacherepo.New()
 
 	// Initialize services
 	app.initServices()
@@ -191,19 +205,19 @@ func (app *App) initServices() {
 	app.FileRepo.EnsureComposeDir()
 
 	// Node service (must be initialized first for Master mode)
-	app.NodeService = service.NewNodeService(app.DockerRepo, app.CacheRepo, app.Mode, app.NodeSecret, app.NodeID, app.Host, app.Port)
+	app.NodeService = node.New(app.DockerRepo, app.CacheRepo, app.Mode, app.NodeSecret, app.NodeID, app.Host, app.Port)
 
 	// Core services
-	app.ContainerService = service.NewContainerService(app.DockerRepo, app.CacheRepo)
-	app.ImageService = service.NewImageService(app.DockerRepo, app.CacheRepo)
-	app.NetworkService = service.NewNetworkService(app.DockerRepo)
-	app.VolumeService = service.NewVolumeService(app.DockerRepo)
-	app.ComposeService = service.NewComposeService(app.DockerRepo, app.FileRepo)
-	app.RegistryService = service.NewRegistryService(app.FileRepo)
-	app.DockerConfigService = service.NewDockerConfigService()
-	app.NotifyService = service.NewNotifyService()
+	app.ContainerService = container.New(app.DockerRepo, app.CacheRepo)
+	app.ImageService = docker.NewImageService(app.DockerRepo, app.CacheRepo)
+	app.NetworkService = docker.NewNetworkService(app.DockerRepo)
+	app.VolumeService = docker.NewVolumeService(app.DockerRepo)
+	app.ComposeService = compose.New(app.DockerRepo, app.FileRepo)
+	app.RegistryService = docker.NewRegistryService(app.FileRepo)
+	app.DockerConfigService = docker.NewDockerConfigService()
+	app.NotifyService = notify.New()
 	app.NotifyService.SetAlertRepository(app.SQLiteRepo)
-	app.EventWatcher = service.NewContainerEventWatcher(
+	app.EventWatcher = notify.NewContainerEventWatcher(
 		app.DockerRepo,
 		app.NotifyService,
 		app.Mode,
@@ -214,17 +228,17 @@ func (app *App) initServices() {
 		app.NodeSecret,
 	)
 	app.EventWatcher.Start(app.Context())
-	app.AgentService = service.NewAgentService(app.SQLiteRepo, app.DockerRepo)
+	app.AgentService = agent.New(app.SQLiteRepo, app.DockerRepo)
 	app.AgentService.UseRegistry(app.RegistryService)
 	app.AgentService.UseNodes(app.NodeService, app.NodeSecret)
 	if app.Mode != "worker" {
-		app.WeChatService = service.NewWeChatService(app.AgentService)
+		app.WeChatService = wechat.New(app.AgentService)
 	}
-	app.UpdateService = service.NewUpdateService(app.FileRepo, app.BuildInfo)
+	app.UpdateService = update.New(app.FileRepo, app.BuildInfo, service.UpdateManifestPublicKey)
 
 	// Master-only services
 	if app.Mode == "master" {
-		app.Scheduler = service.NewScheduler(app.NodeService, app.DockerRepo, app.NodeSecret, app.RegistryService)
+		app.Scheduler = node.NewScheduler(app.NodeService, app.DockerRepo, app.NodeSecret, app.RegistryService)
 	}
 	if app.Mode == "worker" {
 		app.NodeService.StartWorkerWithContext(
@@ -264,7 +278,7 @@ func (app *App) Close(ctx context.Context) {
 			app.WeChatService.Close(ctx)
 		}
 		middleware.StopCaptcha()
-		service.CloseNodeTransportIdleConnections()
+		node.CloseNodeTransportIdleConnections()
 		if app.SQLiteRepo != nil {
 			if err := app.SQLiteRepo.Close(); err != nil {
 				log.Printf("关闭 SQLite 失败: %v", err)
@@ -292,25 +306,6 @@ func (app *App) Scheme() string {
 		return "https"
 	}
 	return "http"
-}
-
-// placeholderSecrets 是仓库和文档里出现过的示例值。它们能签出令牌，不能当正式密钥。
-var placeholderSecrets = map[string]bool{
-	"":                        true,
-	"change-me":               true,
-	"node-secret":             true,
-	"change-me-in-production": true,
-	"rabbit-panel-secret-key-change-in-production":  true,
-	"rabbit-panel-node-secret-change-in-production": true,
-}
-
-// requireUserSecret 要求用户自己填入足够长的密钥。空值、示例值和短于 32 字符都拒绝启动。
-func requireUserSecret(name, value string) (string, error) {
-	value = strings.TrimSpace(value)
-	if placeholderSecrets[value] || len(value) < 32 {
-		return "", fmt.Errorf("%s 未设置或仍是示例值。请用 openssl rand -hex 32 生成后填入环境变量，或写入 ./data/secrets.env（每行一个 KEY=VALUE）", name)
-	}
-	return value, nil
 }
 
 // getEnv 获取环境变量，带默认值
