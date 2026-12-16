@@ -45,7 +45,7 @@ func TestEnsureInitialAdminFirstBoot(t *testing.T) {
 	}
 	restore()
 
-	user, err := repo.GetUser(initialAdminUsername)
+	user, err := repo.GetUser("admin")
 	if err != nil || user == nil {
 		t.Fatalf("admin user not created: %v", err)
 	}
@@ -66,6 +66,9 @@ func TestEnsureInitialAdminFirstBoot(t *testing.T) {
 	}
 
 	out := buf.String()
+	if !strings.Contains(out, "初始密码（仅首次启动生成）") {
+		t.Fatal("startup log must identify the initial password banner")
+	}
 	if !strings.Contains(out, persisted) {
 		t.Fatal("initial password must be printed in the startup log banner")
 	}
@@ -125,7 +128,7 @@ func TestEnsureInitialAdminUsesEnvPassword(t *testing.T) {
 	}
 	restore()
 
-	user, err := repo.GetUser(initialAdminUsername)
+	user, err := repo.GetUser("admin")
 	if err != nil || user == nil {
 		t.Fatalf("admin user not created: %v", err)
 	}
@@ -139,6 +142,9 @@ func TestEnsureInitialAdminUsesEnvPassword(t *testing.T) {
 	out := buf.String()
 	if strings.Contains(out, "my-s3cret-pass") {
 		t.Fatal("env-provided password value must not be logged")
+	}
+	if strings.Contains(out, "管理员") || strings.Contains(out, "admin") {
+		t.Fatal("startup log should not prompt for an account name")
 	}
 	if !strings.Contains(out, "ADMIN_PASSWORD") {
 		t.Fatal("log must acknowledge ADMIN_PASSWORD usage")

@@ -129,7 +129,7 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
         {{
           isEn
             ? 'Listens on port 3958 by default. Random initial password is printed in startup logs and backed up to data/secrets.env.'
-            : '默认监听 3958 端口，首次启动自动生成随机管理员密码并输出到启动日志与 data/secrets.env。'
+            : '默认监听 3958 端口。首次启动时，系统会随机生成初始密码，写入启动日志并备份到 data/secrets.env。'
         }}
       </p>
     </div>

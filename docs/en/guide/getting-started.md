@@ -2,10 +2,10 @@
 
 Rabbit Panel listens on port `3958` over HTTP by default (set `TLS_ENABLED=true` for native HTTPS) and requires no external database.
 
-::: tip Initial Admin Credentials
-The username is `admin`. On a fresh deployment, a **random 16-character password** is generated automatically:
+::: tip First sign-in
+Enter your **password** to sign in. After three consecutive incorrect passwords from the same IP address, enter the image code when prompted. By default, Rabbit Panel generates a random 16-character password on first startup. You can find it here:
 - **Docker**: `docker logs rabbit-panel`
-- **systemd**: `journalctl -u rabbit-panel | grep -A3 初始管理员密码`
+- **systemd**: `journalctl -u rabbit-panel | grep -A3 '初始.*密码（仅首次启动生成）'`
 - **Data directory backup**: `cat /opt/rabbit-panel/data/secrets.env` (`INITIAL_ADMIN_PASSWORD`)
 
 Set `ADMIN_PASSWORD` (min 8 chars) to specify your own initial password. Changing the password is required on first login, after which the backup entry is automatically removed.

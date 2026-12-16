@@ -9,7 +9,7 @@ Variables can be supplied via environment flags (`docker -e`, shell exports) or 
 | `MODE` | `master` | `master` (full UI & orchestration) or `worker` (node agent API only) |
 | `HOST` / `PORT` | `0.0.0.0` / `3958` | Bind address and port |
 | `DOCKER_HOST` | Auto | Docker daemon socket/endpoint |
-| `ADMIN_PASSWORD` | Random | Optional custom initial `admin` password (min 8 chars) |
+| `ADMIN_PASSWORD` | Random | Optional custom initial password (min 8 chars) |
 | `JWT_SECRET` | Auto on Master | Auth signing secret (min 32 chars). Required on Worker, matching Master |
 | `NODE_SECRET` | Auto on Master | Node HMAC secret (min 32 chars). Required on Worker, matching Master |
 | `MASTER_URL` | Empty | Master endpoint URL for Workers (`http://...` or `https://...`) |

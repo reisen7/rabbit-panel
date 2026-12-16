@@ -173,7 +173,6 @@ export default {
   auth: {
     login: '登录',
     logout: '退出登录',
-    username: '用户名',
     password: '密码',
     oldPassword: '旧密码',
     newPassword: '新密码',
@@ -183,7 +182,6 @@ export default {
     logoutSuccess: '已退出登录',
     passwordChanged: '密码修改成功',
     passwordRequired: '请输入密码',
-    usernameRequired: '请输入用户名',
     passwordMismatch: '两次输入的密码不一致',
     passwordStrength: '密码必须包含至少8个字符，包括大写字母、小写字母、数字和特殊字符',
     forceChangePassword: '首次登录请修改密码',

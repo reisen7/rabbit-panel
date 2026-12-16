@@ -10,7 +10,7 @@
 | `HOST` | `0.0.0.0` | 监听地址 |
 | `PORT` | `3958` | 服务端口 |
 | `DOCKER_HOST` | 自动探测 | Docker 守护进程地址，默认沿用 Docker CLI 当前 context / 本机 socket |
-| `ADMIN_PASSWORD` | 随机生成 | 首次初始化 `admin` 账户时指定的初始密码（至少 8 位） |
+| `ADMIN_PASSWORD` | 随机生成 | 首次启动时指定的初始密码（至少 8 位） |
 | `JWT_SECRET` | Master 自动生成 | 登录令牌密钥（至少 32 字符）。Master 自动持久化到 `data/secrets.env`；Worker 必填且与 Master 一致 |
 | `NODE_SECRET` | Master 自动生成 | 节点 HMAC 认证密钥（至少 32 字符）。规则同 `JWT_SECRET`，Worker 必填且与 Master 一致 |
 | `MASTER_URL` | 空 | Worker 连接的 Master 地址，如 `http://192.168.1.10:3958` 或 `https://...` |

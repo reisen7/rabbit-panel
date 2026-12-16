@@ -3,13 +3,16 @@ package auth
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"rabbit-panel/middleware"
+	authmodel "rabbit-panel/model/auth"
 )
 
 func (r *handlers) handleCaptcha(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	captchaID, imgBase64, err := middleware.GetCaptchaManager().Generate()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "生成验证码失败"})
@@ -22,42 +25,60 @@ func (r *handlers) handleCaptcha(c *gin.Context) {
 }
 
 func (r *handlers) handleLogin(c *gin.Context) {
-	var reqBody struct {
-		Username  string `json:"username"`
-		Password  string `json:"password"`
-		CaptchaID string `json:"captcha_id"`
-		Captcha   string `json:"captcha"`
-	}
+	var reqBody authmodel.LoginRequest
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
 		return
 	}
 
-	// 验证验证码
-	if !middleware.GetCaptchaManager().Verify(reqBody.CaptchaID, reqBody.Captcha) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "验证码错误或已过期"})
+	ip := c.ClientIP()
+	client := r.attempts.begin(ip, time.Now())
+	if client == nil {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "请求过于频繁，请稍后再试"})
 		return
 	}
+	defer r.attempts.finish(ip)
 
+	// 旧客户端主动提交的验证码也按一次性规则校验。
+	if client.needsCaptcha() || reqBody.CaptchaID != "" || reqBody.Captcha != "" {
+		if !middleware.GetCaptchaManager().Verify(reqBody.CaptchaID, reqBody.Captcha) {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error":            "请输入有效的图片验证码",
+				"captcha_required": client.needsCaptcha(),
+			})
+			return
+		}
+	}
+
+	if reqBody.Username == "" {
+		reqBody.Username = authmodel.AdminUsername
+	}
 	user, err := r.app.SQLiteRepo.GetUser(reqBody.Username)
-	if err != nil || user == nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "用户名或密码错误"})
-		return
-	}
-
-	err = r.app.SQLiteRepo.VerifyPassword(user.ID, reqBody.Password)
 	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "用户名或密码错误"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "登录服务暂不可用"})
+		return
+	}
+	if user == nil || r.app.SQLiteRepo.VerifyPassword(user.ID, reqBody.Password) != nil {
+		client.recordFailure(time.Now())
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"error":            "密码错误",
+			"captcha_required": client.needsCaptcha(),
+		})
 		return
 	}
 
-	token, _ := middleware.GenerateToken(user.Username, user.NeedChangePassword, r.app.JWTSecret)
-
+	token, err := middleware.GenerateToken(user.Username, user.NeedChangePassword, r.app.JWTSecret)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建登录会话失败"})
+		return
+	}
+	client.failures = 0
 	r.setAuthCookie(c, token, 86400)
-	c.JSON(http.StatusOK, gin.H{
-		"token":                token,
-		"need_change_password": user.NeedChangePassword,
-		"message":              "登录成功",
+	c.JSON(http.StatusOK, authmodel.LoginResponse{
+		Username:           user.Username,
+		Token:              token,
+		NeedChangePassword: user.NeedChangePassword,
+		Message:            "登录成功",
 	})
 }
 

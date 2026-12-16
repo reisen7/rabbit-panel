@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { authApi } from './api'
+import type { LoginRequest } from './types'
 import { useUpdateStore } from '@/features/update/store'
 
 /**
@@ -23,29 +24,14 @@ export const useAuthStore = defineStore('auth', () => {
 
   // Actions
 
-  /**
-   * Login with username, password and captcha
-   * @param loginUsername User's username
-   * @param password User's password
-   * @param captcha User's captcha input
-   * @param captchaId Captcha ID
-   * @returns true if login successful
-   */
-  async function login(loginUsername: string, password: string, captcha?: string, captchaId?: string): Promise<boolean> {
-    const response = await authApi.login({
-      username: loginUsername,
-      password,
-      captcha,
-      captcha_id: captchaId,
-    })
+  async function login(credentials: LoginRequest): Promise<void> {
+    const response = await authApi.login(credentials)
 
     // 后端已通过 Set-Cookie 写入 httpOnly 会话，这里只记录状态
     authenticated.value = true
     authChecked.value = true
-    username.value = loginUsername
+    username.value = response.username
     needChangePassword.value = response.need_change_password
-
-    return true
   }
 
   /**

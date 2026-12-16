@@ -45,7 +45,8 @@ docker run -d \
 
 ## 内置安全机制一览
 
-- **账号与会话**：全新部署随机生成 16 位初始密码并强制首次改密；登录态存放于 `HttpOnly` + `SameSite=Lax` Cookie（不在 `localStorage` 存 Token）；登录与验证码接口均带固定窗口 IP 限流。
+- **账号与会话**：全新部署随机生成 16 位初始密码并强制首次改密；登录态存放于 `HttpOnly` + `SameSite=Lax` Cookie（不在 `localStorage` 存 Token）。
+- **登录保护**：同一 IP 连续输错 3 次密码后，下一次登录还需填写图片验证码。登录成功或距上次密码错误满 15 分钟后，失败计数清零。每个 IP 每分钟最多提交 5 次登录请求、获取 30 次验证码。超过限制后，请等到下个计数窗口再试。
 - **多节点隔离与防 SSRF**：节点通信采用请求绑定 + 单次 Nonce 的 HMAC-SHA256 认证；Master 读/写端点在非 Worker 模式下不接受节点 Token；节点地址与拨号阶段均拦截内网元数据地址（如 `169.254.169.254`）与环回地址。
 - **SSH 主机指纹校验（TOFU）**：内置 SSH/SFTP 连接首次自动固定目标主机公钥指纹至 SQLite，后续变更自动拦截防中间人攻击，并支持在面板管理/重置已知主机指纹。
 - **敏感文件最小权限**：`secrets.env`、`auth.db`、`agent.json`、`registries.json`、`notify.json`、`wechat.json` 均以 `0600` 原子落盘（临时文件 + `fsync` + 重命名）。

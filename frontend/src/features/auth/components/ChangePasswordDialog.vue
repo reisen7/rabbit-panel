@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch } from 'vue'
+import { isAxiosError } from 'axios'
 import { AlertTriangle, Eye, EyeOff, Loader2 } from 'lucide-vue-next'
 import { useAuthStore } from '../store'
 import { useToast } from '@/composables/useToast'
@@ -9,11 +10,11 @@ import {
   getStrengthPercentage,
   getStrengthLabel,
 } from '../password'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -33,7 +34,6 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
-  'success': []
 }>()
 
 const authStore = useAuthStore()
@@ -90,7 +90,7 @@ function validate(): boolean {
   errors.confirmPassword = ''
 
   if (!form.oldPassword) {
-    errors.oldPassword = isForced.value ? '请输入初始密码（见启动日志或 data/secrets.env）' : '请输入旧密码'
+    errors.oldPassword = isForced.value ? '请输入刚才登录时使用的密码' : '请输入旧密码'
   }
 
   if (!form.newPassword) {
@@ -112,7 +112,7 @@ function validate(): boolean {
 }
 
 async function handleSubmit() {
-  if (!validate()) return
+  if (loading.value || !validate()) return
 
   loading.value = true
   try {
@@ -121,11 +121,10 @@ async function handleSubmit() {
       form.newPassword
     )
     toast.success('密码修改成功')
-    emit('success')
     handleClose()
   } catch (error: unknown) {
-    const err = error as { response?: { data?: { error?: string } } }
-    toast.error(err.response?.data?.error || '密码修改失败')
+    // HTTP 错误由请求拦截器统一提示，保留表单供重试。
+    if (!isAxiosError(error)) toast.error('密码修改失败')
   } finally {
     loading.value = false
   }
@@ -168,13 +167,11 @@ watch(visible, (newVal) => {
       @escape-key-down="(e) => { if (isForced) e.preventDefault() }"
     >
       <DialogHeader>
-        <DialogTitle>{{ isForced ? '首次登录 - 请修改密码' : '修改密码' }}</DialogTitle>
+        <DialogTitle>{{ isForced ? '请设置新密码' : '修改密码' }}</DialogTitle>
+        <DialogDescription>
+          {{ isForced ? '当前密码请填写刚才登录时使用的密码。设置新密码后即可进入面板。' : '请输入旧密码，并确认新密码。' }}
+        </DialogDescription>
       </DialogHeader>
-
-      <Alert v-if="isForced" variant="warning">
-        <AlertTriangle class="size-4" />
-        <AlertDescription>首次登录需要修改初始密码以确保账户安全。初始密码请查看启动日志（docker logs）或数据目录下的 data/secrets.env</AlertDescription>
-      </Alert>
 
       <form class="space-y-4" @submit.prevent="handleSubmit">
         <div class="space-y-1.5">
@@ -184,19 +181,19 @@ watch(visible, (newVal) => {
               id="old-password"
               v-model="form.oldPassword"
               :type="showOldPassword ? 'text' : 'password'"
-              :placeholder="isForced ? '请输入初始密码' : '请输入旧密码'"
+              :placeholder="isForced ? '请输入当前密码' : '请输入旧密码'"
               autocomplete="current-password"
               class="pr-9"
               @input="errors.oldPassword = ''"
             />
-            <button
+            <Button variant="plain"
               type="button"
               class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               @click="showOldPassword = !showOldPassword"
             >
               <EyeOff v-if="showOldPassword" class="size-4" />
               <Eye v-else class="size-4" />
-            </button>
+            </Button>
           </div>
           <p v-if="errors.oldPassword" class="text-xs text-destructive">{{ errors.oldPassword }}</p>
         </div>
@@ -213,14 +210,14 @@ watch(visible, (newVal) => {
               class="pr-9"
               @input="handlePasswordInput"
             />
-            <button
+            <Button variant="plain"
               type="button"
               class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               @click="showNewPassword = !showNewPassword"
             >
               <EyeOff v-if="showNewPassword" class="size-4" />
               <Eye v-else class="size-4" />
-            </button>
+            </Button>
           </div>
           <p v-if="errors.newPassword" class="text-xs text-destructive">{{ errors.newPassword }}</p>
 
@@ -260,16 +257,15 @@ watch(visible, (newVal) => {
               autocomplete="new-password"
               class="pr-9"
               @input="errors.confirmPassword = ''"
-              @keyup.enter="handleSubmit"
             />
-            <button
+            <Button variant="plain"
               type="button"
               class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               @click="showConfirmPassword = !showConfirmPassword"
             >
               <EyeOff v-if="showConfirmPassword" class="size-4" />
               <Eye v-else class="size-4" />
-            </button>
+            </Button>
           </div>
           <p v-if="errors.confirmPassword" class="text-xs text-destructive">{{ errors.confirmPassword }}</p>
         </div>

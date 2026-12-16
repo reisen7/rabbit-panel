@@ -38,7 +38,7 @@ features:
     details: Watches Docker events across Master and all Workers for non-zero exits, OOMKilled, unhealthy checks, restart storms, and recoveries—with cooldowns, Showdoc push, and alert history.
   - icon: 🔐
     title: Defense-in-Depth & Native HTTPS
-    details: Random initial password + forced rotation, HttpOnly cookies, login captcha & rate limiting, replay-protected v2 node HMAC auth, and one-flag native HTTPS with auto ECDSA certs.
+    details: Random initial password + forced rotation, HttpOnly cookies, adaptive CAPTCHA and login rate limiting, replay-protected v2 node HMAC auth, and one-flag native HTTPS with auto ECDSA certs.
 ---
 
 <HomeShowcase lang="en" />

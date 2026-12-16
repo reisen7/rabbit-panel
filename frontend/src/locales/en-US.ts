@@ -173,7 +173,6 @@ export default {
   auth: {
     login: 'Login',
     logout: 'Logout',
-    username: 'Username',
     password: 'Password',
     oldPassword: 'Old Password',
     newPassword: 'New Password',
@@ -183,7 +182,6 @@ export default {
     logoutSuccess: 'Logged out',
     passwordChanged: 'Password changed successfully',
     passwordRequired: 'Please enter password',
-    usernameRequired: 'Please enter username',
     passwordMismatch: 'Passwords do not match',
     passwordStrength: 'Password must contain at least 8 characters, including uppercase, lowercase, digit, and special character',
     forceChangePassword: 'Please change your password on first login',

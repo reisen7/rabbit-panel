@@ -64,17 +64,15 @@ func TestInitialPasswordLifecycle(t *testing.T) {
 	authed.POST("/auth/change-password", r.handleChangePassword)
 	authed.GET("/auth/me", r.handleGetCurrentUser)
 
-	// 直接往验证码管理器里注入已知答案，绕过 OCR
-	mgr := middleware.GetCaptchaManager()
-	mgr.SeedForTest("test-captcha-id", "ab12")
-
-	login := func(password string) (int, map[string]any) {
-		body, _ := json.Marshal(map[string]string{
-			"username":   "admin",
-			"password":   password,
-			"captcha_id": "test-captcha-id",
-			"captcha":    "AB12", // 不区分大小写
-		})
+	login := func(fields map[string]string) (int, map[string]any) {
+		if _, ok := fields["captcha"]; ok {
+			middleware.GetCaptchaManager().SeedForTest("test-captcha-id", "ab12")
+			fields["captcha_id"] = "test-captcha-id"
+		}
+		body, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(string(body)))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
@@ -84,21 +82,31 @@ func TestInitialPasswordLifecycle(t *testing.T) {
 		return rec.Code, resp
 	}
 
-	// 验证码一次性消耗：登录失败会吃掉它，所以先试错误密码必须重新注入
-	injectCaptcha := func() {
-		mgr.SeedForTest("test-captcha-id", "ab12")
+	for _, tc := range []struct {
+		name   string
+		fields map[string]string
+		status int
+	}{
+		{"invalid captcha", map[string]string{"password": initPassword, "captcha": "bad"}, http.StatusBadRequest},
+		{"wrong password", map[string]string{"password": "wrong-password", "captcha": "AB12"}, http.StatusUnauthorized},
+		{"unknown user never falls back to admin", map[string]string{"username": "unknown", "password": initPassword, "captcha": "AB12"}, http.StatusUnauthorized},
+		{"legacy client", map[string]string{"username": "admin", "password": initPassword, "captcha": "AB12"}, http.StatusOK},
+		{"empty username", map[string]string{"username": "", "password": initPassword, "captcha": "AB12"}, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, resp := login(tc.fields)
+			if code != tc.status {
+				t.Fatalf("login status = %d, want %d", code, tc.status)
+			}
+			if code != http.StatusOK && resp["token"] != nil {
+				t.Fatal("rejected login returned a token")
+			}
+		})
 	}
 
-	injectCaptcha()
-	if code, _ := login("wrong-password"); code != http.StatusUnauthorized {
-		t.Fatalf("wrong password must be rejected, got %d", code)
-	}
-
-	// 用初始密码登录成功，且 need_change_password 为 true
-	injectCaptcha()
-	code, resp := login(initPassword)
-	if code != http.StatusOK {
-		t.Fatalf("login with initial password failed: %d %v", code, resp)
+	code, resp := login(map[string]string{"password": initPassword})
+	if code != http.StatusOK || resp["username"] != "admin" {
+		t.Fatalf("password-only login: status=%d, username=%v", code, resp["username"])
 	}
 	if resp["need_change_password"] != true {
 		t.Fatalf("need_change_password must be true, got %v", resp["need_change_password"])

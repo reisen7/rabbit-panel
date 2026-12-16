@@ -38,7 +38,7 @@ features:
     details: 实时监听 Master 与所有 Worker 节点的 Docker 事件，支持非零退出、OOM、健康检查失败、频繁重启与恢复通知，配合冷却去重、Showdoc 微信推送与 SQLite 告警历史。
   - icon: 🔐
     title: 纵深安全设计与原生 HTTPS
-    details: 首次启动随机强密码 + 强制改密、HttpOnly Cookie、登录验证码与限流、v2 防重放节点认证、SSH 主机指纹 TOFU 校验、原生一键自签或外部 HTTPS 证书。
+    details: 首次启动随机强密码 + 强制改密、HttpOnly Cookie、按需验证码与登录限流、v2 防重放节点认证、SSH 主机指纹 TOFU 校验、原生一键自签或外部 HTTPS 证书。
 ---
 
 <HomeShowcase lang="zh" />

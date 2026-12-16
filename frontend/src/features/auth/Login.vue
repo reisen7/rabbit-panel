@@ -1,16 +1,17 @@
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Box, Eye, EyeOff, Loader2, Lock, User } from 'lucide-vue-next'
+import { Box, Eye, EyeOff, Loader2, Lock } from 'lucide-vue-next'
 import { useAuthStore } from './store'
 import { useToast } from '@/composables/useToast'
 import { authApi } from './api'
+import type { AxiosError } from 'axios'
+import type { CaptchaResponse, LoginFailure } from './types'
 import { Button } from '@/components/ui/button'
 import {
   Card,
   CardContent,
   CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
@@ -25,17 +26,16 @@ const toast = useToast()
 
 const loading = ref(false)
 const showPassword = ref(false)
-const captchaImage = ref('')
-const captchaId = ref('')
+const captchaRequired = ref(false)
+const captchaLoading = ref(false)
+const challenge = ref<CaptchaResponse | null>(null)
 
 const form = reactive({
-  username: '',
   password: '',
   captcha: '',
 })
 
 const errors = reactive({
-  username: '',
   password: '',
   captcha: '',
 })
@@ -48,53 +48,56 @@ const floatingContainers = [
 ]
 
 function validate(): boolean {
-  errors.username = form.username ? '' : '请输入用户名'
   errors.password = form.password ? '' : '请输入密码'
-  errors.captcha = form.captcha ? '' : '请输入验证码'
-  return !errors.username && !errors.password && !errors.captcha
+  errors.captcha = captchaRequired.value && !form.captcha ? '请输入验证码' : ''
+  return !errors.password && !errors.captcha
 }
 
 async function loadCaptcha() {
+  if (captchaLoading.value) return
+  captchaLoading.value = true
+  challenge.value = null
+  form.captcha = ''
+  errors.captcha = ''
   try {
-    const data = await authApi.getCaptcha()
-    captchaId.value = data.captcha_id
-    captchaImage.value = data.image
+    challenge.value = await authApi.getCaptcha()
   } catch {
-    toast.error('加载验证码失败')
+    toast.error('验证码加载失败，请点击重试')
+  } finally {
+    captchaLoading.value = false
   }
 }
 
 async function handleLogin() {
-  if (loading.value || !validate()) return
+  if (loading.value || captchaLoading.value || !validate()) return
+  if (captchaRequired.value && !challenge.value) return
 
   loading.value = true
   try {
-    const success = await authStore.login(form.username, form.password, form.captcha, captchaId.value)
-
-    if (success) {
-      toast.success('登录成功')
-      const redirect = route.query.redirect
-      router.push(typeof redirect === 'string' && redirect.startsWith('/') ? redirect : '/')
-    } else {
-      toast.error('用户名或密码错误')
+    const credentials = { password: form.password }
+    await authStore.login(
+      challenge.value
+        ? { ...credentials, captcha: form.captcha, captcha_id: challenge.value.captcha_id }
+        : credentials,
+    )
+    toast.success('登录成功')
+    const redirect = route.query.redirect
+    router.push(typeof redirect === 'string' && redirect.startsWith('/') ? redirect : '/')
+  } catch (e: unknown) {
+    const response = (e as AxiosError<LoginFailure>)?.response
+    toast.error(response?.data?.error || '登录失败，请稍后重试')
+    if (response?.status === 429) return
+    captchaRequired.value = response?.data?.captcha_required ?? captchaRequired.value
+    if (captchaRequired.value) {
       await loadCaptcha()
+    } else {
+      challenge.value = null
       form.captcha = ''
     }
-  } catch (e: unknown) {
-    const msg =
-      (e as { response?: { data?: { error?: string } } })?.response?.data?.error ||
-      '登录失败，请稍后重试'
-    toast.error(msg)
-    await loadCaptcha()
-    form.captcha = ''
   } finally {
     loading.value = false
   }
 }
-
-onMounted(() => {
-  loadCaptcha()
-})
 </script>
 
 <template>
@@ -235,22 +238,6 @@ onMounted(() => {
       <CardContent>
         <form class="space-y-4" @submit.prevent="handleLogin">
           <div class="space-y-1.5">
-            <Label for="login-username" class="text-zinc-200">用户名</Label>
-            <div class="relative">
-              <User class="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-zinc-400 pointer-events-none" />
-              <Input
-                id="login-username"
-                v-model="form.username"
-                placeholder="请输入用户名"
-                autocomplete="username"
-                class="pl-9 bg-zinc-950/60 border-zinc-800 text-zinc-100 placeholder:text-zinc-500"
-                @input="errors.username = ''"
-              />
-            </div>
-            <p v-if="errors.username" class="text-xs text-destructive">{{ errors.username }}</p>
-          </div>
-
-          <div class="space-y-1.5">
             <Label for="login-password" class="text-zinc-200">密码</Label>
             <div class="relative">
               <Lock class="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-zinc-400 pointer-events-none" />
@@ -260,56 +247,56 @@ onMounted(() => {
                 :type="showPassword ? 'text' : 'password'"
                 placeholder="请输入密码"
                 autocomplete="current-password"
+                autofocus
                 class="pl-9 pr-9 bg-zinc-950/60 border-zinc-800 text-zinc-100 placeholder:text-zinc-500"
                 @input="errors.password = ''"
               />
-              <button
+              <Button variant="plain"
                 type="button"
                 class="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-100 transition-colors"
+                :aria-label="showPassword ? '隐藏密码' : '显示密码'"
                 @click="showPassword = !showPassword"
               >
                 <EyeOff v-if="showPassword" class="size-4" />
                 <Eye v-else class="size-4" />
-              </button>
+              </Button>
             </div>
             <p v-if="errors.password" class="text-xs text-destructive">{{ errors.password }}</p>
           </div>
 
-          <div class="space-y-1.5">
+          <div v-if="captchaRequired" class="space-y-1.5">
             <Label for="login-captcha" class="text-zinc-200">验证码</Label>
             <div class="flex items-center gap-2.5">
               <Input
                 id="login-captcha"
                 v-model="form.captcha"
+                :disabled="!challenge"
+                autocomplete="off"
                 placeholder="验证码"
                 class="flex-1 font-mono bg-zinc-950/60 border-zinc-800 text-zinc-100 placeholder:text-zinc-500"
                 @input="errors.captcha = ''"
               />
-              <button
-                v-if="captchaImage"
+              <Button variant="plain"
                 type="button"
-                class="h-9 rounded-md border border-zinc-700 bg-white px-1 overflow-hidden hover:border-sky-400 transition-colors cursor-pointer shrink-0"
+                :disabled="loading || captchaLoading"
+                class="h-9 min-w-24 rounded-md border border-zinc-700 bg-white px-1 overflow-hidden hover:border-sky-400 transition-colors cursor-pointer shrink-0 text-sm text-zinc-800"
                 title="点击刷新验证码"
                 @click="loadCaptcha"
               >
-                <img :src="captchaImage" alt="验证码" class="h-full w-auto object-contain" />
-              </button>
-              <div v-else class="h-9 w-24 rounded-md border border-zinc-800 flex items-center justify-center bg-zinc-950/60">
-                <Loader2 class="size-4 animate-spin text-zinc-500" />
-              </div>
+                <img v-if="challenge" :src="challenge.image" alt="验证码" class="h-full w-auto object-contain" />
+                <Loader2 v-else-if="captchaLoading" class="mx-auto size-4 animate-spin" />
+                <span v-else>点击重试</span>
+              </Button>
             </div>
             <p v-if="errors.captcha" class="text-xs text-destructive">{{ errors.captcha }}</p>
           </div>
 
-          <Button type="submit" class="w-full font-medium" size="lg" :disabled="loading">
+          <Button type="submit" class="w-full font-medium" size="lg" :disabled="loading || (captchaRequired && !challenge)">
             <Loader2 v-if="loading" class="animate-spin" />
             {{ loading ? '登录中...' : '登录' }}
           </Button>
         </form>
       </CardContent>
-
-      <CardFooter class="justify-center border-t border-zinc-800/80 pt-4">
-      </CardFooter>
     </Card>
   </div>
 </template>

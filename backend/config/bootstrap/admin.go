@@ -9,11 +9,9 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"rabbit-panel/model/auth"
 	"rabbit-panel/repository/sqlite"
 )
-
-// 初始管理员用户名固定为 admin，密码不再固定。
-const initialAdminUsername = "admin"
 
 // initialAdminPasswordKey 是随机初始密码在 dataDir/secrets.env 中的键名；
 // 首次修改密码后由 repository 层将该行从文件中移除。
@@ -49,7 +47,7 @@ func EnsureInitialAdmin(repo *sqlite.Store, dataDir string) error {
 		if err := createInitialAdmin(repo, envPassword); err != nil {
 			return err
 		}
-		log.Printf("首次启动：已使用 ADMIN_PASSWORD 环境变量创建初始管理员账户 %s，首次登录后需修改密码", initialAdminUsername)
+		log.Print("首次启动：已通过 ADMIN_PASSWORD 设置初始密码，首次登录后需修改密码")
 		return nil
 	}
 
@@ -76,7 +74,7 @@ func createInitialAdmin(repo *sqlite.Store, password string) error {
 	if err != nil {
 		return fmt.Errorf("生成密码哈希失败: %w", err)
 	}
-	if err := repo.CreateUserWithFlags(initialAdminUsername, string(hash), true); err != nil {
+	if err := repo.CreateUserWithFlags(auth.AdminUsername, string(hash), true); err != nil {
 		return fmt.Errorf("创建初始管理员失败: %w", err)
 	}
 	return nil
@@ -118,12 +116,11 @@ func logInitialPasswordBanner(password string, persisted bool) {
 	}
 	log.Printf("\n"+
 		"┌────────────────────────────────────────────────────────────\n"+
-		"│ 初始管理员密码（仅首次启动生成）\n"+
-		"│   用户名: %s\n"+
+		"│ 初始密码（仅首次启动生成）\n"+
 		"│   密  码: %s\n"+
 		"│   首次登录后将强制修改密码（%s）\n"+
 		"└────────────────────────────────────────────────────────────",
-		initialAdminUsername, password, backup)
+		password, backup)
 }
 
 // trimEnv 读取并裁剪环境变量；空串视为未设置。

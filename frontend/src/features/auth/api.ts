@@ -1,27 +1,5 @@
 import request from '@/utils/request'
-import type { LoginResponse, ChangePasswordRequest, UserInfo } from './types'
-
-/**
- * Authentication API service
- * Handles login, logout, password change, and user info retrieval
- */
-/**
- * Captcha response
- */
-export interface CaptchaResponse {
-  captcha_id: string
-  image: string // base64 image data URL
-}
-
-/**
- * Login request with captcha
- */
-export interface LoginRequest {
-  username: string
-  password: string
-  captcha_id?: string
-  captcha?: string
-}
+import type { CaptchaResponse, ChangePasswordRequest, LoginRequest, LoginResponse, UserInfo } from './types'
 
 export const authApi = {
   /**
@@ -29,15 +7,10 @@ export const authApi = {
    * @returns Captcha ID and base64 image
    */
   async getCaptcha(): Promise<CaptchaResponse> {
-    const response = await request.get<CaptchaResponse>('/auth/captcha')
+    const response = await request.get<CaptchaResponse>('/auth/captcha', { suppressErrorMessage: true })
     return response.data
   },
 
-  /**
-   * Login with username and password and captcha
-   * @param data Login credentials
-   * @returns Login response with token and password change status
-   */
   async login(data: LoginRequest): Promise<LoginResponse> {
     const response: { data: LoginResponse } = await request.post<LoginResponse>('/auth/login', data, {
       suppressErrorMessage: true,

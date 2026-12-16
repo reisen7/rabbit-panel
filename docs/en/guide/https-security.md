@@ -25,7 +25,8 @@ Keep HTTP enabled on the panel and set `TRUSTED_PROXIES` (e.g. `127.0.0.1`) so I
 
 ## Security Highlights
 
-- **Authentication**: Random 16-char initial admin password, forced first-login password change, `HttpOnly` + `SameSite=Lax` cookies, image captcha, and fixed-window rate limiting.
+- **Authentication**: Random 16-character initial password, forced first-login password change, and `HttpOnly` + `SameSite=Lax` cookies.
+- **Login protection**: After three consecutive incorrect passwords from one IP address, the next sign-in also requires an image code. A successful sign-in or 15 minutes without another incorrect password resets the count. Each IP can submit up to 5 login requests and fetch up to 30 images per one-minute window. If you reach a limit, wait for the next window.
 - **Multi-Node Isolation & SSRF Defense**: Request-bound v2 HMAC tokens with single-use nonces, user-only read/write isolation on Master, and dial-time blocking of link-local/cloud metadata (`169.254.169.254`) and loopback targets.
 - **SSH Host Key Pinning (TOFU)**: Persists target host public keys in SQLite and blocks changed keys to prevent MITM attacks.
 - **Strict File Permissions**: Secrets and config files (`secrets.env`, `auth.db`, `agent.json`, `registries.json`, `notify.json`, `wechat.json`) are atomically written with `fsync` and `0600` permissions.

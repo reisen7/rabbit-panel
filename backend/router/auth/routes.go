@@ -9,7 +9,10 @@ import (
 	"rabbit-panel/middleware"
 )
 
-type handlers struct{ app *config.App }
+type handlers struct {
+	app      *config.App
+	attempts loginAttempts
+}
 
 func RegisterPublic(engine *gin.Engine, app *config.App) {
 	r := handlers{app: app}

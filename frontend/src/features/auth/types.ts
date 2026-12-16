@@ -1,8 +1,12 @@
 export interface LoginRequest {
-  username: string
   password: string
   captcha_id?: string
   captcha?: string
+}
+
+export interface LoginFailure {
+  error: string
+  captcha_required?: boolean
 }
 
 export interface CaptchaResponse {
@@ -10,9 +14,8 @@ export interface CaptchaResponse {
   image: string
 }
 
-export interface LoginResponse {
+export interface LoginResponse extends UserInfo {
   token: string
-  need_change_password: boolean
   message: string
 }
 

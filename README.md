@@ -41,7 +41,7 @@
 - **监控与告警**：系统资源仪表盘，容器异常可绑定 Showdoc Token 按规则推送微信
 - **多节点管理**：Master / Worker 架构，一个面板统一管理多台主机；仪表盘节点拓扑实时展示各节点状态与容器数，容器 / 镜像 / 网络 / 存储卷 / Compose 均可按节点切换；节点列表与拓扑一键打开 Web SSH 终端或 SFTP 文件管理
 - **AI 助手**：内置 OpenAI / Anthropic / Gemini / Grok / DeepSeek / GLM 服务商模板一键填充，支持多种模型接口与工具调用，可扫码连接微信远程运维
-- **安全**：登录验证码、首次登录强制改密、原生 HTTPS
+- **安全**：按需显示登录验证码、首次登录强制改密、原生 HTTPS
 - **体验**：亮 / 暗主题、中英双语界面、面板内一键在线更新
 
 ## 界面预览
@@ -61,10 +61,10 @@
 ## 快速开始
 
 > [!IMPORTANT]
-> 账号固定为 `admin`，**初始密码默认每次部署随机生成**
+> 输入**密码**即可登录。同一 IP 连续输错 3 次密码后，请按提示填写图片验证码。首次启动时，系统默认随机生成 16 位初始密码。
 >
-> - Docker 部署：`docker logs rabbit-panel`查看首次启动日志中的初始密码
-> - 二进制部署：`journalctl -u rabbit-panel | grep -A3 初始管理员密码`
+> - Docker 部署：`docker logs rabbit-panel` 查看首次启动日志中的初始密码
+> - 二进制部署：`journalctl -u rabbit-panel | grep -A3 '初始.*密码（仅首次启动生成）'`
 > - 也可直接查看数据目录备份：`cat /opt/rabbit-panel/data/secrets.env`
 > - 想自行指定初始密码时设置环境变量 `ADMIN_PASSWORD`（至少 8 位）：`docker run` 加 `-e ADMIN_PASSWORD=你的密码`，Compose 部署加 `ADMIN_PASSWORD=你的密码` 前缀或在 `.env` 文件中写入
 >
@@ -268,7 +268,7 @@ cd backend && go test ./...     # 后端测试
 
 ## 常见问题
 
-**忘记管理员密码？**
+**忘记密码？**
 若尚未修改过初始密码，查看数据目录下的 `secrets.env`（`INITIAL_ADMIN_PASSWORD` 行）。已改密忘记的：停止面板，删除数据目录下的 `auth.db`（Docker 部署位于挂载的 `data` 卷内），重启后会生成新的随机初始密码并打印到启动日志。该操作会清空所有用户与登录会话。
 
 **二进制部署报 docker.sock 权限错误？**

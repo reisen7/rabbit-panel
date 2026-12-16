@@ -168,11 +168,6 @@ function handleChangePassword() {
   }
 }
 
-function handlePasswordChangeSuccess() {
-  showPasswordDialog.value = false
-  toast.success(t('auth.passwordChanged'))
-}
-
 function handleOpenSettings() {
   showSettingsDialog.value = true
   if (isMobile.value) {
@@ -544,7 +539,7 @@ onUnmounted(() => {
     </div>
   </TooltipProvider>
 
-  <ChangePasswordDialog v-model="showPasswordDialog" @success="handlePasswordChangeSuccess" />
+  <ChangePasswordDialog v-model="showPasswordDialog" />
   <SettingsDialog v-model="showSettingsDialog" />
   <UpdateDialog v-model="showUpdateDialog" />
   <AgentChatFloat />

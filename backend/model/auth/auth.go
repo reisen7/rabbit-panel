@@ -2,6 +2,8 @@ package auth
 
 import "time"
 
+const AdminUsername = "admin"
+
 // Session 会话信息
 type Session struct {
 	Username           string    `json:"username"`
@@ -21,8 +23,10 @@ type User struct {
 
 // LoginRequest 登录请求
 type LoginRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Username  string `json:"username,omitempty"` // 旧客户端可指定用户名，默认使用管理员账户。
+	Password  string `json:"password"`
+	CaptchaID string `json:"captcha_id"`
+	Captcha   string `json:"captcha"`
 }
 
 // ChangePasswordRequest 修改密码请求
@@ -33,6 +37,7 @@ type ChangePasswordRequest struct {
 
 // LoginResponse 登录响应
 type LoginResponse struct {
+	Username           string `json:"username"`
 	Token              string `json:"token"`
 	NeedChangePassword bool   `json:"need_change_password"`
 	Message            string `json:"message"`

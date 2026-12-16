@@ -284,8 +284,8 @@ PY
   echo "[INFO] Env file:     ${ENV_FILE}"
   echo "[INFO] Access URL:   ${access_scheme}://${access_host}:${access_port}"
   echo
-  echo "[INFO] admin 初始密码为随机生成，查看方式（首次登录后需立即修改）:"
-  echo "  grep -A3 '初始管理员密码' <(journalctl -u ${SERVICE_NAME} --no-pager) 或:"
+  echo "[INFO] 初始密码由系统随机生成，查看方式（首次登录后需立即修改）:"
+  echo "  grep -A3 '初始.*密码（仅首次启动生成）' <(journalctl -u ${SERVICE_NAME} --no-pager) 或:"
   echo "  cat ${INSTALL_DIR}/data/secrets.env"
   if [ "$access_scheme" = "https" ]; then
     echo "[INFO] 使用自签证书时，浏览器首次访问会提示证书不受信任（属正常现象）。"

@@ -2,10 +2,10 @@
 
 Rabbit Panel 默认监听 `3958` 端口（默认 HTTP，设置 `TLS_ENABLED=true` 即可启用 HTTPS），零外部数据库依赖，最快 30 秒即可完成部署。
 
-::: tip 初始管理员账号与密码
-账号固定为 `admin`，**首次部署默认随机生成 16 位强密码**：
+::: tip 首次登录
+输入**密码**即可登录。同一 IP 连续输错 3 次密码后，请按提示填写图片验证码。首次启动时，系统默认随机生成 16 位初始密码，可通过以下方式查看：
 - **Docker 部署**：执行 `docker logs rabbit-panel` 查看启动日志里的初始密码
-- **systemd 部署**：执行 `journalctl -u rabbit-panel | grep -A3 初始管理员密码`
+- **systemd 部署**：执行 `journalctl -u rabbit-panel | grep -A3 '初始.*密码（仅首次启动生成）'`
 - **数据目录备份**：查看 `cat /opt/rabbit-panel/data/secrets.env` 中的 `INITIAL_ADMIN_PASSWORD`
 
 如需自定义初始密码，可设置环境变量 `ADMIN_PASSWORD`（至少 8 位）。**首次登录后强制修改密码**，改密成功后初始密码备份会自动从 `secrets.env` 清除。

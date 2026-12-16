@@ -1,6 +1,6 @@
 # FAQ
 
-### Forgot the admin password?
+### Forgot your password?
 
 - **Haven't changed the initial password yet**: Check `INITIAL_ADMIN_PASSWORD` in `./data/secrets.env`.
 - **Already changed and forgotten**: Stop Rabbit Panel, remove `auth.db` (plus `auth.db-wal` / `auth.db-shm`) in the data directory, and restart. A new random password will be generated and logged.
