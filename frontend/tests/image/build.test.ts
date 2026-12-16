@@ -36,6 +36,17 @@ function sse(...messages: unknown[]) {
   return new Response(messages.map(message => 'data: ' + JSON.stringify(message) + '\n\n').join(''))
 }
 
+const interruptedResponses = [
+  { status: 408, body: 'Request Timeout' },
+  { status: 500, body: '<html>Server error</html>' },
+  { status: 500, body: '' },
+  { status: 502, body: '{"error":"upstream connection lost"}' },
+  { status: 503, body: 'Service Unavailable' },
+  { status: 504, body: 'Gateway Timeout' },
+  { status: 520, body: 'Unknown Error' },
+  { status: 524, body: '<!DOCTYPE html><title>A timeout occurred</title>' },
+]
+
 describe('image build result', () => {
   it('only reports success once when the server confirms the build', async () => {
     const { wrapper, dialog } = await startBuild(sse({ type: 'log', message: 'step' }, { type: 'success' }))
@@ -48,6 +59,7 @@ describe('image build result', () => {
   it.each([
     ['server error', () => sse({ type: 'error', message: 'build failed' }), 'build failed'],
     ['legacy error', () => sse({ error: 'bad layer' }), 'bad layer'],
+    ['invalid request', () => new Response('missing image name', { status: 400 }), 'missing image name'],
     ['HTTP failure', () => new Response('no builder', { status: 500 }), 'no builder'],
   ] as const)('does not emit built for %s', async (_, response, detail) => {
     const { wrapper, dialog } = await startBuild(response())
@@ -67,6 +79,9 @@ describe('image build result', () => {
   })
 
   it.each([
+    ['lost error body', () => new Response(new ReadableStream({
+      start(controller) { controller.error(new Error('response truncated')) },
+    }), { status: 500 })],
     ['lost HTTP response', () => new TypeError('Failed to fetch')],
     ['missing result', () => sse({ type: 'start' })],
     ['empty response', () => new Response(null)],
@@ -81,6 +96,17 @@ describe('image build result', () => {
     expect(toast.error).not.toHaveBeenCalled()
     expect(toast.warning).toHaveBeenCalledOnce()
     expect(dialog.text()).toContain(toast.warning.mock.calls[0][0])
+  })
+
+  it.each(interruptedResponses)('warns once without retrying the build on HTTP $status', async ({ status, body }) => {
+    const { wrapper, dialog } = await startBuild(new Response(body, { status }))
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('built')).toBeUndefined()
+    expect(toast.warning).toHaveBeenCalledOnce()
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(dialog.text()).toContain(toast.warning.mock.calls[0][0])
+    if (body) expect(dialog.text()).not.toContain(body)
   })
 
   it('stops at the first success even with a broken tail and no EOF', async () => {
@@ -149,6 +175,14 @@ it.each([
 ])('does not misreport an unconfirmed pull as a failure', async error => {
   vi.mocked(request.post).mockRejectedValueOnce(error)
   await expect(imageApi.pull('app')).resolves.toBe('unknown')
+})
+
+it.each(interruptedResponses)('leaves the pull unconfirmed on HTTP $status', async ({ status, body }) => {
+  const data = body.startsWith('{') ? JSON.parse(body) : body
+  vi.mocked(request.post).mockRejectedValueOnce({ isAxiosError: true, response: { status, data } })
+  await expect(imageApi.pull('app')).resolves.toBe('unknown')
+  expect(request.post).toHaveBeenCalledOnce()
+  expect(handleUnauthorized).not.toHaveBeenCalled()
 })
 
 it('preserves a Docker pull failure', async () => {

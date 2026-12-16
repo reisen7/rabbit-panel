@@ -17,6 +17,13 @@ interface BuildRequest {
   dockerfile: string
 }
 
+// A proxy can lose the upstream response even after Docker has started the operation.
+// This includes Cloudflare's 52x errors (notably 524) and the node proxy's JSON 502.
+function isGatewayInterruption(status: number): boolean {
+  return status === 408 || status === 502 || status === 503 || status === 504 ||
+    (status >= 520 && status <= 527) || status === 530
+}
+
 export const imageApi = {
   /**
    * Get list of all images
@@ -51,13 +58,17 @@ export const imageApi = {
       })
       return data?.status === 'success' ? 'success' : 'unknown'
     } catch (error) {
-      if (!isAxiosError<{ code?: string }>(error)) throw error
+      if (!isAxiosError<{ code?: string; error?: string }>(error)) throw error
       const { response } = error
       if (response?.status === 401) {
         handleUnauthorized()
         return 'unauthorized'
       }
-      if (!response || response.data?.code === 'pull_unconfirmed') return 'unknown'
+      if (!response || isGatewayInterruption(response.status)) return 'unknown'
+      const { status, data } = response
+      if (data?.code === 'pull_unconfirmed') return 'unknown'
+      // The pull endpoint returns Docker failures as JSON { error: string }, not an HTML error page.
+      if (status >= 500 && (typeof data?.error !== 'string' || !data.error.trim())) return 'unknown'
       throw error
     }
   },
@@ -80,7 +91,14 @@ export const imageApi = {
       handleUnauthorized()
       return 'unauthorized'
     }
-    if (!response.ok) throw new Error(await response.text() || response.statusText)
+    if (isGatewayInterruption(response.status)) return 'unknown'
+    if (!response.ok) {
+      const detail = await response.text().catch(() => null)
+      signal.throwIfAborted()
+      if (detail === null) return 'unknown'
+      if (response.status >= 500 && (!detail.trim() || detail.trimStart().startsWith('<'))) return 'unknown'
+      throw new Error(detail || response.statusText)
+    }
     if (!response.body) return 'unknown'
 
     let succeeded = false
