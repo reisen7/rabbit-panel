@@ -27,6 +27,7 @@ import (
 	"rabbit-panel/service/docker"
 	"rabbit-panel/service/node"
 	"rabbit-panel/service/notify"
+	"rabbit-panel/service/schedule"
 	"rabbit-panel/service/ssh"
 	"rabbit-panel/service/update"
 	"rabbit-panel/service/wechat"
@@ -72,6 +73,7 @@ type App struct {
 	EventWatcher        *notify.ContainerEventWatcher
 	NodeService         *node.Service
 	Scheduler           *node.Scheduler
+	Schedules           *schedule.Service
 	UpdateService       *update.Service
 	SshService          *ssh.Service
 
@@ -228,6 +230,11 @@ func (app *App) initServices() {
 		app.NodeSecret,
 	)
 	app.EventWatcher.Start(app.Context())
+	app.Schedules = schedule.New(app.Context(), app.SQLiteRepo, schedule.ContainerExecutor{
+		Containers:       app.ContainerService,
+		MarkExpectedStop: app.NotifyService.MarkExpectedStop,
+	})
+	app.Schedules.Start()
 	app.AgentService = agent.New(app.SQLiteRepo, app.DockerRepo)
 	app.AgentService.UseRegistry(app.RegistryService)
 	app.AgentService.UseNodes(app.NodeService, app.NodeSecret)
@@ -267,6 +274,9 @@ func (app *App) Close(ctx context.Context) {
 	app.closeOnce.Do(func() {
 		if app.rootCancel != nil {
 			app.rootCancel()
+		}
+		if app.Schedules != nil {
+			app.Schedules.Wait(ctx)
 		}
 		if app.EventWatcher != nil {
 			app.EventWatcher.Stop(ctx)

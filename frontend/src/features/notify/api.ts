@@ -47,3 +47,8 @@ export function getNotifyHistory(limit = 50) {
 export function clearNotifyHistory() {
   return request.delete('/settings/notify/history')
 }
+
+export function errorText(error: unknown, fallback: string) {
+  const data = (error as { response?: { data?: { error?: string } } })?.response?.data?.error
+  return data || fallback
+}

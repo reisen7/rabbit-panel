@@ -109,7 +109,7 @@ request.interceptors.response.use(
  * 支持纯文本和 JSON 格式
  */
 function isNodeScopedPath(url: string): boolean {
-  return ['/containers', '/networks', '/volumes', '/compose', '/registries', '/images'].some(
+  return ['/containers', '/networks', '/volumes', '/compose', '/schedules', '/registries', '/images'].some(
     (prefix) => url === prefix || url.startsWith(`${prefix}/`)
   )
 }

@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -45,7 +46,7 @@ const steps = computed(() => [
       </DialogHeader>
 
       <div class="flex-1 overflow-y-auto space-y-4 pr-1 text-sm">
-        <p class="leading-relaxed text-muted-foreground">{{ t('notify.guideLead') }}</p>
+        <DialogDescription class="leading-relaxed">{{ t('notify.guideLead') }}</DialogDescription>
 
         <figure class="space-y-2">
           <img

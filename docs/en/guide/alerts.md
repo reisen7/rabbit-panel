@@ -14,7 +14,7 @@ Rabbit Panel monitors Docker container events across **Master and all connected 
 
 ## Supported Rules
 
-Configure under **User Menu → Notify Binding** (`/settings/notify`):
+Configure under **Scheduled tasks → Notifications → Live alerts**:
 
 | Rule | Trigger |
 | --- | --- |
@@ -24,6 +24,10 @@ Configure under **User Menu → Notify Binding** (`/settings/notify`):
 | **Recovery Notification** | Fires when a previously alerted container becomes `healthy` or restarts cleanly |
 | **Cooldown (1–1440 min)** | Suppresses duplicate alerts per `(node/container, event_type)` during the cooldown window |
 
+## Scheduled checks
+
+Open **Scheduled tasks → Notifications → Checks** to create checks for one or more containers on the current node, review today’s summary and view run history. Select the new ID after recreating a container. Checks only log results. Live alert rules control failure and recovery messages.
+
 ## Alert History
 
-The bottom of the **Notify Binding** page displays the live **Alert History** (retaining the latest 500 records in SQLite), showing event badges, delivery status (`Sent` / `Failed` + error message), node/container info, and timestamps, with refresh and clear actions.
+**Notifications → Push history** displays the live alert history (retaining the latest 500 records in SQLite), showing event badges, delivery status (`Sent` / `Failed` + error message), node/container info, and timestamps, with refresh and clear actions.

@@ -193,7 +193,7 @@ func (r *Store) initTables() error {
 		return fmt.Errorf("创建告警历史索引失败: %w", err)
 	}
 
-	return nil
+	return r.initSchedules()
 }
 
 // DB 返回底层数据库连接（用于初始化聊天历史表等）

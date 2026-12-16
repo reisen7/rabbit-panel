@@ -11,6 +11,7 @@ import (
 	"rabbit-panel/router/image"
 	"rabbit-panel/router/node"
 	"rabbit-panel/router/notify"
+	"rabbit-panel/router/schedule"
 	"rabbit-panel/router/ssh"
 	"rabbit-panel/router/system"
 	"rabbit-panel/router/update"
@@ -55,6 +56,7 @@ func (r *Router) Register() {
 	image.RegisterOperations(apiOps, app)
 	docker.RegisterResources(apiOps, app)
 	compose.Register(apiOps, app.ComposeService)
+	schedule.Register(apiOps, app.Schedules)
 	docker.RegisterRegistries(apiOps, app)
 
 	// 面板设置和凭证在所有部署模式下都只允许用户访问。

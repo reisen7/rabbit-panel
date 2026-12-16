@@ -5,6 +5,7 @@ import {
   Bell,
   Bot,
   Box,
+  CalendarClock,
   ChevronsLeft,
   ChevronsRight,
   Cpu,
@@ -14,7 +15,6 @@ import {
   Layers,
   LogOut,
   Menu,
-  MessageSquare,
   Monitor,
   Moon,
   Building2,
@@ -119,6 +119,7 @@ const menuItems = computed(() => [
   { index: '/networks', icon: Network, title: t('sideNav.networks') },
   { index: '/volumes', icon: HardDrive, title: t('sideNav.volumes') },
   { index: '/compose', icon: Layers, title: t('sideNav.compose') },
+  { index: '/schedules', icon: CalendarClock, title: t('sideNav.schedules') },
   { index: '/nodes', icon: Cpu, title: t('sideNav.nodes') },
   { index: '/registry', icon: Building2, title: t('sideNav.registry') },
   { index: '/docker-config', icon: Settings, title: t('sideNav.dockerConfig') },
@@ -170,13 +171,6 @@ function handleChangePassword() {
 function handlePasswordChangeSuccess() {
   showPasswordDialog.value = false
   toast.success(t('auth.passwordChanged'))
-}
-
-function handleOpenNotify() {
-  router.push('/settings/notify')
-  if (isMobile.value) {
-    drawerVisible.value = false
-  }
 }
 
 function handleOpenSettings() {
@@ -387,10 +381,6 @@ onUnmounted(() => {
             </div>
 
             <div class="flex flex-col gap-1">
-              <Button variant="ghost" size="sm" class="justify-start" @click="handleOpenNotify">
-                <MessageSquare />
-                {{ t('notify.title') }}
-              </Button>
               <Button variant="ghost" size="sm" class="justify-start" @click="showUpdateDialog = true">
                 <Bell />
                 {{ t('update.title') }}
@@ -532,10 +522,6 @@ onUnmounted(() => {
                 <DropdownMenuItem @click="handleOpenSettings">
                   <Settings />
                   {{ t('settings.pageSettings') }}
-                </DropdownMenuItem>
-                <DropdownMenuItem @click="handleOpenNotify">
-                  <MessageSquare />
-                  {{ t('notify.title') }}
                 </DropdownMenuItem>
                 <DropdownMenuItem @click="handleChangePassword">
                   <KeyRound />
