@@ -3,18 +3,23 @@ import { createPinia, setActivePinia } from 'pinia'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ComposeEditor from '@/features/compose/components/ComposeEditor.vue'
 import { useComposeStore } from '@/features/compose/store'
+import { setTargetNodeId } from '@/features/node/targetNode'
 import request from '@/utils/request'
 import { ComposeSaveUnconfirmed } from '@/features/compose/api'
 import { FilePicker } from '@/components/ui/input'
 
 vi.mock('@/utils/request', () => ({ default: { post: vi.fn(), get: vi.fn() } }))
 enableAutoUnmount(afterEach)
-afterEach(() => { vi.resetAllMocks() })
+afterEach(() => { setTargetNodeId(''); vi.resetAllMocks() })
 
 it('keeps failed edits dirty and retryable until confirmed content arrives', async () => {
   const wrapper = mount(ComposeEditor, { props: { projectName: 'demo', content: 'before' } })
   const save = wrapper.get('button')
   await wrapper.get('textarea').setValue('draft')
+  await wrapper.setProps({ saveDisabled: true })
+  expect(save.attributes('disabled')).toBeDefined()
+  expect(wrapper.get('textarea').attributes('disabled')).toBeUndefined()
+  await wrapper.setProps({ saveDisabled: false })
   await save.trigger('click')
   expect(wrapper.emitted('save')).toEqual([['draft']])
   expect(wrapper.vm.hasChanges).toBe(true)
@@ -101,6 +106,7 @@ it('sends the loaded revision and keeps the baseline after a conflict', async ()
   vi.mocked(request.post).mockResolvedValueOnce({ data: { status: 'success' }, headers: { etag: '"v2"' } })
     .mockRejectedValueOnce({ isAxiosError: true, response: { status: 412 } })
   await store.saveFileContent('app', 'new')
+  expect(vi.mocked(request.post).mock.calls[0][1]).toMatchObject({ base_revision: '"v1"' })
   expect(vi.mocked(request.post).mock.calls[0][2]?.headers?.['If-Match']).toBe('"v1"')
   await expect(store.saveFileContent('app', 'draft')).rejects.toThrow()
   expect(vi.mocked(request.post).mock.calls[1][2]?.headers?.['If-Match']).toBe('"v2"')
@@ -162,4 +168,26 @@ it('discards a file upload that finished after the draft changed', async () => {
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+it('does not block a different node with the same project while a save is pending', async () => {
+  const store = openedProject()
+  let finish!: () => void
+  vi.mocked(request.post).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ data: { status: 'success' } })
+  })).mockResolvedValueOnce({ data: { status: 'success' } })
+  vi.mocked(request.get).mockResolvedValueOnce({ data: 'edge content' })
+  const pending = store.saveFileContent('app', 'local')
+  setTargetNodeId('edge')
+  store.prepareNodeSwitch()
+  store.selectedProject = 'app'
+  const reload = store.loadFileContent('app')
+  await flushPromises()
+  expect(request.get).toHaveBeenCalledOnce()
+  await reload
+  expect(store.fileContent).toBe('edge content')
+  expect(await store.saveFileContent('app', 'edge draft')).toBe(true)
+  finish()
+  expect(await pending).toBe(false)
+  expect(store.fileContent).toBe('edge draft')
 })

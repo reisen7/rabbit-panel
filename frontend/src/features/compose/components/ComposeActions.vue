@@ -2,7 +2,6 @@
 import { ref, watch, nextTick } from 'vue'
 import { Download, Loader2, Play, RotateCw, Square, Terminal, X } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
-import { useToast } from '@/composables/useToast'
 import { Badge } from '@/components/ui/badge'
 import type { ComposeAction, ActionResult } from '../action'
 import { Button } from '@/components/ui/button'
@@ -14,12 +13,13 @@ import {
 } from '@/components/ui/tooltip'
 
 const { t } = useI18n()
-const toast = useToast()
 
 const props = defineProps<{
   projectName: string | null
   output: string
   loading?: boolean
+  startedAt?: number
+  currentAction?: ComposeAction
   disabled?: boolean
   result?: ActionResult | null
   status?: 'running' | 'partial' | 'stopped' | 'unknown'
@@ -30,18 +30,19 @@ const emit = defineEmits<{
   (e: 'clear'): void
 }>()
 
-const currentAction = ref<ComposeAction | null>(null)
 const outputEl = ref<HTMLElement | null>(null)
 const stickToBottom = ref(true)
 const elapsedSeconds = ref(0)
 
-watch(() => props.loading, (running, _, onCleanup) => {
+watch([() => props.loading, () => props.startedAt], ([running, startedAt], _, onCleanup) => {
   elapsedSeconds.value = 0
   if (!running) return
-  const start = Date.now()
-  const timer = setInterval(() => {
-    elapsedSeconds.value = Math.floor((Date.now() - start) / 1000)
-  }, 1000)
+  const start = startedAt ?? Date.now()
+  const updateElapsed = () => {
+    elapsedSeconds.value = Math.max(0, Math.floor((Date.now() - start) / 1000))
+  }
+  updateElapsed()
+  const timer = setInterval(updateElapsed, 1000)
   onCleanup(() => clearInterval(timer))
 }, { immediate: true })
 
@@ -58,27 +59,10 @@ watch(() => props.output, () => {
   })
 })
 
-async function handleAction(action: ComposeAction) {
-  if (!props.projectName) return
-
-  currentAction.value = action
-  try {
-    emit('action', action)
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : t('compose.actionFailed'))
-  }
+function handleAction(action: ComposeAction) {
+  if (!props.projectName || props.loading || props.disabled) return
+  emit('action', action)
 }
-
-function handleClear() {
-  currentAction.value = null
-  emit('clear')
-}
-
-defineExpose({
-  resetAction: () => {
-    currentAction.value = null
-  },
-})
 </script>
 
 <template>
@@ -151,7 +135,7 @@ defineExpose({
           {{ t('compose.pull') }}
         </Button>
 
-        <Button v-if="(output || result) && !loading" size="sm" variant="ghost" @click="handleClear">
+        <Button v-if="(output || result) && !loading" size="sm" variant="ghost" @click="emit('clear')">
           <X />
           {{ t('compose.clearOutput') }}
         </Button>

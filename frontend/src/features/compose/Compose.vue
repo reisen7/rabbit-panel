@@ -62,6 +62,8 @@ const {
   fileReadFailed,
   actionResult,
   actionLoading,
+  actionStartedAt,
+  currentAction,
   actionOutput,
   currentProject,
 } = storeToRefs(composeStore)
@@ -128,7 +130,8 @@ async function handleSelectProject(name: string) {
     })
     if (!ok) return
   }
-  if (node === getTargetNodeId() && !fileSaving.value) await composeStore.selectProject(name)
+  if (node !== getTargetNodeId() || fileSaving.value || actionLoading.value) return
+  await composeStore.selectProject(name)
 }
 
 async function handleDeleteProject(name: string) {
@@ -424,8 +427,10 @@ onMounted(async () => {
             :project-name="selectedProject"
             :output="actionOutput"
             :loading="actionLoading"
+            :started-at="actionStartedAt"
+            :current-action="currentAction"
             :result="actionResult"
-            :disabled="fileSaving"
+            :disabled="fileSaving || fileLoading"
             :status="currentProject?.status"
             @action="handleAction"
             @clear="handleClearOutput"
@@ -459,6 +464,7 @@ onMounted(async () => {
               :content="fileContent"
               :loading="fileLoading"
               :saving="fileSaving"
+              :save-disabled="actionLoading"
               @save="handleSaveFile"
               @change="handleFileChange"
             />
@@ -525,6 +531,7 @@ onMounted(async () => {
             :content="fileContent"
             :loading="fileLoading"
             :saving="fileSaving"
+            :save-disabled="actionLoading"
             @save="handleSaveFile"
           />
         </div>

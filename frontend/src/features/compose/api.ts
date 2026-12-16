@@ -67,7 +67,9 @@ export const composeApi = {
    */
   async saveFile(project: string, content: string, base: { content: string; revision?: string }) {
     const { revision } = base
-    const body = { project, content, base_content: revision ? undefined : base.content }
+    const body = revision
+      ? { project, content, base_revision: revision }
+      : { project, content, base_content: base.content }
     try {
       const response = await request.post<{ status: string }>('/compose/save', body, {
         headers: { ...nodeHeaders(), ...(revision ? { 'If-Match': revision } : {}) },

@@ -16,6 +16,7 @@ const props = defineProps<{
   content: string
   loading?: boolean
   saving?: boolean
+  saveDisabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -147,8 +148,12 @@ function handleInput() {
   emit('change', localContent.value)
 }
 
+const canSave = computed(() =>
+  hasChanges.value && !!props.projectName && !props.saving && !props.loading && !props.saveDisabled
+)
+
 function handleSave() {
-  if (!hasChanges.value || !props.projectName || props.saving || props.loading) return
+  if (!canSave.value) return
   emit('save', localContent.value)
 }
 
@@ -204,7 +209,7 @@ defineExpose({
     <div class="flex flex-wrap items-center gap-2.5 px-3 py-2.5 border-b bg-card">
       <Button
         size="sm"
-        :disabled="!hasChanges || !projectName || saving || loading"
+        :disabled="!canSave"
         @click="handleSave"
       >
         <Loader2 v-if="saving" class="animate-spin" />

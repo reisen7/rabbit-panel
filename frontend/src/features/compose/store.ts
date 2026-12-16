@@ -1,14 +1,21 @@
+import { getTargetNodeId } from '@/features/node/targetNode'
 import { useNodeList } from '@/features/node/useNodeList'
 import { defineStore } from 'pinia'
-import { ref, computed, watch } from 'vue'
+import { ref, shallowRef, computed, watch } from 'vue'
 import { runComposeAction, type ComposeAction, type ActionResult } from './action'
 import { composeApi } from './api'
 import type { ComposeProject } from './types'
 
-/**
- * Compose store
- * Manages Docker Compose projects state
- */
+interface RunningAction {
+  action: ComposeAction
+  startedAt: number
+  output: string
+}
+
+function projectKey(project: string): string {
+  return JSON.stringify([getTargetNodeId(), project])
+}
+
 export const useComposeStore = defineStore('compose', () => {
   // State
   const list = useNodeList<ComposeProject>('Failed to fetch projects')
@@ -24,10 +31,14 @@ export const useComposeStore = defineStore('compose', () => {
   let statusVersion = 0
   // Do not cancel a POST on navigation. The worker may already be writing.
   const writes = new Map<string, Promise<string | undefined>>()
-  const actionLoading = ref(false)
+  // The backend ties Docker execution to the request. Navigation only detaches the UI.
+  const running = new Map<string, RunningAction>()
+  const visibleTask = shallowRef<RunningAction>()
+  const actionLoading = computed(() => !!visibleTask.value)
+  const actionStartedAt = computed(() => visibleTask.value?.startedAt)
+  const currentAction = computed(() => visibleTask.value?.action)
   const actionOutput = ref('')
   const actionResult = ref<ActionResult | null>(null)
-  let actionController: AbortController | null = null
 
   watch(selectedProject, () => {
     fileVersion++
@@ -37,10 +48,10 @@ export const useComposeStore = defineStore('compose', () => {
     fileSaving.value = false
     fileReadFailed.value = false
     fileContent.value = ''
-    actionController?.abort()
-    actionController = null
-    actionLoading.value = false
-    clearOutput()
+    const project = selectedProject.value
+    visibleTask.value = project ? running.get(projectKey(project)) : undefined
+    actionOutput.value = visibleTask.value?.output ?? ''
+    actionResult.value = null
   }, { flush: 'sync' })
 
   // Search state
@@ -92,7 +103,8 @@ export const useComposeStore = defineStore('compose', () => {
   }
 
   async function deleteProject(project: string): Promise<boolean> {
-    if (writes.has(project)) return false
+    const key = projectKey(project)
+    if (writes.has(key) || running.has(key)) return false
     const node = nodeVersion
     await composeApi.delete(project)
     if (node !== nodeVersion) return false
@@ -110,7 +122,7 @@ export const useComposeStore = defineStore('compose', () => {
     const version = ++fileVersion
     fileLoading.value = true
     try {
-      const pending = writes.get(project)
+      const pending = writes.get(projectKey(project))
       if (pending) await pending.catch(() => undefined)
       if (version !== fileVersion) return
       const file = await composeApi.getFile(project)
@@ -128,11 +140,13 @@ export const useComposeStore = defineStore('compose', () => {
   }
 
   async function saveFileContent(project: string, content: string): Promise<boolean> {
-    if (project !== selectedProject.value || fileLoading.value || fileReadFailed.value || writes.has(project)) return false
+    if (project !== selectedProject.value || fileLoading.value || fileReadFailed.value) return false
+    const key = projectKey(project)
+    if (writes.has(key) || running.has(key)) return false
     const version = fileVersion
     fileSaving.value = true
     const write = composeApi.saveFile(project, content, { revision, content: fileContent.value })
-    writes.set(project, write)
+    writes.set(key, write)
     try {
       const nextRevision = await write
       if (version !== fileVersion) return false
@@ -143,7 +157,7 @@ export const useComposeStore = defineStore('compose', () => {
       if (version !== fileVersion) return false
       throw error
     } finally {
-      writes.delete(project)
+      writes.delete(key)
       if (version === fileVersion) fileSaving.value = false
     }
   }
@@ -165,18 +179,23 @@ export const useComposeStore = defineStore('compose', () => {
   }
 
   async function executeAction(project: string, action: ComposeAction): Promise<void> {
-    if (project !== selectedProject.value || actionLoading.value || fileSaving.value) return
-    const controller = new AbortController()
-    actionController = controller
-    actionLoading.value = true
+    if (project !== selectedProject.value) return
+    const key = projectKey(project)
+    if (running.has(key) || writes.has(key)) return
+
+    const task = { action, startedAt: Date.now(), output: '' }
+    running.set(key, task)
+    visibleTask.value = task
     clearOutput()
+    const controller = new AbortController()
     const result = await runComposeAction(project, action, controller.signal, line => {
-      if (!controller.signal.aborted) actionOutput.value += line + '\n'
+      task.output += line + '\n'
+      if (visibleTask.value === task) actionOutput.value = task.output
     })
-    if (controller.signal.aborted) return
     controller.abort()
-    actionController = null
-    actionLoading.value = false
+    running.delete(key)
+    if (visibleTask.value !== task) return
+    visibleTask.value = undefined
     actionResult.value = result
     if (!result) return
     // A status refresh failure must not change the already confirmed action result.
@@ -211,6 +230,7 @@ export const useComposeStore = defineStore('compose', () => {
    * Clear action output
    */
   function clearOutput(): void {
+    if (visibleTask.value) visibleTask.value.output = ''
     actionResult.value = null
     actionOutput.value = ''
   }
@@ -227,6 +247,8 @@ export const useComposeStore = defineStore('compose', () => {
     fileReadFailed,
     actionResult,
     actionLoading,
+    actionStartedAt,
+    currentAction,
     actionOutput,
     searchQuery,
     // Getters

@@ -74,9 +74,10 @@ func (r *handlers) handleComposeFile(c *gin.Context) {
 		c.String(http.StatusOK, "%s", content)
 	} else if c.Request.Method == http.MethodPost {
 		var reqBody struct {
-			Project     string  `json:"project"`
-			Content     string  `json:"content"`
-			BaseContent *string `json:"base_content"`
+			Project      string  `json:"project"`
+			Content      string  `json:"content"`
+			BaseRevision string  `json:"base_revision"`
+			BaseContent  *string `json:"base_content"`
 		}
 		if err := c.ShouldBindJSON(&reqBody); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
@@ -91,7 +92,10 @@ func (r *handlers) handleComposeFile(c *gin.Context) {
 			return
 		}
 		expected := c.GetHeader("If-Match")
-		// Some older proxies omit the response ETag. An empty file is still a valid baseline.
+		// Proxies can omit If-Match on writes or ETag on reads. Empty content is a valid baseline.
+		if expected == "" {
+			expected = reqBody.BaseRevision
+		}
 		if expected == "" && reqBody.BaseContent != nil {
 			expected = compose.FileETag(*reqBody.BaseContent)
 		}

@@ -53,6 +53,15 @@ func TestConditionalComposeSaveRejectsStaleDraft(t *testing.T) {
 		t.Fatalf("unexpected content: %s", current.Body)
 	}
 
+	// A proxy may drop the request header even when the GET returned an ETag.
+	stripped := httptest.NewRecorder()
+	engine.ServeHTTP(stripped, composeAuthRequest(t, http.MethodPost, "/api/compose/save", map[string]string{
+		"project": "demo", "content": "overwrite", "base_revision": tag,
+	}))
+	if stripped.Code != http.StatusPreconditionFailed {
+		t.Fatalf("stale body revision: %d", stripped.Code)
+	}
+
 	for _, stale := range []string{"before", ""} {
 		rec := httptest.NewRecorder()
 		engine.ServeHTTP(rec, composeAuthRequest(t, http.MethodPost, "/api/compose/save", map[string]string{
