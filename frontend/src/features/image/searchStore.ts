@@ -192,7 +192,12 @@ export const useImageSearchStore = defineStore('imageSearch', () => {
     if (pullingKeys.value.has(ref)) return
     pullingKeys.value = new Set(pullingKeys.value).add(ref)
     try {
-      await imageApi.pull(ref)
+      const result = await imageApi.pull(ref)
+      if (result === 'unauthorized') return
+      if (result !== 'success') {
+        toast.warning(t('imageSearch.pullUnknown', { name: ref }))
+        return
+      }
       toast.success(t('imageSearch.pullSuccess', { name: ref }))
     } catch (e) {
       const serverMsg = (e as { response?: { data?: { error?: string } } })?.response?.data?.error

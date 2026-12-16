@@ -1,6 +1,7 @@
 package image
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	dockerrepo "rabbit-panel/repository/docker"
 	"rabbit-panel/router/stream"
 )
 
@@ -82,6 +84,10 @@ func (r *handlers) handleImagesPull(c *gin.Context) {
 		return
 	}
 	err := r.app.ImageService.PullImage(c.Request.Context(), reqBody.Name, r.app.RegistryService.PullOptions(reqBody.Name))
+	if errors.Is(err, dockerrepo.ErrPullUnconfirmed) {
+		c.JSON(http.StatusBadGateway, gin.H{"code": "pull_unconfirmed", "error": err.Error()})
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

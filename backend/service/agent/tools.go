@@ -272,11 +272,7 @@ func (s *Service) executeLocalTool(ctx context.Context, name string, cleanArgs [
 		if s.registry != nil {
 			opts = s.registry.PullOptions(arg1)
 		}
-		out, err := s.dockerRepo.ImagePull(ctx, arg1, opts)
-		if err != nil {
-			return fmt.Sprintf("❌ Error pulling: %v", err)
-		}
-		if err := dockerrepo.ConsumeImagePull(out, nil); err != nil {
+		if err := dockerrepo.PullImage(ctx, s.dockerRepo, dockerrepo.PullRequest{Name: arg1, Options: opts}); err != nil {
 			return fmt.Sprintf("❌ Error pulling: %v", err)
 		}
 		return fmt.Sprintf("✅ Image %s pulled successfully.", arg1)

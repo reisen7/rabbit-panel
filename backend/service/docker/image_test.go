@@ -17,11 +17,19 @@ import (
 type pullRepository struct {
 	dockerrepo.Repository
 	io.Reader
-	closed bool
+	closed     bool
+	inspected  string
+	digests    []string
+	inspectErr error
 }
 
 func (r *pullRepository) ImagePull(context.Context, string, types.ImagePullOptions) (io.ReadCloser, error) {
 	return r, nil
+}
+
+func (r *pullRepository) ImageInspectWithRaw(_ context.Context, name string) (types.ImageInspect, []byte, error) {
+	r.inspected = name
+	return types.ImageInspect{RepoDigests: r.digests}, nil, r.inspectErr
 }
 
 func (r *pullRepository) Close() error {
@@ -68,5 +76,50 @@ func TestPullImagePropagatesReadFailure(t *testing.T) {
 	err := NewImageService(repo, cache.New()).PullImage(context.Background(), "app", types.ImagePullOptions{})
 	if !errors.Is(err, cause) || !repo.closed {
 		t.Fatalf("err=%v closed=%v", err, repo.closed)
+	}
+}
+
+func TestPullImageVerifiesWholeImageDigestWhenStatusIsMissing(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	old := "sha256:" + strings.Repeat("b", 64)
+	ref := "registry.example/app:v2"
+	status := `{"status":"Digest: ` + digest + `"}`
+	inspectErr := errors.New("inspect unavailable")
+	for _, tt := range []struct {
+		name, stream, local string
+		inspectErr          error
+		inspect, success    bool
+	}{
+		{"digest matches tag", status, digest, nil, true, true},
+		{"structured digest", `{"aux":{"Digest":"` + digest + `"}}`, digest, nil, true, true},
+		{"same name but old image", status, old, nil, true, false},
+		{"inspect unavailable", status, digest, inspectErr, true, false},
+		{"layer digest", `{"id":"layer","status":"Digest: ` + digest + `"}`, digest, nil, false, false},
+		{"invalid digest", `{"status":"Digest: sha256:1234"}`, "sha256:1234", nil, false, false},
+		{"unrecognized status", `{"status":"Status: failed"}`, digest, nil, false, false},
+		{"late error", status + `{"errorDetail":{"message":"late failure"}}`, digest, nil, false, false},
+		{"incomplete stream", status + `{"status":`, digest, nil, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &pullRepository{
+				Reader:     strings.NewReader(tt.stream),
+				digests:    []string{"registry.example/app@" + tt.local},
+				inspectErr: tt.inspectErr,
+			}
+			err := NewImageService(repo, cache.New()).PullImage(context.Background(), ref, types.ImagePullOptions{})
+			if (err == nil) != tt.success || !repo.closed {
+				t.Fatalf("err=%v closed=%v", err, repo.closed)
+			}
+			wantRef := ""
+			if tt.inspect {
+				wantRef = ref
+			}
+			if repo.inspected != wantRef {
+				t.Fatalf("unexpected inspect target %q", repo.inspected)
+			}
+			if tt.inspectErr != nil && !errors.Is(err, tt.inspectErr) {
+				t.Fatalf("inspect error lost: %v", err)
+			}
+		})
 	}
 }

@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios'
 import request, { handleUnauthorized } from '@/utils/request'
 import { targetNodeHeaders, withTargetNode } from '@/features/node/targetNode'
 import { consumeSSEStream } from '@/utils/sse'
@@ -7,6 +8,8 @@ export interface BuildMessage {
   type: string
   message: string
 }
+
+type ImageOperationResult = 'success' | 'unknown' | 'unauthorized'
 
 interface BuildRequest {
   imageName: string
@@ -40,12 +43,23 @@ export const imageApi = {
    * 拉取可能持续数分钟，使用 10 分钟超时覆盖默认 30s。
    * @param name Full image reference, e.g. docker.1ms.run/library/php:latest
    */
-  async pull(name: string): Promise<void> {
-    const { data } = await request.post<{ status: string }>('/images/pull', { name }, {
-      timeout: 10 * 60 * 1000,
-      suppressErrorMessage: true,
-    })
-    if (data?.status !== 'success') throw new Error('Missing image pull confirmation')
+  async pull(name: string): Promise<ImageOperationResult> {
+    try {
+      const { data } = await request.post<{ status?: string }>('/images/pull', { name }, {
+        timeout: 10 * 60 * 1000,
+        suppressErrorMessage: true,
+      })
+      return data?.status === 'success' ? 'success' : 'unknown'
+    } catch (error) {
+      if (!isAxiosError<{ code?: string }>(error)) throw error
+      const { response } = error
+      if (response?.status === 401) {
+        handleUnauthorized()
+        return 'unauthorized'
+      }
+      if (!response || response.data?.code === 'pull_unconfirmed') return 'unknown'
+      throw error
+    }
   },
 
   // An HTTP 200 opens the stream; only an explicit success event confirms the build.
@@ -53,28 +67,46 @@ export const imageApi = {
     input: BuildRequest,
     onMessage: (message: BuildMessage) => void,
     signal: AbortSignal
-  ): Promise<void> {
+  ): Promise<ImageOperationResult> {
     const response = await fetch('/api/images/build', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...targetNodeHeaders() },
       body: JSON.stringify({ image_name: input.imageName, tag: input.tag, dockerfile: input.dockerfile }),
       signal,
-    })
-    if (response.status === 401) handleUnauthorized()
+    }).catch(() => null)
+    signal.throwIfAborted()
+    if (!response) return 'unknown'
+    if (response.status === 401) {
+      handleUnauthorized()
+      return 'unauthorized'
+    }
     if (!response.ok) throw new Error(await response.text() || response.statusText)
-    if (!response.body) throw new Error('Missing build response')
+    if (!response.body) return 'unknown'
 
     let succeeded = false
-    await consumeSSEStream(response.body, ({ data }) => {
-      const event = JSON.parse(data) as Partial<BuildMessage> & { error?: string }
-      if (event.type === 'error' || event.error) {
-        throw new Error(event.error || event.message || 'Docker build failed')
-      }
-      if (event.type === 'success') succeeded = true
-      if (event.message) onMessage({ type: event.type || 'log', message: event.message })
-    }, signal)
+    let failure: string | undefined
+    try {
+      await consumeSSEStream(response.body, ({ data }, stop) => {
+        const event = JSON.parse(data) as Partial<BuildMessage> & { error?: string }
+        if (event.type === 'error' || event.error) {
+          failure = event.error || event.message || 'Docker build failed'
+          stop()
+          return
+        }
+        if (event.type === 'success') {
+          succeeded = true
+          stop()
+        }
+        if (event.message) onMessage({ type: event.type || 'log', message: event.message })
+      }, signal)
+    } catch {
+      // Broken SSE or invalid JSON is not evidence of a failed Docker build.
+      signal.throwIfAborted()
+      return 'unknown'
+    }
     signal.throwIfAborted()
-    if (!succeeded) throw new Error('Build stream ended without a result')
+    if (failure) throw new Error(failure)
+    return succeeded ? 'success' : 'unknown'
   },
 
   /**

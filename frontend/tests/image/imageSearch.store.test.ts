@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { toast } from '@/composables/useToast'
 import { useImageSearchStore } from '@/features/image/searchStore'
 
 const { favoriteApiMocks, pullMock } = vi.hoisted(() => ({
@@ -183,7 +184,7 @@ describe('imageSearch store', () => {
 
   it('pull calls the images API with the displayed ref', async () => {
     fetchMock.mockResolvedValue(okResponse([rawItem()]))
-    pullMock.mockResolvedValue(undefined)
+    pullMock.mockResolvedValue('success')
     const store = useImageSearchStore()
     await store.search('php')
     store.source = 'mirror'
@@ -191,6 +192,25 @@ describe('imageSearch store', () => {
 
     await store.pull(store.items[0])
     expect(pullMock).toHaveBeenCalledWith('docker.1ms.run/library/php:8.4')
+    expect(toast.success).toHaveBeenCalledOnce()
+  })
+
+  it.each(['unknown', 'unauthorized'])('clears the pending pull after %s without success or failure', async result => {
+    pullMock.mockResolvedValue(result)
+    const store = useImageSearchStore()
+    await store.pull(rawItem())
+    expect(store.pullingKeys.size).toBe(0)
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(toast.warning).toHaveBeenCalledTimes(result === 'unknown' ? 1 : 0)
+  })
+
+  it('shows the daemon message when a pull explicitly fails', async () => {
+    pullMock.mockRejectedValue({ response: { data: { error: 'disk full' } } })
+    const store = useImageSearchStore()
+    await store.pull(rawItem())
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('disk full'))
+    expect(store.pullingKeys.size).toBe(0)
   })
 
   it('search failure surfaces an error state', async () => {

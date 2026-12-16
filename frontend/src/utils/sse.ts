@@ -9,7 +9,7 @@ export interface SSEEvent {
  */
 export async function consumeSSEStream(
   body: ReadableStream<Uint8Array>,
-  onEvent: (evt: SSEEvent) => void,
+  onEvent: (evt: SSEEvent, stop: () => void) => void,
   signal?: AbortSignal
 ): Promise<void> {
   const reader = body.getReader()
@@ -17,6 +17,15 @@ export async function consumeSSEStream(
   let buffer = ''
   let eventName = ''
   let dataLines: string[] = []
+
+  // A terminal event may share a chunk with more data. Stop dispatching immediately,
+  // without waiting for the sender to close the connection.
+  let stopped = false
+  const stop = () => {
+    if (stopped) return
+    stopped = true
+    void reader.cancel().catch(() => {})
+  }
 
   const dispatch = () => {
     if (dataLines.length === 0) {
@@ -29,7 +38,7 @@ export async function consumeSSEStream(
     }
     eventName = ''
     dataLines = []
-    onEvent(evt)
+    onEvent(evt, stop)
   }
 
   const processLine = (rawLine: string) => {
@@ -49,20 +58,12 @@ export async function consumeSSEStream(
     }
   }
 
-  const onAbort = () => {
-    void reader.cancel().catch(() => {})
-  }
-  if (signal) {
-    if (signal.aborted) {
-      onAbort()
-      throw new DOMException('The operation was aborted.', 'AbortError')
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-  }
-
   try {
+    signal?.throwIfAborted()
+    signal?.addEventListener('abort', stop, { once: true })
     while (true) {
       const { done, value } = await reader.read()
+      if (stopped) return
       if (done) break
 
       buffer += decoder.decode(value, { stream: true })
@@ -70,6 +71,7 @@ export async function consumeSSEStream(
       buffer = lines.pop() ?? ''
       for (const line of lines) {
         processLine(line)
+        if (stopped) return
       }
     }
 
@@ -77,13 +79,15 @@ export async function consumeSSEStream(
     if (buffer.length > 0) {
       for (const line of buffer.split('\n')) {
         processLine(line)
+        if (stopped) return
       }
     }
     dispatch()
+  } catch (error) {
+    stop()
+    throw error
   } finally {
-    if (signal) {
-      signal.removeEventListener('abort', onAbort)
-    }
+    signal?.removeEventListener('abort', stop)
     reader.releaseLock()
   }
 }

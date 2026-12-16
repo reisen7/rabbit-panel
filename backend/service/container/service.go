@@ -134,11 +134,7 @@ func (s *Service) GetContainerLogs(ctx context.Context, id, tail string, follow 
 
 // PullImage 拉取镜像
 func (s *Service) PullImage(ctx context.Context, image string) error {
-	reader, err := s.dockerRepo.ImagePull(ctx, image, types.ImagePullOptions{})
-	if err != nil {
-		return err
-	}
-	return dockerrepo.ConsumeImagePull(reader, nil)
+	return dockerrepo.PullImage(ctx, s.dockerRepo, dockerrepo.PullRequest{Name: image})
 }
 
 // convertContainers 转换 Docker 容器类型到模型

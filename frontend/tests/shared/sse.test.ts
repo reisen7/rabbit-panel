@@ -62,5 +62,17 @@ describe('consumeSSEStream (F4)', () => {
       caught = e
     }
     expect(isAbortError(caught)).toBe(true)
+    expect(body.locked).toBe(false)
+  })
+
+  it('cancels the source and releases the lock when a callback throws', async () => {
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode('data: hello\n\n')) },
+      cancel() { cancelled = true },
+    })
+    await expect(consumeSSEStream(body, () => { throw new Error('bad event') })).rejects.toThrow('bad event')
+    expect(cancelled).toBe(true)
+    expect(body.locked).toBe(false)
   })
 })

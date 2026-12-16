@@ -72,12 +72,8 @@ func (s *ImageService) PullImage(ctx context.Context, name string, opts types.Im
 	if strings.TrimSpace(name) == "" {
 		return fmt.Errorf("镜像名称不能为空")
 	}
-	reader, err := s.dockerRepo.ImagePull(ctx, name, opts)
-	if err != nil {
-		return err
-	}
 	defer s.cacheRepo.InvalidateImages()
-	return dockerrepo.ConsumeImagePull(reader, nil)
+	return dockerrepo.PullImage(ctx, s.dockerRepo, dockerrepo.PullRequest{Name: name, Options: opts})
 }
 
 // RemoveImage 删除镜像

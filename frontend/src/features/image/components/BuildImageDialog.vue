@@ -51,8 +51,7 @@ const errors = reactive({
 })
 
 const building = ref(false)
-const buildSuccess = ref(false)
-const buildError = ref(false)
+const buildResult = ref<'success' | 'failed' | 'unknown'>()
 const buildLogs = ref<BuildMessage[]>([])
 const logsContainer = ref<HTMLElement>()
 
@@ -90,8 +89,7 @@ function resetForm() {
   errors.tag = ''
   errors.dockerfile = ''
   buildLogs.value = []
-  buildSuccess.value = false
-  buildError.value = false
+  buildResult.value = undefined
 }
 
 function validate(): boolean {
@@ -113,25 +111,28 @@ async function handleBuild() {
   const controller = new AbortController()
   buildController = controller
   building.value = true
-  buildSuccess.value = false
-  buildError.value = false
+  buildResult.value = undefined
   buildLogs.value = []
 
   try {
-    await imageApi.build(
+    const result = await imageApi.build(
       { imageName: form.name.trim(), tag: form.tag.trim(), dockerfile: form.dockerfile },
       entry => buildLogs.value.push(entry),
       controller.signal
     )
-    if (controller.signal.aborted) return
-    buildSuccess.value = true
+    if (controller.signal.aborted || result === 'unauthorized') return
+    buildResult.value = result
+    if (result === 'unknown') {
+      toast.warning(t('image.buildUnknown'))
+      return
+    }
     toast.success(t('image.buildSuccess'))
     emit('built')
   } catch (error) {
     if (controller.signal.aborted) return
     const message = error instanceof Error && error.message ? error.message : t('image.buildFailed')
     buildLogs.value.push({ type: 'error', message })
-    buildError.value = true
+    buildResult.value = 'failed'
     toast.error(t('image.buildFailed'))
   } finally {
     controller.abort()
@@ -203,14 +204,18 @@ async function handleBuild() {
           <p v-if="errors.dockerfile" class="text-xs text-destructive">{{ errors.dockerfile }}</p>
         </div>
 
-        <div v-if="buildLogs.length > 0" class="rounded-lg border overflow-hidden">
+        <div v-if="buildLogs.length > 0 || buildResult" class="rounded-lg border overflow-hidden">
           <div class="flex items-center justify-between px-3.5 py-2 bg-muted/50 border-b text-xs font-medium">
             <span>{{ t('image.buildLogs') }}</span>
             <Badge v-if="building" variant="warning">{{ t('image.building') }}</Badge>
-            <Badge v-else-if="buildSuccess" variant="success">{{ t('image.buildSuccess') }}</Badge>
-            <Badge v-else-if="buildError" variant="destructive">{{ t('image.buildFailed') }}</Badge>
+            <Badge v-else-if="buildResult === 'success'" variant="success">{{ t('image.buildSuccess') }}</Badge>
+            <Badge v-else-if="buildResult === 'unknown'" variant="warning" class="whitespace-normal">
+              {{ t('image.buildUnknown') }}
+            </Badge>
+            <Badge v-else-if="buildResult === 'failed'" variant="destructive">{{ t('image.buildFailed') }}</Badge>
           </div>
           <div
+            v-if="buildLogs.length"
             ref="logsContainer"
             class="max-h-[240px] overflow-y-auto p-3 bg-zinc-950 text-zinc-100 font-mono text-xs leading-relaxed space-y-0.5"
           >

@@ -72,11 +72,7 @@ func (s *Scheduler) createLocalContainer(ctx context.Context, req *model.Schedul
 		if s.registry != nil {
 			opts = s.registry.PullOptions(req.Image)
 		}
-		reader, pullErr := s.dockerRepo.ImagePull(ctx, req.Image, opts)
-		if pullErr != nil {
-			return nil, pullErr
-		}
-		if err := dockerrepo.ConsumeImagePull(reader, nil); err != nil {
+		if err := dockerrepo.PullImage(ctx, s.dockerRepo, dockerrepo.PullRequest{Name: req.Image, Options: opts}); err != nil {
 			return nil, fmt.Errorf("拉取镜像失败: %w", err)
 		}
 	}

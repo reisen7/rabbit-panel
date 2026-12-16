@@ -51,12 +51,11 @@ func (r *handlers) handleContainerRun(c *gin.Context) {
 	// Pull image if needed
 	_, _, err := r.app.DockerRepo.ImageInspectWithRaw(ctx, reqBody.Image)
 	if err != nil {
-		reader, err := r.app.DockerRepo.ImagePull(ctx, reqBody.Image, r.app.RegistryService.PullOptions(reqBody.Image))
+		err := dockerrepo.PullImage(ctx, r.app.DockerRepo, dockerrepo.PullRequest{
+			Name:    reqBody.Image,
+			Options: r.app.RegistryService.PullOptions(reqBody.Image),
+		})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("拉取镜像失败: %v", err)})
-			return
-		}
-		if err := dockerrepo.ConsumeImagePull(reader, nil); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("拉取镜像失败: %v", err)})
 			return
 		}
@@ -173,12 +172,11 @@ func (r *handlers) handleContainerRunStream(c *gin.Context) {
 	_, _, err := r.app.DockerRepo.ImageInspectWithRaw(ctx, reqBody.Image)
 	if err != nil {
 		sendLog(fmt.Sprintf("镜像 %s 不存在，开始拉取...", reqBody.Image))
-		reader, err := r.app.DockerRepo.ImagePull(ctx, reqBody.Image, r.app.RegistryService.PullOptions(reqBody.Image))
-		if err != nil {
-			sendError(fmt.Sprintf("拉取镜像失败: %v", err))
-			return
-		}
-		pullErr := dockerrepo.ConsumeImagePull(reader, sendLog)
+		pullErr := dockerrepo.PullImage(ctx, r.app.DockerRepo, dockerrepo.PullRequest{
+			Name:     reqBody.Image,
+			Options:  r.app.RegistryService.PullOptions(reqBody.Image),
+			Progress: sendLog,
+		})
 		if pullErr != nil {
 			sendError(fmt.Sprintf("拉取镜像失败: %v", pullErr))
 			return
