@@ -81,6 +81,7 @@ declare module 'vue' {
     NodeTopologyCanvas: typeof import('./features/dashboard/components/NodeTopologyCanvas.vue')['default']
     NodeTopologyCard: typeof import('./features/dashboard/components/NodeTopologyCard.vue')['default']
     Progress: typeof import('./components/ui/progress/Progress.vue')['default']
+    PruneVolumeDialog: typeof import('./features/volume/components/PruneVolumeDialog.vue')['default']
     RecreateContainerDialog: typeof import('./features/container/components/RecreateContainerDialog.vue')['default']
     RegistryDialog: typeof import('./features/registry/components/RegistryDialog.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']

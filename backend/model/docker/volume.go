@@ -1,7 +1,16 @@
 package docker
 
+// PruneKind 为空表示 Docker 本地卷清理不处理该卷。
+type PruneKind string
+
+const (
+	PruneAnonymous PruneKind = "anonymous"
+	PruneNamed     PruneKind = "named"
+)
+
 // VolumeInfo 存储卷信息
 type VolumeInfo struct {
+	PruneKind      PruneKind         `json:"pruneKind"`
 	Name           string            `json:"name"`
 	Driver         string            `json:"driver"`
 	Mountpoint     string            `json:"mountpoint"`
@@ -27,6 +36,10 @@ type CreateVolumeRequest struct {
 	Driver     string            `json:"driver"`
 	DriverOpts map[string]string `json:"driverOpts"`
 	Labels     map[string]string `json:"labels"`
+}
+
+type VolumePruneRequest struct {
+	IncludeNamed bool `json:"includeNamed"`
 }
 
 // VolumePruneResult 清理未使用卷结果

@@ -6,6 +6,7 @@ import (
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/volume"
 
 	model "rabbit-panel/model/docker"
@@ -39,6 +40,7 @@ func (s *VolumeService) ListVolumes(ctx context.Context) ([]model.VolumeInfo, er
 	for _, v := range resp.Volumes {
 		usedBy := append([]string(nil), usageMap[v.Name]...)
 		result = append(result, model.VolumeInfo{
+			PruneKind:      volumePruneKind(v, usedBy),
 			Name:           v.Name,
 			Driver:         v.Driver,
 			Mountpoint:     v.Mountpoint,
@@ -71,12 +73,36 @@ func (s *VolumeService) RemoveVolume(ctx context.Context, name string) error {
 	return s.dockerRepo.VolumeRemove(ctx, name, false)
 }
 
-// PruneVolumes 清理未使用的存储卷
-func (s *VolumeService) PruneVolumes(ctx context.Context) (*model.VolumePruneResult, error) {
-	// Note: VolumePrune not in current interface, return empty result
+const anonymousVolumeLabel = "com.docker.volume.anonymous"
+
+// Docker 只回收无挂载选项且没有容器引用的 local 卷，匿名标签的值通常为空。
+func volumePruneKind(v *volume.Volume, usedBy []string) model.PruneKind {
+	if len(usedBy) != 0 || v.Driver != "local" || len(v.Options) != 0 {
+		return ""
+	}
+	if _, anonymous := v.Labels[anonymousVolumeLabel]; anonymous {
+		return model.PruneAnonymous
+	}
+	return model.PruneNamed
+}
+
+func (s *VolumeService) PruneVolumes(ctx context.Context, req model.VolumePruneRequest) (*model.VolumePruneResult, error) {
+	opts := filters.NewArgs()
+	if req.IncludeNamed {
+		opts.Add("all", "true")
+	} else {
+		opts.Add("label", anonymousVolumeLabel)
+	}
+	report, err := s.dockerRepo.VolumesPrune(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	if report.VolumesDeleted == nil {
+		report.VolumesDeleted = []string{}
+	}
 	return &model.VolumePruneResult{
-		VolumesDeleted: []string{},
-		SpaceReclaimed: 0,
+		VolumesDeleted: report.VolumesDeleted,
+		SpaceReclaimed: report.SpaceReclaimed,
 	}, nil
 }
 

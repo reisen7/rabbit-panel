@@ -5,7 +5,9 @@ import { useVolumeStore, type SortField } from './store'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
-import { useNodeRefresh } from '@/features/node/useNodeRefresh'
+import { useNodesStore } from '@/features/node/store'
+import PruneVolumeDialog from './components/PruneVolumeDialog.vue'
+import type { VolumePruneRequest } from './types'
 import CreateVolumeDialog from './components/CreateVolumeDialog.vue'
 import DataPagination from '@/components/common/DataPagination.vue'
 import LoadingOverlay from '@/components/common/LoadingOverlay.vue'
@@ -29,6 +31,7 @@ import {
 
 const { t } = useI18n()
 const volumeStore = useVolumeStore()
+const nodes = useNodesStore()
 const toast = useToast()
 const { confirm } = useConfirm()
 
@@ -36,6 +39,7 @@ const searchInput = ref('')
 const currentPageValue = ref(volumeStore.currentPage)
 const pageSizeValue = ref(volumeStore.pageSize)
 const showCreateDialog = ref(false)
+const pruneTarget = ref<{ id: string; name: string } | null>(null)
 
 watch(() => volumeStore.searchQuery, (val) => { searchInput.value = val })
 watch(() => volumeStore.currentPage, (val) => { currentPageValue.value = val })
@@ -101,25 +105,34 @@ async function handleRemove(name: string) {
 }
 
 async function confirmPrune() {
-  const ok = await confirm({
-    title: t('common.confirm'),
-    description: t('volumes.pruneConfirm'),
-    confirmText: t('common.confirm'),
-    cancelText: t('common.cancel'),
-    destructive: true,
-  })
-  if (!ok) return
-  await handlePrune()
+  if (volumeStore.loading || volumeStore.pruning) return
+  const id = nodes.currentNodeId
+  await volumeStore.fetchVolumes()
+  if (id !== nodes.currentNodeId || volumeStore.loading || volumeStore.error) return
+  if (!volumeStore.unusedCount) {
+    toast.info(t('volumes.pruneEmpty'))
+    return
+  }
+  pruneTarget.value = { id, name: nodes.getNodeById(id)?.name || id || t('node.master') }
 }
 
-async function handlePrune() {
+async function handlePrune(scope: VolumePruneRequest) {
+  const target = pruneTarget.value
+  if (!target || target.id !== nodes.currentNodeId || volumeStore.pruning) return
   try {
-    const result = await volumeStore.pruneVolumes()
-    const count = result.volumesDeleted?.length || 0
-    const size = formatBytes(result.spaceReclaimed || 0)
+    const result = await volumeStore.pruneVolumes(scope)
+    if (!result || target !== pruneTarget.value) return
+    const count = result.volumesDeleted.length
+    if (count === 0) {
+      toast.info(t('volumes.pruneEmpty'))
+      return
+    }
+    const size = formatBytes(result.spaceReclaimed)
     toast.success(t('volumes.pruneSuccess', { count, size }))
   } catch {
-    // Error is handled by request interceptor
+    // 请求错误由拦截器展示。重新打开时需重新获取清理范围。
+  } finally {
+    if (target === pruneTarget.value) pruneTarget.value = null
   }
 }
 
@@ -127,7 +140,8 @@ function handleVolumeCreated() {
   volumeStore.fetchVolumes()
 }
 
-useNodeRefresh(() => volumeStore.fetchVolumes())
+// MainLayout 负责切换节点后刷新列表；切换时立即废弃旧确认。
+watch(() => nodes.currentNodeId, () => { pruneTarget.value = null }, { flush: 'sync' })
 
 onMounted(() => {
   volumeStore.fetchVolumes()
@@ -147,7 +161,7 @@ onMounted(() => {
         <Button
           variant="outline"
           class="text-amber-600 dark:text-amber-500"
-          :disabled="volumeStore.unusedCount === 0"
+          :disabled="volumeStore.unusedCount === 0 || volumeStore.loading || volumeStore.pruning"
           @click="confirmPrune"
         >
           <Trash2 />
@@ -294,6 +308,14 @@ onMounted(() => {
       />
     </div>
 
+    <PruneVolumeDialog
+      v-if="pruneTarget"
+      :node-name="pruneTarget.name"
+      :preview="volumeStore.prunePreview"
+      :busy="volumeStore.pruning"
+      @cancel="pruneTarget = null"
+      @confirm="handlePrune"
+    />
     <CreateVolumeDialog v-model:visible="showCreateDialog" @created="handleVolumeCreated" />
   </div>
 </template>

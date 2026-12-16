@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { volumeApi } from './api'
-import type { VolumeInfo, CreateVolumeRequest, VolumePruneResult } from './types'
+import type { VolumeInfo, CreateVolumeRequest, VolumePrunePreview, VolumePruneRequest, VolumePruneResult } from './types'
 import { getSavedPageSize, savePageSize } from '@/utils/pagination'
 
 export type SortField = 'name' | 'driver' | 'created'
@@ -16,6 +16,9 @@ export const useVolumeStore = defineStore('volumes', () => {
   // State
   const volumes = ref<VolumeInfo[]>([])
   const loading = ref(false)
+  const pruning = ref(false)
+  let listRequest = 0
+  let nodeGeneration = 0
   const error = ref<string | null>(null)
 
   // Search state
@@ -99,35 +102,37 @@ export const useVolumeStore = defineStore('volumes', () => {
    */
   const totalVolumes = computed(() => filteredVolumes.value.length)
 
-  /**
-   * Count of unused volumes (not attached to any container)
-   */
-  const unusedCount = computed(() =>
-    volumes.value.filter((v) => (v.containers ?? []).length === 0).length
-  )
+  // 清理范围是整个节点，不受搜索和分页影响。旧版节点未声明清理范围时不启用批量操作。
+  const prunePreview = computed<VolumePrunePreview>(() => ({
+    anonymousCount: volumes.value.filter(v => v.pruneKind === 'anonymous').length,
+    namedVolumes: volumes.value.filter(v => v.pruneKind === 'named').map(v => v.name),
+  }))
+  const unusedCount = computed(() => prunePreview.value.anonymousCount + prunePreview.value.namedVolumes.length)
 
-  // Actions
-
-  /**
-   * Fetch volumes from API
-   */
   function prepareNodeSwitch(): void {
+    nodeGeneration++
+    listRequest++
+    loading.value = false
     volumes.value = []
     currentPage.value = 1
     error.value = null
   }
 
   async function fetchVolumes(): Promise<void> {
+    const request = ++listRequest
     try {
       loading.value = true
       error.value = null
       const list = await volumeApi.list()
-      // 后端对未被容器使用的卷返回 containers: null，统一归一成 [] 防止空指针
+      if (request !== listRequest) return
       volumes.value = list.map((v) => ({ ...v, containers: v.containers ?? [] }))
+      currentPage.value = Math.min(currentPage.value, totalPages.value)
     } catch (e) {
-      error.value = e instanceof Error ? e.message : 'Failed to fetch volumes'
+      if (request === listRequest) {
+        error.value = e instanceof Error ? e.message : 'Failed to fetch volumes'
+      }
     } finally {
-      loading.value = false
+      if (request === listRequest) loading.value = false
     }
   }
 
@@ -149,14 +154,18 @@ export const useVolumeStore = defineStore('volumes', () => {
     await fetchVolumes()
   }
 
-  /**
-   * Prune unused volumes
-   * @returns Prune result
-   */
-  async function pruneVolumes(): Promise<VolumePruneResult> {
-    const result = await volumeApi.prune()
-    await fetchVolumes()
-    return result
+  async function pruneVolumes(scope: VolumePruneRequest): Promise<VolumePruneResult | null> {
+    if (pruning.value) return null
+    const generation = nodeGeneration
+    pruning.value = true
+    try {
+      const result = await volumeApi.prune(scope)
+      if (generation !== nodeGeneration) return null
+      await fetchVolumes()
+      return generation === nodeGeneration ? result : null
+    } finally {
+      pruning.value = false
+    }
   }
 
   /**
@@ -217,6 +226,8 @@ export const useVolumeStore = defineStore('volumes', () => {
     totalPages,
     totalVolumes,
     unusedCount,
+    prunePreview,
+    pruning,
     // Actions
     prepareNodeSwitch,
     fetchVolumes,

@@ -1,6 +1,8 @@
 package docker
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -64,7 +66,15 @@ func (r *handlers) handleVolumesRemove(c *gin.Context) {
 }
 
 func (r *handlers) handleVolumesPrune(c *gin.Context) {
-	result, err := r.app.VolumeService.PruneVolumes(c.Request.Context())
+	// 旧面板发送空请求，不能将其静默升级为实际删除操作。
+	var req *model.VolumePruneRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil || req == nil || decoder.Decode(new(any)) != io.EOF {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "清理范围无效，请刷新页面后重试"})
+		return
+	}
+	result, err := r.app.VolumeService.PruneVolumes(c.Request.Context(), *req)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

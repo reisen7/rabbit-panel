@@ -12,6 +12,7 @@ export interface VolumeInfo {
   containers: string[]
   container_count: number
   in_use: boolean
+  pruneKind: 'anonymous' | 'named' | ''
 }
 
 export interface CreateVolumeRequest {
@@ -19,6 +20,15 @@ export interface CreateVolumeRequest {
   driver?: string
   driverOpts?: Record<string, string>
   labels?: Record<string, string>
+}
+
+export interface VolumePrunePreview {
+  anonymousCount: number
+  namedVolumes: string[]
+}
+
+export interface VolumePruneRequest {
+  includeNamed: boolean
 }
 
 export interface VolumePruneResult {

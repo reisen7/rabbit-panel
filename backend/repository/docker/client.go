@@ -7,6 +7,7 @@ import (
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/events"
+	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/api/types/volume"
@@ -51,6 +52,7 @@ type Repository interface {
 	VolumeList(ctx context.Context, opts volume.ListOptions) (volume.ListResponse, error)
 	VolumeCreate(ctx context.Context, opts volume.CreateOptions) (volume.Volume, error)
 	VolumeRemove(ctx context.Context, volumeID string, force bool) error
+	VolumesPrune(ctx context.Context, opts filters.Args) (types.VolumesPruneReport, error)
 	VolumeInspect(ctx context.Context, volumeID string) (volume.Volume, error)
 
 	// === System Operations ===
@@ -198,6 +200,14 @@ func (r *Client) VolumeCreate(ctx context.Context, opts volume.CreateOptions) (v
 
 func (r *Client) VolumeRemove(ctx context.Context, volumeID string, force bool) error {
 	return r.client.VolumeRemove(ctx, volumeID, force)
+}
+
+func (r *Client) VolumesPrune(ctx context.Context, opts filters.Args) (types.VolumesPruneReport, error) {
+	// 旧 API 默认包含命名卷。按实际协商版本判断，不能只看服务端最高版本。
+	if err := r.client.NewVersionError(ctx, "1.42", "按范围清理存储卷"); err != nil {
+		return types.VolumesPruneReport{}, err
+	}
+	return r.client.VolumesPrune(ctx, opts)
 }
 
 func (r *Client) VolumeInspect(ctx context.Context, volumeID string) (volume.Volume, error) {

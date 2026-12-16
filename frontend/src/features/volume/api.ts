@@ -1,5 +1,6 @@
 import request from '@/utils/request'
-import type { VolumeInfo, CreateVolumeRequest, VolumePruneResult } from './types'
+import { getTargetNodeId } from '@/features/node/targetNode'
+import type { VolumeInfo, CreateVolumeRequest, VolumePruneRequest, VolumePruneResult } from './types'
 
 /**
  * Volume API service
@@ -37,8 +38,11 @@ export const volumeApi = {
    * Prune unused volumes
    * @returns Prune result with deleted volumes and reclaimed space
    */
-  async prune(): Promise<VolumePruneResult> {
-    const response = await request.post<VolumePruneResult>('/volumes/prune')
+  async prune(scope: VolumePruneRequest): Promise<VolumePruneResult> {
+    const response = await request.post<VolumePruneResult>('/volumes/prune', scope, {
+      // 固定确认时的目标，避免请求排队期间自动切换到另一节点。
+      headers: { 'X-Target-Node': getTargetNodeId() },
+    })
     return response.data
   },
 

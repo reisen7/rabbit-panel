@@ -47,7 +47,7 @@ request.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
     const targetNodeId = getTargetNodeId()
     const url = (config.url || '').split('?')[0] || ''
-    if (targetNodeId && config.headers && isNodeScopedPath(url)) {
+    if (targetNodeId && isNodeScopedPath(url) && !config.headers.has('X-Target-Node')) {
       config.headers['X-Target-Node'] = targetNodeId
     }
     return config
