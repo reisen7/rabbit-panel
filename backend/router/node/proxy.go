@@ -15,7 +15,7 @@ import (
 	nodes "rabbit-panel/service/node"
 )
 
-// Proxy 在 Master 上把带目标节点的容器、网络、存储卷、Compose 和定时任务请求转发到对应 Worker。
+// Proxy 在 Master 上把指定目标节点的资源请求转发到对应 Worker。
 func Proxy(app *config.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if app.Mode != "master" || !isNodeProxyPath(c.Request.URL.Path) {
@@ -102,7 +102,7 @@ func Proxy(app *config.App) gin.HandlerFunc {
 }
 
 func isNodeProxyPath(path string) bool {
-	if isContainerProxyPath(path) {
+	if path == "/api/system/stats" || isContainerProxyPath(path) {
 		return true
 	}
 	for _, prefix := range []string{"/api/networks", "/api/volumes", "/api/compose", "/api/schedules", "/api/registries", "/api/images"} {

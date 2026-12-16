@@ -23,6 +23,7 @@ func (r *handlers) handleHealth(c *gin.Context) {
 }
 
 func (r *handlers) handleSystemStats(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	cpu, _ := tool.GetCPUUsage()
 	mem, _ := tool.GetMemoryUsage()
 	disk, _ := tool.GetDiskUsage()

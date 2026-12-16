@@ -4,7 +4,6 @@ import { Container, Cpu, HardDrive, MemoryStick } from 'lucide-vue-next'
 import * as echarts from 'echarts'
 import { useSystemStore } from './store'
 import { useContainerStore } from '@/features/container/store'
-import { useNodesStore } from '@/features/node/store'
 import { useTheme } from '@/composables/useTheme'
 import { useI18n } from '@/composables/useI18n'
 import UpdateBanner from '@/features/update/components/UpdateBanner.vue'
@@ -18,7 +17,6 @@ const { t } = useI18n()
 const { theme } = useTheme()
 const systemStore = useSystemStore()
 const containerStore = useContainerStore()
-const nodesStore = useNodesStore()
 
 const lineChartRef = ref<HTMLElement | null>(null)
 const pieChartRef = ref<HTMLElement | null>(null)
@@ -26,11 +24,7 @@ const gaugeChartRef = ref<HTMLElement | null>(null)
 const lineChart = shallowRef<echarts.ECharts | null>(null)
 const pieChart = shallowRef<echarts.ECharts | null>(null)
 const gaugeChart = shallowRef<echarts.ECharts | null>(null)
-const cpuHistory = ref<number[]>([])
-const memoryHistory = ref<number[]>([])
-const historyLabels = ref<string[]>([])
 const showUpdateDialog = ref(false)
-const maxHistoryLength = 20
 
 const chartPalette = computed(() => {
   const isDark = theme.value === 'dark'
@@ -51,23 +45,6 @@ function formatSize(kb: number): string {
   const mb = kb / 1024
   if (mb >= 1) return `${mb.toFixed(1)} MB`
   return `${kb.toFixed(0)} KB`
-}
-
-function updateHistory() {
-  const now = new Date()
-  const timeLabel = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}`
-  cpuHistory.value.push(systemStore.stats.cpu)
-  memoryHistory.value.push(systemStore.stats.memory)
-  historyLabels.value.push(timeLabel)
-
-  if (cpuHistory.value.length > maxHistoryLength) {
-    cpuHistory.value.shift()
-    memoryHistory.value.shift()
-    historyLabels.value.shift()
-  }
-
-  updateLineChart()
-  updateGaugeChart()
 }
 
 function initLineChart() {
@@ -100,7 +77,7 @@ function updateLineChart() {
     xAxis: {
       type: 'category',
       boundaryGap: false,
-      data: historyLabels.value,
+      data: systemStore.history.map(sample => sample.time.slice(-8)),
       axisLabel: { fontSize: 10, rotate: 30, color: colors.text },
       axisLine: { lineStyle: { color: colors.splitLine } },
     },
@@ -116,8 +93,8 @@ function updateLineChart() {
         name: 'CPU',
         type: 'line',
         smooth: true,
-        showSymbol: false,
-        data: cpuHistory.value,
+        showSymbol: systemStore.history.length === 1,
+        data: systemStore.history.map(sample => sample.cpu),
         itemStyle: { color: '#3b82f6' },
         areaStyle: {
           color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
@@ -130,8 +107,8 @@ function updateLineChart() {
         name: t('system.memory'),
         type: 'line',
         smooth: true,
-        showSymbol: false,
-        data: memoryHistory.value,
+        showSymbol: systemStore.history.length === 1,
+        data: systemStore.history.map(sample => sample.memory),
         itemStyle: { color: '#10b981' },
         areaStyle: {
           color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
@@ -204,6 +181,10 @@ function initGaugeChart() {
 function updateGaugeChart() {
   if (!gaugeChart.value) return
   const colors = chartPalette.value
+  if (!systemStore.hasStats) {
+    gaugeChart.value.clear()
+    return
+  }
   const diskValue = systemStore.stats.disk
   const option: echarts.EChartsOption = {
     series: [
@@ -256,37 +237,23 @@ const containerStats = computed(() => {
   return { total: containers.length, running, stopped, paused }
 })
 
-let historyTimer: ReturnType<typeof setInterval> | null = null
 let initChartsTimer: ReturnType<typeof setTimeout> | null = null
-let firstHistoryTimer: ReturnType<typeof setTimeout> | null = null
 
 onMounted(() => {
   systemStore.startPolling()
   containerStore.fetchContainers()
-  for (let i = 0; i < 5; i++) {
-    cpuHistory.value.push(0)
-    memoryHistory.value.push(0)
-    historyLabels.value.push('--:--:--')
-  }
   initChartsTimer = setTimeout(() => {
     initChartsTimer = null
     initLineChart()
     initPieChart()
     initGaugeChart()
   }, 100)
-  historyTimer = setInterval(updateHistory, 5000)
-  firstHistoryTimer = setTimeout(() => {
-    firstHistoryTimer = null
-    updateHistory()
-  }, 1000)
   window.addEventListener('resize', handleResize)
 })
 
 onUnmounted(() => {
   systemStore.stopPolling()
-  if (historyTimer) clearInterval(historyTimer)
   if (initChartsTimer) clearTimeout(initChartsTimer)
-  if (firstHistoryTimer) clearTimeout(firstHistoryTimer)
   window.removeEventListener('resize', handleResize)
   lineChart.value?.dispose()
   pieChart.value?.dispose()
@@ -294,13 +261,9 @@ onUnmounted(() => {
 })
 
 watch(() => containerStore.containers, () => updatePieChart(), { deep: true })
-watch(() => nodesStore.currentNodeId, async (id, prev) => {
-  if (!id || id === prev) return
-  cpuHistory.value = Array(5).fill(0)
-  memoryHistory.value = Array(5).fill(0)
-  historyLabels.value = Array(5).fill('--:--:--')
-  await systemStore.fetchStats()
-  updateHistory()
+watch(() => systemStore.history, () => {
+  updateLineChart()
+  updateGaugeChart()
 })
 watch(theme, () => {
   updateLineChart()
@@ -326,7 +289,7 @@ watch(theme, () => {
         </CardHeader>
         <CardContent class="space-y-3">
           <div class="text-2xl font-bold tracking-tight tabular-nums">
-            {{ systemStore.stats.cpu.toFixed(1) }}%
+            {{ systemStore.hasStats ? systemStore.stats.cpu.toFixed(1) + '%' : '--' }}
           </div>
           <Progress
             :model-value="systemStore.stats.cpu"
@@ -348,9 +311,9 @@ watch(theme, () => {
         <CardContent class="space-y-3">
           <div class="flex items-baseline justify-between gap-2">
             <span class="text-2xl font-bold tracking-tight tabular-nums">
-              {{ systemStore.stats.memory.toFixed(1) }}%
+              {{ systemStore.hasStats ? systemStore.stats.memory.toFixed(1) + '%' : '--' }}
             </span>
-            <span class="text-xs text-muted-foreground tabular-nums">
+            <span v-if="systemStore.hasStats" class="text-xs text-muted-foreground tabular-nums">
               {{ formatSize(systemStore.stats.memoryUsed) }} / {{ formatSize(systemStore.stats.memoryTotal) }}
             </span>
           </div>
@@ -374,9 +337,9 @@ watch(theme, () => {
         <CardContent class="space-y-3">
           <div class="flex items-baseline justify-between gap-2">
             <span class="text-2xl font-bold tracking-tight tabular-nums">
-              {{ systemStore.stats.disk.toFixed(1) }}%
+              {{ systemStore.hasStats ? systemStore.stats.disk.toFixed(1) + '%' : '--' }}
             </span>
-            <span class="text-xs text-muted-foreground tabular-nums">
+            <span v-if="systemStore.hasStats" class="text-xs text-muted-foreground tabular-nums">
               {{ formatSize(systemStore.stats.diskUsed) }} / {{ formatSize(systemStore.stats.diskTotal) }}
             </span>
           </div>

@@ -33,7 +33,7 @@ function getProgressClass(percent: number): string {
         :indicator-class="getProgressClass(systemStore.stats.cpu)"
       />
       <span class="text-xs font-medium tabular-nums text-foreground min-w-[38px] text-right whitespace-nowrap">
-        {{ systemStore.stats.cpu.toFixed(1) }}%
+        {{ systemStore.hasStats ? systemStore.stats.cpu.toFixed(1) + '%' : '--' }}
       </span>
     </div>
 
@@ -46,7 +46,7 @@ function getProgressClass(percent: number): string {
         :indicator-class="getProgressClass(systemStore.stats.memory)"
       />
       <span class="text-xs font-medium tabular-nums text-foreground min-w-[38px] text-right whitespace-nowrap">
-        {{ systemStore.stats.memory.toFixed(1) }}%
+        {{ systemStore.hasStats ? systemStore.stats.memory.toFixed(1) + '%' : '--' }}
       </span>
     </div>
 
@@ -59,7 +59,7 @@ function getProgressClass(percent: number): string {
         :indicator-class="getProgressClass(systemStore.stats.disk)"
       />
       <span class="text-xs font-medium tabular-nums text-foreground min-w-[38px] text-right whitespace-nowrap">
-        {{ systemStore.stats.disk.toFixed(1) }}%
+        {{ systemStore.hasStats ? systemStore.stats.disk.toFixed(1) + '%' : '--' }}
       </span>
     </div>
 

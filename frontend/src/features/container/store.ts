@@ -117,24 +117,28 @@ export const useContainerStore = defineStore('containers', () => {
 
   // Actions
 
-  /**
-   * Fetch containers from API
-   */
+  let listVersion = 0
+
   function prepareNodeSwitch(): void {
+    listVersion++
+    loading.value = false
     containers.value = []
     currentPage.value = 1
     error.value = null
   }
 
   async function fetchContainers(): Promise<void> {
+    const version = ++listVersion
     try {
       loading.value = true
       error.value = null
-      containers.value = await containerApi.list()
+      const data = await containerApi.list()
+      if (version === listVersion) containers.value = data
     } catch (e) {
+      if (version !== listVersion) return
       error.value = e instanceof Error ? e.message : 'Failed to fetch containers'
     } finally {
-      loading.value = false
+      if (version === listVersion) loading.value = false
     }
   }
 

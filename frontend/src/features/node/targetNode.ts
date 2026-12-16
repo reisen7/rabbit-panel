@@ -1,18 +1,20 @@
+import { ref } from 'vue'
+
 const STORAGE_KEY = 'rabbit-target-node'
 
-let targetNodeId = ''
+const targetNodeId = ref('')
 try {
-  targetNodeId = sessionStorage.getItem(STORAGE_KEY) || ''
+  targetNodeId.value = sessionStorage.getItem(STORAGE_KEY) || ''
 } catch {
-  targetNodeId = ''
+  targetNodeId.value = ''
 }
 
 export function getTargetNodeId(): string {
-  return targetNodeId
+  return targetNodeId.value
 }
 
 export function setTargetNodeId(id: string): void {
-  targetNodeId = id
+  targetNodeId.value = id
   try {
     if (id) {
       sessionStorage.setItem(STORAGE_KEY, id)
@@ -25,11 +27,11 @@ export function setTargetNodeId(id: string): void {
 }
 
 export function targetNodeHeaders(): Record<string, string> {
-  return targetNodeId ? { 'X-Target-Node': targetNodeId } : {}
+  return targetNodeId.value ? { 'X-Target-Node': targetNodeId.value } : {}
 }
 
 export function withTargetNode(url: string): string {
-  if (!targetNodeId) return url
+  if (!targetNodeId.value) return url
   const join = url.includes('?') ? '&' : '?'
-  return `${url}${join}target_node=${encodeURIComponent(targetNodeId)}`
+  return `${url}${join}target_node=${encodeURIComponent(targetNodeId.value)}`
 }
