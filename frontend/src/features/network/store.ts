@@ -1,3 +1,4 @@
+import { useNodeList } from '@/features/node/useNodeList'
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { networkApi } from './api'
@@ -17,9 +18,8 @@ const PROTECTED_NETWORKS = ['bridge', 'host', 'none']
  */
 export const useNetworkStore = defineStore('networks', () => {
   // State
-  const networks = ref<NetworkInfo[]>([])
-  const loading = ref(false)
-  const error = ref<string | null>(null)
+  const list = useNodeList<NetworkInfo>('Failed to fetch networks')
+  const { items: networks, loading, error } = list
   
   // Search state
   const searchQuery = ref('')
@@ -116,21 +116,12 @@ export const useNetworkStore = defineStore('networks', () => {
    * Fetch networks from API
    */
   function prepareNodeSwitch(): void {
-    networks.value = []
+    list.reset()
     currentPage.value = 1
-    error.value = null
   }
 
-  async function fetchNetworks(): Promise<void> {
-    try {
-      loading.value = true
-      error.value = null
-      networks.value = await networkApi.list()
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : 'Failed to fetch networks'
-    } finally {
-      loading.value = false
-    }
+  function fetchNetworks(): Promise<void> {
+    return list.load(() => networkApi.list())
   }
 
   /**

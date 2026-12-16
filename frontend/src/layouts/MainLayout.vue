@@ -24,6 +24,8 @@ import {
   User,
 } from 'lucide-vue-next'
 import { useAuthStore } from '@/features/auth/store'
+import { getTargetNodeId } from '@/features/node/targetNode'
+import { useImageStore } from '@/features/image/store'
 import { useNodesStore } from '@/features/node/store'
 import { useContainerStore } from '@/features/container/store'
 import { useNetworkStore } from '@/features/network/store'
@@ -76,6 +78,7 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const nodesStore = useNodesStore()
+const imageStore = useImageStore()
 const containerStore = useContainerStore()
 const networkStore = useNetworkStore()
 const volumeStore = useVolumeStore()
@@ -193,9 +196,9 @@ const currentNodeName = computed(() => {
 })
 
 watch(
-  () => nodesStore.currentNodeId,
-  (id, prev) => {
-    if (id === prev) return
+  getTargetNodeId,
+  () => {
+    imageStore.prepareNodeSwitch()
     containerStore.prepareNodeSwitch()
     networkStore.prepareNodeSwitch()
     volumeStore.prepareNodeSwitch()
@@ -206,7 +209,8 @@ watch(
     volumeStore.fetchVolumes()
     composeStore.fetchProjects()
     registryStore.fetchRegistries()
-  }
+  },
+  { flush: 'sync' }
 )
 
 watch(

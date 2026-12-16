@@ -43,38 +43,22 @@ const loading = ref(false)
 const error = ref<string | null>(null)
 const networkDetail = ref<NetworkDetail | null>(null)
 
-async function loadNetworkDetails() {
-  if (!props.networkId) return
-
-  try {
-    loading.value = true
-    error.value = null
-    networkDetail.value = await networkStore.inspectNetwork(props.networkId)
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Failed to load network details'
-    networkDetail.value = null
-  } finally {
-    loading.value = false
-  }
-}
-
-watch(
-  () => props.visible,
-  (val) => {
-    if (val) {
-      loadNetworkDetails()
-    }
-  },
-  { immediate: true }
-)
-
-watch(() => props.networkId, () => {
+watch([() => props.visible, () => props.networkId], async ([visible, id], _, onCleanup) => {
+  let active = true
+  onCleanup(() => { active = false })
   networkDetail.value = null
   error.value = null
-  if (props.visible && props.networkId) {
-    loadNetworkDetails()
+  loading.value = visible && !!id
+  if (!visible || !id) return
+  try {
+    const data = await networkStore.inspectNetwork(id)
+    if (active) networkDetail.value = data
+  } catch (e) {
+    if (active) error.value = e instanceof Error ? e.message : 'Failed to load network details'
+  } finally {
+    if (active) loading.value = false
   }
-})
+}, { immediate: true })
 </script>
 
 <template>

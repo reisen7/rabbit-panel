@@ -1,5 +1,5 @@
+import { useNodeList } from '@/features/node/useNodeList'
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
 import { registryApi } from './api'
 import type { RegistryInfo, CreateRegistryRequest, RegistryTestResult } from './types'
 
@@ -9,9 +9,8 @@ import type { RegistryInfo, CreateRegistryRequest, RegistryTestResult } from './
  */
 export const useRegistryStore = defineStore('registry', () => {
   // State
-  const registries = ref<RegistryInfo[]>([])
-  const loading = ref(false)
-  const error = ref<string | null>(null)
+  const list = useNodeList<RegistryInfo>('Failed to fetch registries')
+  const { items: registries, loading, error } = list
 
   // Actions
 
@@ -19,20 +18,11 @@ export const useRegistryStore = defineStore('registry', () => {
    * Fetch registries from API
    */
   function prepareNodeSwitch(): void {
-    registries.value = []
-    error.value = null
+    list.reset()
   }
 
-  async function fetchRegistries(): Promise<void> {
-    try {
-      loading.value = true
-      error.value = null
-      registries.value = await registryApi.list()
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : 'Failed to fetch registries'
-    } finally {
-      loading.value = false
-    }
+  function fetchRegistries(): Promise<void> {
+    return list.load(() => registryApi.list())
   }
 
   /**

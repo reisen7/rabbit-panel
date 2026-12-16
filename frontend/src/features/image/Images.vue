@@ -5,7 +5,7 @@ import { useImageStore, type SortField } from './store'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
-import { useNodeRefresh } from '@/features/node/useNodeRefresh'
+import { getTargetNodeId } from '@/features/node/targetNode'
 import BuildImageDialog from './components/BuildImageDialog.vue'
 import CreateContainerDialog from '@/features/container/components/CreateContainerDialog.vue'
 import { useContainerCreateStore } from '@/features/container/createStore'
@@ -72,6 +72,7 @@ async function handleRefresh() {
 }
 
 async function confirmRemoveImage(id: string) {
+  const node = getTargetNodeId()
   const ok = await confirm({
     title: t('common.confirm'),
     description: t('image.confirmRemove'),
@@ -79,7 +80,7 @@ async function confirmRemoveImage(id: string) {
     cancelText: t('common.cancel'),
     destructive: true,
   })
-  if (!ok) return
+  if (!ok || node !== getTargetNodeId()) return
   await handleRemoveImage(id)
 }
 
@@ -114,7 +115,11 @@ watch(
   }
 )
 
-useNodeRefresh(() => imageStore.fetchImages())
+watch(getTargetNodeId, () => {
+  showBuildDialog.value = false
+  showRunDialog.value = false
+  void imageStore.fetchImages()
+})
 
 onMounted(() => {
   if (containerCreateStore.restorePending) {
@@ -272,7 +277,7 @@ onMounted(() => {
       />
     </div>
 
-    <BuildImageDialog v-model:visible="showBuildDialog" @built="handleImageBuilt" />
+    <BuildImageDialog :key="getTargetNodeId()" v-model:visible="showBuildDialog" @built="handleImageBuilt" />
     <CreateContainerDialog v-model:visible="showRunDialog" :initial-image="runImage" @created="handleContainerCreated" />
   </div>
 </template>

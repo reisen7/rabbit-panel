@@ -5,7 +5,7 @@ import { useNetworkStore, type SortField } from './store'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
-import { useNodeRefresh } from '@/features/node/useNodeRefresh'
+import { getTargetNodeId } from '@/features/node/targetNode'
 import type { NetworkInfo } from './types'
 import CreateNetworkDialog from './components/CreateNetworkDialog.vue'
 import NetworkDetailDialog from './components/NetworkDetailDialog.vue'
@@ -70,6 +70,7 @@ async function handleRefresh() {
 }
 
 async function confirmRemoveNetwork(id: string) {
+  const node = getTargetNodeId()
   const ok = await confirm({
     title: t('common.confirm'),
     description: t('network.confirmRemove'),
@@ -77,7 +78,7 @@ async function confirmRemoveNetwork(id: string) {
     cancelText: t('common.cancel'),
     destructive: true,
   })
-  if (!ok) return
+  if (!ok || node !== getTargetNodeId()) return
   await handleRemoveNetwork(id)
 }
 
@@ -99,7 +100,11 @@ function handleNetworkCreated() {
   networkStore.fetchNetworks()
 }
 
-useNodeRefresh(() => networkStore.fetchNetworks())
+watch(getTargetNodeId, () => {
+  showDetailDialog.value = false
+  showCreateDialog.value = false
+  selectedNetworkId.value = ''
+})
 
 onMounted(() => {
   networkStore.fetchNetworks()

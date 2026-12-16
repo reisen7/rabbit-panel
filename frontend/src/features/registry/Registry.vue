@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, watch } from 'vue'
 import { RefreshCw, Plus, Pencil, Trash2, Building2, Cable, Loader2 } from 'lucide-vue-next'
 import { useRegistryStore } from './store'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
-import { useNodeRefresh } from '@/features/node/useNodeRefresh'
+import { getTargetNodeId } from '@/features/node/targetNode'
 import RegistryDialog from './components/RegistryDialog.vue'
 import LoadingOverlay from '@/components/common/LoadingOverlay.vue'
 import { Badge } from '@/components/ui/badge'
@@ -39,6 +39,7 @@ function handleEdit(registry: RegistryInfo) {
 }
 
 async function confirmRemove(id: string) {
+  const node = getTargetNodeId()
   const ok = await confirm({
     title: t('common.confirm'),
     description: t('registry.confirmRemove'),
@@ -46,7 +47,7 @@ async function confirmRemove(id: string) {
     cancelText: t('common.cancel'),
     destructive: true,
   })
-  if (!ok) return
+  if (!ok || node !== getTargetNodeId()) return
   await handleRemove(id)
 }
 
@@ -86,7 +87,11 @@ function handleSaved() {
   registryStore.fetchRegistries()
 }
 
-useNodeRefresh(() => registryStore.fetchRegistries())
+watch(getTargetNodeId, () => {
+  showDialog.value = false
+  editingRegistry.value = null
+  testingId.value = null
+})
 
 onMounted(() => {
   registryStore.fetchRegistries()

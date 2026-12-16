@@ -1,3 +1,4 @@
+import { useNodeList } from '@/features/node/useNodeList'
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { imageApi } from './api'
@@ -14,9 +15,8 @@ const PAGE_SIZE_STORAGE_KEY = 'rabbit-page-size-images'
  */
 export const useImageStore = defineStore('images', () => {
   // State
-  const images = ref<ImageInfo[]>([])
-  const loading = ref(false)
-  const error = ref<string | null>(null)
+  const list = useNodeList<ImageInfo>('Failed to fetch images')
+  const { items: images, loading, error } = list
 
   // Search state
   const searchQuery = ref('')
@@ -109,21 +109,17 @@ export const useImageStore = defineStore('images', () => {
   const totalImages = computed(() => filteredImages.value.length)
 
   // Actions
+  function prepareNodeSwitch() {
+    list.reset()
+    currentPage.value = 1
+  }
 
   /**
    * Fetch images from API
    * @param refresh Force refresh from Docker daemon
    */
-  async function fetchImages(refresh?: boolean): Promise<void> {
-    try {
-      loading.value = true
-      error.value = null
-      images.value = await imageApi.list(refresh)
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : 'Failed to fetch images'
-    } finally {
-      loading.value = false
-    }
+  function fetchImages(refresh?: boolean): Promise<void> {
+    return list.load(() => imageApi.list(refresh))
   }
 
   /**
@@ -207,6 +203,7 @@ export const useImageStore = defineStore('images', () => {
     totalPages,
     totalImages,
     // Actions
+    prepareNodeSwitch,
     fetchImages,
     removeImage,
     setSearch,

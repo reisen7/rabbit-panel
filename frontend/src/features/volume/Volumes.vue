@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { getTargetNodeId } from '@/features/node/targetNode'
 import { ref, onMounted, watch } from 'vue'
 import { RefreshCw, Search, Trash2, Plus } from 'lucide-vue-next'
 import { useVolumeStore, type SortField } from './store'
@@ -84,6 +85,7 @@ async function handleRefresh() {
 }
 
 async function confirmRemove(name: string) {
+  const node = getTargetNodeId()
   const ok = await confirm({
     title: t('common.confirm'),
     description: t('volumes.confirmRemove'),
@@ -91,7 +93,7 @@ async function confirmRemove(name: string) {
     cancelText: t('common.cancel'),
     destructive: true,
   })
-  if (!ok) return
+  if (!ok || node !== getTargetNodeId()) return
   await handleRemove(name)
 }
 
@@ -141,7 +143,10 @@ function handleVolumeCreated() {
 }
 
 // MainLayout 负责切换节点后刷新列表；切换时立即废弃旧确认。
-watch(() => nodes.currentNodeId, () => { pruneTarget.value = null }, { flush: 'sync' })
+watch(() => nodes.currentNodeId, () => {
+  pruneTarget.value = null
+  showCreateDialog.value = false
+}, { flush: 'sync' })
 
 onMounted(() => {
   volumeStore.fetchVolumes()
