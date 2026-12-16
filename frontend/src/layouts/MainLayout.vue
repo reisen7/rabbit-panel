@@ -249,7 +249,7 @@ onUnmounted(() => {
           <template v-for="item in menuItems" :key="item.index">
             <Tooltip v-if="isCollapse">
               <TooltipTrigger as-child>
-                <button
+                <Button variant="plain"
                   type="button"
                   class="w-full h-9 flex items-center justify-center rounded-md transition-colors cursor-pointer"
                   :class="isActiveMenu(item.index)
@@ -258,11 +258,11 @@ onUnmounted(() => {
                   @click="handleMenuSelect(item.index)"
                 >
                   <component :is="item.icon" class="size-4 shrink-0" />
-                </button>
+                </Button>
               </TooltipTrigger>
               <TooltipContent side="right">{{ item.title }}</TooltipContent>
             </Tooltip>
-            <button
+            <Button variant="plain"
               v-else
               type="button"
               class="w-full h-9 px-3 flex items-center gap-2.5 rounded-md text-sm whitespace-nowrap transition-colors cursor-pointer"
@@ -273,7 +273,7 @@ onUnmounted(() => {
             >
               <component :is="item.icon" class="size-4 shrink-0" />
               <span class="truncate">{{ item.title }}</span>
-            </button>
+            </Button>
           </template>
         </nav>
 
@@ -302,26 +302,26 @@ onUnmounted(() => {
           </template>
           <Tooltip v-else>
             <TooltipTrigger as-child>
-              <button
+              <Button variant="plain"
                 type="button"
                 class="p-1.5 rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground transition-colors"
                 @click="isCollapse = false"
               >
                 <Cpu class="size-4" />
-              </button>
+              </Button>
             </TooltipTrigger>
             <TooltipContent side="right">{{ currentNodeName }}</TooltipContent>
           </Tooltip>
         </div>
 
-        <button
+        <Button variant="plain"
           type="button"
           class="h-11 flex items-center justify-center border-t border-sidebar-border text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground transition-colors cursor-pointer"
           @click="isCollapse = !isCollapse"
         >
           <ChevronsRight v-if="isCollapse" class="size-4" />
           <ChevronsLeft v-else class="size-4" />
-        </button>
+        </Button>
       </aside>
 
       <!-- Mobile Drawer -->
@@ -333,7 +333,7 @@ onUnmounted(() => {
           </div>
 
           <nav class="flex-1 overflow-y-auto p-2.5 space-y-1">
-            <button
+            <Button variant="plain"
               v-for="item in menuItems"
               :key="item.index"
               type="button"
@@ -345,7 +345,7 @@ onUnmounted(() => {
             >
               <component :is="item.icon" class="size-4 shrink-0" />
               <span>{{ item.title }}</span>
-            </button>
+            </Button>
           </nav>
 
           <div v-if="nodesStore.isMasterMode" class="px-4 py-3 border-t border-sidebar-border space-y-1.5">
@@ -499,7 +499,7 @@ onUnmounted(() => {
 
             <DropdownMenu v-if="!isMobile">
               <DropdownMenuTrigger as-child>
-                <button
+                <Button variant="plain"
                   type="button"
                   class="flex items-center gap-2 rounded-md px-2 py-1 hover:bg-accent transition-colors cursor-pointer"
                 >
@@ -507,7 +507,7 @@ onUnmounted(() => {
                     <AvatarFallback><User class="size-3.5" /></AvatarFallback>
                   </Avatar>
                   <span class="text-sm font-medium">{{ authStore.username }}</span>
-                </button>
+                </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" class="w-48">
                 <DropdownMenuItem @click="showUpdateDialog = true">

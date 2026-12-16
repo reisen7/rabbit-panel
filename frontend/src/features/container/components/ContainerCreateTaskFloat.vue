@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Button } from '@/components/ui/button'
 import { X } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
 import { useI18n } from '@/composables/useI18n'
@@ -29,13 +30,14 @@ function handleClose() {
       class="fixed right-6 bottom-24 z-50 w-90 rounded-xl border bg-popover text-popover-foreground p-4 pr-10 shadow-xl cursor-pointer"
       @click="handleCardClick"
     >
-      <button
+      <Button variant="plain"
         type="button"
         class="absolute top-2.5 right-2.5 size-6 rounded-full bg-muted flex items-center justify-center hover:bg-accent"
+        :aria-label="t('common.close')"
         @click.stop="handleClose"
       >
         <X class="size-3.5" />
-      </button>
+      </Button>
       <div class="flex items-center justify-between gap-3 mb-1.5 text-sm">
         <strong>{{ t('container.create') }}</strong>
         <span class="text-xs text-muted-foreground">

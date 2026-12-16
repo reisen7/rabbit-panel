@@ -131,7 +131,7 @@ onMounted(() => {
           <div class="space-y-2">
             <Label class="text-xs">{{ t('settings.themeColor') }}</Label>
             <div class="flex flex-wrap gap-2">
-              <button
+              <Button variant="plain"
                 v-for="color in colorOptions"
                 :key="color.value"
                 type="button"
@@ -142,7 +142,7 @@ onMounted(() => {
                 @click="settings.primaryColor = color.value"
               >
                 <Check v-if="settings.primaryColor === color.value" class="size-3.5 text-white" />
-              </button>
+              </Button>
             </div>
           </div>
 

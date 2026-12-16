@@ -331,7 +331,7 @@ async function handleExecute() {
         </div>
 
         <div v-if="parsedCommand" class="rounded-lg border overflow-hidden">
-          <button
+          <Button variant="plain"
             type="button"
             class="w-full flex items-center justify-between px-3.5 py-2.5 bg-muted/40 text-sm font-medium hover:bg-muted/70 transition-colors"
             @click="previewOpen = !previewOpen"
@@ -339,7 +339,7 @@ async function handleExecute() {
             <span>Preview</span>
             <ChevronDown v-if="previewOpen" class="size-4 text-muted-foreground" />
             <ChevronRight v-else class="size-4 text-muted-foreground" />
-          </button>
+          </Button>
           <div v-if="previewOpen" class="p-3.5 space-y-2 border-t text-xs">
             <div v-if="parsedCommand.image" class="flex gap-3">
               <span class="min-w-[100px] font-medium text-muted-foreground">{{ t('container.image') }}:</span>

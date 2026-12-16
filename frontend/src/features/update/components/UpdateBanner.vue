@@ -59,13 +59,13 @@ async function handleIgnore() {
         </div>
       </div>
     </AlertDescription>
-    <button
+    <Button variant="plain"
       type="button"
       class="absolute top-3 right-3 rounded-xs p-1 opacity-70 hover:opacity-100 transition-opacity"
       :aria-label="t('common.close')"
       @click="updateStore.remindLater"
     >
       <X class="size-4" />
-    </button>
+    </Button>
   </Alert>
 </template>

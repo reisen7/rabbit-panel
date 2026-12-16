@@ -541,7 +541,7 @@ onUnmounted(cleanup)
             </DialogTitle>
             <!-- 终端 / 文件 页签 -->
             <div class="flex items-center rounded-md border bg-muted/40 p-0.5 ml-2">
-              <button
+              <Button variant="plain"
                 type="button"
                 class="flex items-center gap-1.5 rounded px-2.5 py-1 text-xs transition-colors"
                 :class="activeTab === 'terminal' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
@@ -549,8 +549,8 @@ onUnmounted(cleanup)
               >
                 <TerminalSquare class="size-3.5" />
                 {{ t('ssh.tabTerminal') }}
-              </button>
-              <button
+              </Button>
+              <Button variant="plain"
                 type="button"
                 class="flex items-center gap-1.5 rounded px-2.5 py-1 text-xs transition-colors"
                 :class="activeTab === 'files' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
@@ -558,7 +558,7 @@ onUnmounted(cleanup)
               >
                 <Folder class="size-3.5" />
                 {{ t('ssh.tabFiles') }}
-              </button>
+              </Button>
             </div>
           </div>
           <DialogClose as-child>

@@ -433,7 +433,7 @@ onUnmounted(() => {
           <div class="rounded-lg border p-3.5 space-y-2">
             <Label>{{ t('dockerConfig.cgroupDriver') }}</Label>
             <div class="inline-flex rounded-md border p-0.5 bg-muted/40">
-              <button
+              <Button variant="plain"
                 type="button"
                 class="px-3 py-1 rounded text-xs font-medium transition-colors cursor-pointer"
                 :class="formData.cgroupDriver === 'cgroupfs'
@@ -442,8 +442,8 @@ onUnmounted(() => {
                 @click="formData.cgroupDriver = 'cgroupfs'"
               >
                 cgroupfs
-              </button>
-              <button
+              </Button>
+              <Button variant="plain"
                 type="button"
                 class="px-3 py-1 rounded text-xs font-medium transition-colors cursor-pointer"
                 :class="formData.cgroupDriver === 'systemd'
@@ -452,7 +452,7 @@ onUnmounted(() => {
                 @click="formData.cgroupDriver = 'systemd'"
               >
                 systemd
-              </button>
+              </Button>
             </div>
             <p class="text-xs text-muted-foreground">{{ t('dockerConfig.cgroupDriverHelp') }}</p>
           </div>

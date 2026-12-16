@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { Eye, EyeOff, Loader2, Plus, Trash2 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
+import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { containerApi } from '../api'
 import type { ContainerConfig } from '../types'
@@ -9,6 +10,8 @@ import { buildSaveRequest, makeDraft, mergeEnv, planChanges, type ConfigDraft } 
 import RecreateContainerDialog from './RecreateContainerDialog.vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Checkbox } from '@/components/ui/checkbox'
+import { EditableSelect, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
@@ -18,8 +21,10 @@ const props = defineProps<{ visible: boolean; containerId: string; containerName
 const emit = defineEmits<{ 'update:visible': [value: boolean]; updated: [] }>()
 const { t } = useI18n()
 const toast = useToast()
+const { confirm } = useConfirm()
 const tabs = ['config.basicInfo', 'config.network', 'config.storage', 'container.envVars',
   'config.resources', 'config.security', 'config.command']
+const restartPolicies = { no: 'no', always: 'always', 'on-failure': 'onFailure', 'unless-stopped': 'unlessStopped' }
 const config = ref<ContainerConfig>()
 const draft = ref<ConfigDraft>()
 const reviewingChanges = ref(false)
@@ -53,9 +58,13 @@ watch(() => [props.visible, props.containerId] as const, async ([open, id], _, o
   }
 }, { immediate: true })
 
-function close() {
+async function close() {
   if (saving.value || reviewingChanges.value) return
-  if ((changed.value || error.value) && !window.confirm(t('config.discard'))) return
+  if (changed.value || error.value) {
+    const current = draft.value
+    const discard = await confirm({ description: t('config.discard'), destructive: true })
+    if (!discard || current !== draft.value) return
+  }
   emit('update:visible', false)
 }
 
@@ -137,13 +146,12 @@ async function submitChanges() {
               </dl>
             </TabsContent>
             <TabsContent value="config.network">
-              <label>{{ t('config.networkMode') }}
-                <Input v-model="draft.network" list="config-network-modes" />
-                <datalist id="config-network-modes">
-                  <option v-for="mode in ['bridge', 'host', 'none', 'default']" :key="mode" :value="mode" />
-                </datalist>
+              <div class="field">
+                <label for="config-network">{{ t('config.networkMode') }}</label>
+                <EditableSelect id="config-network" v-model="draft.network" :label="t('config.networkMode')"
+                  :options="['bridge', 'host', 'none', 'default']" :disabled="saving" />
                 <span class="hint">{{ t('config.networkHint') }}</span>
-              </label>
+              </div>
               <div class="flex items-center justify-between">
                 <strong>{{ t('container.ports') }}</strong>
                 <Button size="sm" variant="outline" @click="draft.ports.push({ hostIP: '', host: '', container: '', protocol: 'tcp' })">
@@ -155,7 +163,17 @@ async function submitChanges() {
                 <label>{{ t('container.hostPort') }}<Input v-model="p.host" inputmode="numeric" placeholder="8080" /></label>
                 <label>{{ t('container.containerPort') }}<Input v-model="p.container" inputmode="numeric" placeholder="80" /></label>
                 <div class="col-span-1 flex items-end gap-1 sm:contents">
-                  <label class="grow">{{ t('config.protocol') }}<select v-model="p.protocol"><option v-for="proto in ['tcp','udp','sctp']" :key="proto" :value="proto">{{ proto.toUpperCase() }}</option></select></label>
+                  <div class="field grow">
+                    <label :for="'config-protocol-' + i">{{ t('config.protocol') }}</label>
+                    <Select v-model="p.protocol" :disabled="saving">
+                      <SelectTrigger :id="'config-protocol-' + i" class="w-full bg-background"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem v-for="proto in ['tcp', 'udp', 'sctp']" :key="proto" :value="proto">
+                          {{ proto.toUpperCase() }}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
                   <Button variant="ghost" size="icon" :aria-label="t('common.delete')" @click="draft.ports.splice(i, 1)"><Trash2 /></Button>
                 </div>
               </div>
@@ -173,7 +191,11 @@ async function submitChanges() {
               <div v-for="(v, i) in draft.volumes" :key="i" class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_1fr_auto_auto]">
                 <label>{{ t('config.volumeSource') }}<Input v-model="v.host" placeholder="/srv/data" /></label>
                 <label>{{ t('container.containerPath') }}<Input v-model="v.container" placeholder="/data" /></label>
-                <label class="flex h-9 flex-row items-center"><input type="checkbox" v-model="v.mode" true-value="ro" false-value="rw" />{{ t('config.readOnly') }}</label>
+                <label class="read-only">
+                  <Checkbox :model-value="v.mode === 'ro'" :disabled="saving"
+                    @update:model-value="checked => v.mode = checked === true ? 'ro' : 'rw'" />
+                  {{ t('config.readOnly') }}
+                </label>
                 <Button class="justify-self-end" variant="ghost" size="icon" :aria-label="t('common.delete')" @click="draft.volumes.splice(i, 1)"><Trash2 /></Button>
               </div>
               <dl><div><dt>{{ t('config.workingDir') }}</dt><dd>{{ draft.workingDir || '/' }}</dd></div>
@@ -207,13 +229,17 @@ async function submitChanges() {
                 <label>{{ t('config.cpus') }} ({{ t('config.cores') }})<Input type="number" v-model="draft.cpus" min="0" step="0.01" /></label>
               </div>
               <p class="hint">{{ t('config.zero') }}</p>
-              <label>{{ t('container.restartPolicy') }}
-                <select v-model="draft.restart">
-                  <option v-for="(key, value) in { no: 'no', always: 'always', 'on-failure': 'onFailure', 'unless-stopped': 'unlessStopped' }" :key="value" :value="value">
-                    {{ t('container.restartPolicies.' + key) }} ({{ value }})
-                  </option>
-                </select>
-              </label>
+              <div class="field">
+                <label for="config-restart">{{ t('container.restartPolicy') }}</label>
+                <Select v-model="draft.restart" :disabled="saving">
+                  <SelectTrigger id="config-restart" class="w-full bg-background"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem v-for="(key, value) in restartPolicies" :key="value" :value="value">
+                      {{ t('container.restartPolicies.' + key) }} ({{ value }})
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
               <dl class="sm:grid-cols-3">
                 <div><dt>{{ t('config.cpuShares') }}</dt><dd>{{ config.cpuShares || '—' }}</dd></div>
                 <div><dt>{{ t('config.pidsLimit') }}</dt><dd>{{ (config.pidsLimit ?? 0) > 0 ? config.pidsLimit : t('config.unlimited') }}</dd></div>
@@ -255,9 +281,8 @@ async function submitChanges() {
 <style scoped>
 @reference "../../../styles/index.css";
 [data-slot="tabs-content"] { @apply space-y-4; }
-label { @apply flex min-w-0 flex-col gap-1.5 text-sm font-medium; }
-label:has([type="checkbox"]) { @apply flex-row; }
-select { @apply h-9 w-full rounded-md border bg-background px-2 text-sm font-normal shadow-xs; }
+label, .field { @apply flex min-w-0 flex-col gap-1.5 text-sm font-medium; }
+label.read-only { @apply h-9 flex-row items-center; }
 dl { @apply grid gap-3 border-t pt-4 text-sm sm:grid-cols-2; }
 dt, .hint { @apply text-xs font-normal leading-relaxed text-muted-foreground; }
 dd { @apply mt-1 break-all; }

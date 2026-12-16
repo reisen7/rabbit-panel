@@ -5,6 +5,7 @@ import { AlertTriangle, ChevronDown, ChevronUp, Loader2, Save, Search, Upload, X
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { Button } from '@/components/ui/button'
+import { FilePicker, Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 
 const { t } = useI18n()
@@ -24,12 +25,13 @@ const emit = defineEmits<{
 
 const localContent = ref('')
 const originalContent = ref('')
-const fileInputRef = ref<HTMLInputElement>()
+const filePicker = ref<InstanceType<typeof FilePicker>>()
 
 const findOpen = ref(false)
 const query = ref('')
 const matchIndex = ref(0)
-const findInput = ref<HTMLInputElement>()
+const findField = ref<InstanceType<typeof Input>>()
+const findInput = computed(() => findField.value?.$el as HTMLInputElement | undefined)
 const editor = ref<InstanceType<typeof Textarea>>()
 const textarea = computed(() => editor.value?.$el as HTMLTextAreaElement | undefined)
 const highlight = ref<HTMLDivElement>()
@@ -151,14 +153,10 @@ function handleSave() {
 }
 
 function triggerUpload() {
-  fileInputRef.value?.click()
+  filePicker.value?.open()
 }
 
-function handleFileSelect(event: Event) {
-  const target = event.target as HTMLInputElement
-  const file = target.files?.[0]
-  if (!file) return
-
+function handleFileSelect(file: File) {
   const project = props.projectName
   const reader = new FileReader()
   reader.onload = (e) => {
@@ -174,7 +172,6 @@ function handleFileSelect(event: Event) {
     toast.error(t('compose.uploadFailed'))
   }
   reader.readAsText(file)
-  target.value = ''
 }
 
 defineExpose({
@@ -226,13 +223,7 @@ defineExpose({
         <Search />
         {{ t('common.search') }}
       </Button>
-      <input
-        ref="fileInputRef"
-        type="file"
-        accept=".yml,.yaml"
-        class="hidden"
-        @change="handleFileSelect"
-      />
+      <FilePicker ref="filePicker" accept=".yml,.yaml" @select="handleFileSelect" />
       <span v-if="hasChanges" class="inline-flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
         <AlertTriangle class="size-3.5" />
         {{ t('compose.unsavedChanges') }}
@@ -242,14 +233,14 @@ defineExpose({
     <div v-if="findOpen" role="search" class="flex items-center gap-1 px-3 py-2 border-b bg-muted/30">
       <div class="flex flex-1 min-w-0 items-center gap-2 h-8 rounded-md border border-input bg-background px-2.5 focus-within:ring-2 focus-within:ring-ring/50">
         <Search class="size-3.5 shrink-0 text-muted-foreground" />
-        <input
-          ref="findInput"
+        <Input
+          ref="findField"
           v-model="query"
           :placeholder="t('compose.findInFile')"
           :aria-label="t('compose.findInFile')"
           autocomplete="off"
           spellcheck="false"
-          class="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+          class="h-full flex-1 border-0 bg-transparent p-0 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
         />
         <span v-if="query" role="status" class="shrink-0 text-xs tabular-nums" :class="matches.length ? 'text-muted-foreground' : 'text-destructive'">
           {{ matches.length ? `${matchIndex + 1} / ${matches.length}` : t('compose.noMatches') }}

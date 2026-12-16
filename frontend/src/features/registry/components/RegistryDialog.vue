@@ -175,14 +175,14 @@ async function handleSubmit() {
               :placeholder="isEdit ? t('registry.passwordKeep') : 'Optional'"
               class="pr-9"
             />
-            <button
+            <Button variant="plain"
               type="button"
               class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               @click="showPassword = !showPassword"
             >
               <EyeOff v-if="showPassword" class="size-4" />
               <Eye v-else class="size-4" />
-            </button>
+            </Button>
           </div>
         </div>
 

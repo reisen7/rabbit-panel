@@ -504,14 +504,14 @@ onUnmounted(() => {
                 placeholder="sk-..."
                 class="pr-9 font-mono"
               />
-              <button
+              <Button variant="plain"
                 type="button"
                 class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                 @click="showNewKey = !showNewKey"
               >
                 <EyeOff v-if="showNewKey" class="size-4" />
                 <Eye v-else class="size-4" />
-              </button>
+              </Button>
             </div>
           </div>
           <DialogFooter class="gap-2">

@@ -217,22 +217,22 @@ const deployApp = (app: CatalogApp) => {
                 class="h-7 w-28 text-xs"
               />
               <div class="flex flex-1 rounded-md border p-0.5 text-xs">
-                <button
+                <Button variant="plain"
                   type="button"
                   class="flex-1 rounded px-2 py-1 transition-colors"
                   :class="store.source === 'mirror' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'"
                   @click="store.source = 'mirror'"
                 >
                   {{ t('imageSearch.sourceMirror') }}
-                </button>
-                <button
+                </Button>
+                <Button variant="plain"
                   type="button"
                   class="flex-1 rounded px-2 py-1 transition-colors"
                   :class="store.source === 'origin' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'"
                   @click="store.source = 'origin'"
                 >
                   {{ t('imageSearch.sourceOrigin') }}
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -323,22 +323,22 @@ const deployApp = (app: CatalogApp) => {
                 class="h-8 flex-1 text-sm"
               />
               <div class="flex w-36 shrink-0 rounded-md border p-0.5 text-xs">
-                <button
+                <Button variant="plain"
                   type="button"
                   class="flex-1 rounded px-2 py-1 transition-colors"
                   :class="store.source === 'mirror' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'"
                   @click="store.source = 'mirror'"
                 >
                   {{ t('imageSearch.sourceMirror') }}
-                </button>
-                <button
+                </Button>
+                <Button variant="plain"
                   type="button"
                   class="flex-1 rounded px-2 py-1 transition-colors"
                   :class="store.source === 'origin' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'"
                   @click="store.source = 'origin'"
                 >
                   {{ t('imageSearch.sourceOrigin') }}
-                </button>
+                </Button>
               </div>
             </div>
             <div class="flex flex-wrap items-center gap-1.5 px-3 pt-2">

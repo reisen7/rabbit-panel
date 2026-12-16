@@ -23,7 +23,7 @@ import { sshApi, type SshConnParams } from '../sshApi'
 import type { FileInfo } from '@/types'
 import LoadingOverlay from '@/components/common/LoadingOverlay.vue'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { FilePicker, Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -67,7 +67,7 @@ const creating = ref(false)
 const renameTarget = ref<FileInfo | null>(null)
 const renameValue = ref('')
 const renaming = ref(false)
-const fileInputRef = ref<HTMLInputElement | null>(null)
+const filePicker = ref<InstanceType<typeof FilePicker>>()
 const uploading = ref(false)
 const downloadingPath = ref<string | null>(null)
 
@@ -239,17 +239,12 @@ async function handleSaveEdit() {
 }
 
 function triggerUpload() {
-  fileInputRef.value?.click()
+  filePicker.value?.open()
 }
 
-async function handleFileSelect(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
-
+async function handleFileSelect(file: File) {
   if (file.size > MAX_UPLOAD_SIZE) {
     toast.error(t('file.fileTooLarge'))
-    input.value = ''
     return
   }
 
@@ -268,7 +263,6 @@ async function handleFileSelect(event: Event) {
     // Error handled by interceptor
   } finally {
     uploading.value = false
-    input.value = ''
   }
 }
 
@@ -355,7 +349,7 @@ watch(
         <nav class="flex flex-wrap items-center gap-1 text-sm min-w-0">
           <template v-for="(segment, index) in pathSegments" :key="index">
             <ChevronRight v-if="index > 0" class="size-3.5 text-muted-foreground shrink-0" />
-            <button
+            <Button variant="plain"
               type="button"
               class="rounded px-1.5 py-0.5 text-xs font-mono transition-colors"
               :class="index < pathSegments.length - 1
@@ -364,7 +358,7 @@ watch(
               @click="navigateToSegment(index)"
             >
               {{ segment || '/' }}
-            </button>
+            </Button>
           </template>
         </nav>
 
@@ -381,7 +375,7 @@ watch(
             <Upload v-else />
             {{ t('file.upload') }}
           </Button>
-          <input ref="fileInputRef" type="file" class="hidden" @change="handleFileSelect" />
+          <FilePicker ref="filePicker" @select="handleFileSelect" />
         </div>
       </div>
 
@@ -418,14 +412,14 @@ watch(
                 </span>
               </TableCell>
               <TableCell>
-                <button
+                <Button variant="plain"
                   type="button"
                   class="text-left font-medium hover:underline"
                   :class="row.is_dir ? 'text-primary' : 'text-foreground'"
                   @click="handleFileClick(row)"
                 >
                   {{ row.name }}
-                </button>
+                </Button>
               </TableCell>
               <TableCell class="text-xs tabular-nums text-muted-foreground">
                 {{ row.is_dir ? '-' : formatSize(row.size) }}
