@@ -193,6 +193,8 @@ export default {
     cpu: 'CPU',
     memory: '内存',
     disk: '磁盘',
+    statsStale: '监控数据可能已过期 · 上次更新 {time}',
+    statsUnavailable: '监控数据暂不可用，正在重试',
     serverTime: '服务器时间',
     usage: '使用率',
   },

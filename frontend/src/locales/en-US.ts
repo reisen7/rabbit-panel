@@ -193,6 +193,8 @@ export default {
     cpu: 'CPU',
     memory: 'Memory',
     disk: 'Disk',
+    statsStale: 'Metrics may be stale · Last updated {time}',
+    statsUnavailable: 'Metrics unavailable. Retrying…',
     serverTime: 'Server Time',
     usage: 'Usage',
   },

@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted } from 'vue'
 import { useSystemStore } from '../store'
 import { useI18n } from '@/composables/useI18n'
+import StatsNotice from './StatsNotice.vue'
 import { Progress } from '@/components/ui/progress'
 
 const systemStore = useSystemStore()
@@ -24,6 +25,7 @@ function getProgressClass(percent: number): string {
 
 <template>
   <div class="hidden md:flex items-center gap-3 xl:gap-4 2xl:gap-5 shrink-0">
+    <StatsNotice />
     <!-- CPU -->
     <div class="flex items-center gap-1.5 shrink-0">
       <span class="text-xs text-muted-foreground whitespace-nowrap">{{ t('system.cpu') }}</span>
@@ -64,7 +66,7 @@ function getProgressClass(percent: number): string {
     </div>
 
     <!-- Server Time (shown only on 2xl wide screens, never wraps) -->
-    <div class="hidden 2xl:flex items-center gap-1.5 pl-3 border-l border-border shrink-0 whitespace-nowrap">
+    <div v-if="!systemStore.error" class="hidden 2xl:flex items-center gap-1.5 pl-3 border-l border-border shrink-0 whitespace-nowrap">
       <span class="text-xs text-muted-foreground whitespace-nowrap">{{ t('system.serverTime') }}</span>
       <span class="text-xs font-medium font-mono tabular-nums text-foreground whitespace-nowrap">
         {{ systemStore.stats.time || '--:--:--' }}

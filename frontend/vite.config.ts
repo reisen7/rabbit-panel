@@ -54,6 +54,7 @@ export default defineConfig({
         manualChunks: {
           'vue-vendor': ['vue', 'vue-router', 'pinia'],
           'ui-vendor': ['reka-ui', 'lucide-vue-next', 'vue-sonner'],
+          'chart-core': ['echarts/core'],
           'xterm': ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-web-links'],
         },
         // 优化资源文件命名

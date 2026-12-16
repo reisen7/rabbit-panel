@@ -44,9 +44,9 @@ export const useSystemStore = defineStore('system', () => {
     controller = new AbortController()
     const { signal } = controller
     loading.value = true
-    error.value = null
     inFlight = systemApi.stats(signal).then(sample => {
       if (signal.aborted) return
+      error.value = null
       history.value = [...history.value, sample].slice(-MAX_SAMPLES)
     }).catch(e => {
       if (!signal.aborted) error.value = e instanceof Error ? e.message : 'Failed to fetch system stats'

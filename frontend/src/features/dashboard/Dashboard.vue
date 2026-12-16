@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Container, Cpu, HardDrive, MemoryStick } from 'lucide-vue-next'
-import * as echarts from 'echarts'
+import * as echarts from './charts'
+import StatsNotice from './components/StatsNotice.vue'
 import { useSystemStore } from './store'
 import { useContainerStore } from '@/features/container/store'
 import { useTheme } from '@/composables/useTheme'
@@ -276,6 +277,7 @@ watch(theme, () => {
   <div class="space-y-5">
     <UpdateBanner @open-dialog="showUpdateDialog = true" />
 
+    <StatsNotice />
     <!-- KPI Cards -->
     <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
       <Card class="gap-3 py-5">

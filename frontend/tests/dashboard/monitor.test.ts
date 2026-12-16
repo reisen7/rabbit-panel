@@ -130,3 +130,42 @@ describe('node-specific system statistics', () => {
     expect(store.error).toBeTruthy()
   })
 })
+
+it('marks old readings until a retry succeeds and distinguishes a missing first sample', async () => {
+  get.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(sample(37))
+    .mockRejectedValueOnce(new Error('offline'))
+  const wrapper = mount(SystemMonitor)
+  const store = useSystemStore()
+  try {
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).not.toContain('12:30:15')
+    await store.fetchStats()
+    await flushPromises()
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    await store.fetchStats()
+    await flushPromises()
+    expect(wrapper.text()).toContain('37.0%')
+    expect(wrapper.get('[role="status"]').text()).toContain('12:30:15')
+    get.mockResolvedValueOnce(sample(21))
+    const retry = store.fetchStats()
+    expect(store.error).toBeTruthy()
+    await retry
+    await flushPromises()
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('21.0%')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('aborts a pending request only when the last subscriber leaves', async () => {
+  get.mockImplementationOnce(() => new Promise(() => {}))
+  const store = useSystemStore()
+  store.startPolling()
+  store.startPolling()
+  const signal = get.mock.calls[0][1]?.signal
+  store.stopPolling()
+  expect(signal?.aborted).toBe(false)
+  store.stopPolling()
+  expect(signal?.aborted).toBe(true)
+})

@@ -12,7 +12,7 @@ const charts = vi.hoisted(() => ({
   init: vi.fn(() => ({ setOption: vi.fn(), clear: vi.fn(), dispose: vi.fn(), resize: vi.fn() })),
   graphic: { LinearGradient: class {} },
 }))
-vi.mock('echarts', () => charts)
+vi.mock('@/features/dashboard/charts', () => charts)
 vi.mock('@/features/update/components/UpdateBanner.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/features/update/components/UpdateDialog.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/features/dashboard/components/NodeTopologyCard.vue', () => ({ default: { template: '<div />' } }))
