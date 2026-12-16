@@ -62,7 +62,8 @@ export const composeApi = {
    * @param content File content
    */
   async saveFile(project: string, content: string): Promise<void> {
-    await request.post('/compose/save', { project, content })
+    const { data } = await request.post<{ status: string }>('/compose/save', { project, content })
+    if (data?.status !== 'success') throw new Error('Missing Compose save confirmation')
   },
 
   /**

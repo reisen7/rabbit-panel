@@ -14,6 +14,7 @@ const props = defineProps<{
   projectName: string | null
   content: string
   loading?: boolean
+  saving?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -23,7 +24,6 @@ const emit = defineEmits<{
 
 const localContent = ref('')
 const originalContent = ref('')
-const saving = ref(false)
 const fileInputRef = ref<HTMLInputElement>()
 
 const findOpen = ref(false)
@@ -130,41 +130,24 @@ const lineCount = computed(() => {
   return localContent.value.split('\n').length
 })
 
-watch(
-  () => props.content,
-  (newContent) => {
-    localContent.value = newContent
-    originalContent.value = newContent
-  },
-  { immediate: true }
-)
+// Only the confirmed content from the parent advances the saved baseline.
+watch([() => props.projectName, () => props.content], ([, content]) => {
+  localContent.value = content
+  originalContent.value = content
+}, { immediate: true })
 
-watch(
-  () => props.projectName,
-  () => {
-    findOpen.value = false
-    query.value = ''
-    if (!props.projectName) {
-      localContent.value = ''
-      originalContent.value = ''
-    }
-  }
-)
+watch(() => props.projectName, () => {
+  findOpen.value = false
+  query.value = ''
+})
 
 function handleInput() {
   emit('change', localContent.value)
 }
 
-async function handleSave() {
-  if (!hasChanges.value || !props.projectName) return
-
-  try {
-    saving.value = true
-    emit('save', localContent.value)
-    originalContent.value = localContent.value
-  } finally {
-    saving.value = false
-  }
+function handleSave() {
+  if (!hasChanges.value || !props.projectName || props.saving || props.loading) return
+  emit('save', localContent.value)
 }
 
 function triggerUpload() {
@@ -176,8 +159,10 @@ function handleFileSelect(event: Event) {
   const file = target.files?.[0]
   if (!file) return
 
+  const project = props.projectName
   const reader = new FileReader()
   reader.onload = (e) => {
+    if (project !== props.projectName || props.loading || props.saving) return
     const content = e.target?.result as string
     if (content) {
       localContent.value = content
@@ -213,7 +198,7 @@ defineExpose({
     <div class="flex flex-wrap items-center gap-2.5 px-3 py-2.5 border-b bg-card">
       <Button
         size="sm"
-        :disabled="!hasChanges || !projectName || saving"
+        :disabled="!hasChanges || !projectName || saving || loading"
         @click="handleSave"
       >
         <Loader2 v-if="saving" class="animate-spin" />
@@ -223,7 +208,7 @@ defineExpose({
       <Button
         size="sm"
         variant="outline"
-        :disabled="!projectName"
+        :disabled="!projectName || loading || saving"
         @click="triggerUpload"
       >
         <Upload />
@@ -300,7 +285,7 @@ defineExpose({
         ref="editor"
         v-model="localContent"
         :placeholder="t('compose.editorPlaceholder')"
-        :disabled="!projectName || loading"
+        :disabled="!projectName || loading || saving"
         :class="[textStyle, 'min-h-0 h-full resize-none']"
         @input="handleInput"
         @scroll="syncScroll"

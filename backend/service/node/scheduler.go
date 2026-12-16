@@ -76,8 +76,9 @@ func (s *Scheduler) createLocalContainer(ctx context.Context, req *model.Schedul
 		if pullErr != nil {
 			return nil, pullErr
 		}
-		defer reader.Close()
-		_, _ = bytes.NewBuffer(nil).ReadFrom(reader)
+		if err := dockerrepo.ConsumeImagePull(reader, nil); err != nil {
+			return nil, fmt.Errorf("拉取镜像失败: %w", err)
+		}
 	}
 
 	containerConfig := &container.Config{

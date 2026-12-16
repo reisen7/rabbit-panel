@@ -2,9 +2,7 @@ package container
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os/exec"
 	"strings"
@@ -14,6 +12,7 @@ import (
 	"github.com/docker/go-connections/nat"
 	"github.com/gin-gonic/gin"
 
+	dockerrepo "rabbit-panel/repository/docker"
 	"rabbit-panel/router/stream"
 )
 
@@ -57,8 +56,10 @@ func (r *handlers) handleContainerRun(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("拉取镜像失败: %v", err)})
 			return
 		}
-		_, _ = io.Copy(io.Discard, reader)
-		_ = reader.Close()
+		if err := dockerrepo.ConsumeImagePull(reader, nil); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("拉取镜像失败: %v", err)})
+			return
+		}
 	}
 
 	// Build container config
@@ -177,32 +178,7 @@ func (r *handlers) handleContainerRunStream(c *gin.Context) {
 			sendError(fmt.Sprintf("拉取镜像失败: %v", err))
 			return
 		}
-		pullErr := func() error {
-			defer reader.Close()
-			decoder := json.NewDecoder(reader)
-			for {
-				var status struct {
-					Status   string `json:"status"`
-					Progress string `json:"progress"`
-					ID       string `json:"id"`
-					Error    string `json:"error"`
-				}
-				if err := decoder.Decode(&status); err != nil {
-					if err == io.EOF {
-						return nil
-					}
-					return err
-				}
-				if status.Error != "" {
-					return fmt.Errorf("%s", status.Error)
-				}
-				if status.Progress != "" {
-					sendLog(fmt.Sprintf("%s: %s %s", status.ID, status.Status, status.Progress))
-				} else if status.Status != "" {
-					sendLog(status.Status)
-				}
-			}
-		}()
+		pullErr := dockerrepo.ConsumeImagePull(reader, sendLog)
 		if pullErr != nil {
 			sendError(fmt.Sprintf("拉取镜像失败: %v", pullErr))
 			return

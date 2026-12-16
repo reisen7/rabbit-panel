@@ -1,13 +1,19 @@
-import request from '@/utils/request'
-import { handleUnauthorized } from '@/utils/request'
+import request, { handleUnauthorized } from '@/utils/request'
 import { targetNodeHeaders, withTargetNode } from '@/features/node/targetNode'
-import { consumeSSEStream, isAbortError } from '@/utils/sse'
+import { consumeSSEStream } from '@/utils/sse'
 import type { ImageInfo } from './types'
 
-/**
- * Image API service
- * Handles image CRUD operations and build functionality
- */
+export interface BuildMessage {
+  type: string
+  message: string
+}
+
+interface BuildRequest {
+  imageName: string
+  tag: string
+  dockerfile: string
+}
+
 export const imageApi = {
   /**
    * Get list of all images
@@ -35,75 +41,40 @@ export const imageApi = {
    * @param name Full image reference, e.g. docker.1ms.run/library/php:latest
    */
   async pull(name: string): Promise<void> {
-    await request.post('/images/pull', { name }, { timeout: 10 * 60 * 1000, suppressErrorMessage: true })
+    const { data } = await request.post<{ status: string }>('/images/pull', { name }, {
+      timeout: 10 * 60 * 1000,
+      suppressErrorMessage: true,
+    })
+    if (data?.status !== 'success') throw new Error('Missing image pull confirmation')
   },
 
-  /**
-   * Build an image from Dockerfile content using SSE stream
-   * @param imageName Image name
-   * @param tag Image tag
-   * @param dockerfile Dockerfile content
-   * @param onMessage Callback for each build message
-   * @param onError Callback for errors
-   * @param onComplete Callback when build completes
-   */
+  // An HTTP 200 opens the stream; only an explicit success event confirms the build.
   async build(
-    imageName: string,
-    tag: string,
-    dockerfile: string,
-    onMessage: (data: { type: string; message?: string; error?: string }) => void,
-    onError: (error: string) => void,
-    onComplete: () => void,
-    signal?: AbortSignal
+    input: BuildRequest,
+    onMessage: (message: BuildMessage) => void,
+    signal: AbortSignal
   ): Promise<void> {
-    try {
-      const response = await fetch('/api/images/build', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...targetNodeHeaders(),
-        },
-        body: JSON.stringify({
-          image_name: imageName,
-          tag,
-          dockerfile,
-        }),
-        signal,
-      })
+    const response = await fetch('/api/images/build', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...targetNodeHeaders() },
+      body: JSON.stringify({ image_name: input.imageName, tag: input.tag, dockerfile: input.dockerfile }),
+      signal,
+    })
+    if (response.status === 401) handleUnauthorized()
+    if (!response.ok) throw new Error(await response.text() || response.statusText)
+    if (!response.body) throw new Error('Missing build response')
 
-      if (response.status === 401) {
-        handleUnauthorized()
-        return
+    let succeeded = false
+    await consumeSSEStream(response.body, ({ data }) => {
+      const event = JSON.parse(data) as Partial<BuildMessage> & { error?: string }
+      if (event.type === 'error' || event.error) {
+        throw new Error(event.error || event.message || 'Docker build failed')
       }
-      if (!response.ok) {
-        const text = await response.text()
-        onError(text || 'Build request failed')
-        return
-      }
-
-      if (!response.body) {
-        onError('No response body')
-        return
-      }
-
-      await consumeSSEStream(
-        response.body,
-        ({ data }) => {
-          try {
-            const parsed = JSON.parse(data) as { type: string; message?: string; error?: string }
-            onMessage(parsed)
-          } catch {
-            // Ignore parse errors
-          }
-        },
-        signal
-      )
-
-      onComplete()
-    } catch (error) {
-      if (isAbortError(error)) return
-      onError(error instanceof Error ? error.message : 'Unknown error')
-    }
+      if (event.type === 'success') succeeded = true
+      if (event.message) onMessage({ type: event.type || 'log', message: event.message })
+    }, signal)
+    signal.throwIfAborted()
+    if (!succeeded) throw new Error('Build stream ended without a result')
   },
 
   /**

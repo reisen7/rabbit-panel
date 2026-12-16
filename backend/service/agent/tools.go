@@ -15,6 +15,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/volume"
 
+	dockerrepo "rabbit-panel/repository/docker"
 	filerepo "rabbit-panel/repository/file"
 	"rabbit-panel/tool"
 )
@@ -275,8 +276,9 @@ func (s *Service) executeLocalTool(ctx context.Context, name string, cleanArgs [
 		if err != nil {
 			return fmt.Sprintf("❌ Error pulling: %v", err)
 		}
-		defer out.Close()
-		_, _ = io.Copy(io.Discard, out)
+		if err := dockerrepo.ConsumeImagePull(out, nil); err != nil {
+			return fmt.Sprintf("❌ Error pulling: %v", err)
+		}
 		return fmt.Sprintf("✅ Image %s pulled successfully.", arg1)
 
 	case "delete_image":

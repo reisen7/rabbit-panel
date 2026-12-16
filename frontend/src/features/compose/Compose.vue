@@ -57,6 +57,7 @@ const {
   selectedProject,
   fileContent,
   fileLoading,
+  fileSaving,
   actionLoading,
   actionOutput,
   currentProject,
@@ -113,7 +114,7 @@ async function handleRefresh() {
 }
 
 async function handleSelectProject(name: string) {
-  if (selectedProject.value === name) return
+  if (fileSaving.value || selectedProject.value === name) return
   if (editorRef.value?.hasChanges) {
     const ok = await confirm({
       title: t('common.warning'),
@@ -191,6 +192,7 @@ async function openEditorDialog() {
 }
 
 async function onEditorDialogOpenChange(open: boolean) {
+  if (!open && fileSaving.value) return
   if (!open && dialogEditorRef.value?.hasChanges) {
     const ok = await confirm({
       title: t('common.warning'),
@@ -207,8 +209,8 @@ async function handleSaveFile(content: string) {
   if (!selectedProject.value) return
 
   try {
-    await composeStore.saveFileContent(selectedProject.value, content)
-    toast.success(t('compose.saveSuccess'))
+    const saved = await composeStore.saveFileContent(selectedProject.value, content)
+    if (saved) toast.success(t('compose.saveSuccess'))
   } catch (error) {
     toast.error(error instanceof Error ? error.message : t('compose.saveFailed'))
   }
@@ -250,6 +252,7 @@ watch(searchQuery, () => {
 })
 
 useNodeRefresh(async () => {
+  showEditorDialog.value = false
   composeStore.selectProject(null)
   await composeStore.fetchProjects()
 })
@@ -266,7 +269,7 @@ onMounted(async () => {
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
       <h2 class="text-xl font-semibold tracking-tight">{{ t('compose.title') }}</h2>
       <div class="flex flex-wrap items-center gap-2">
-        <Button @click="showCreateDialog = true">
+        <Button :disabled="fileSaving" @click="showCreateDialog = true">
           <Plus />
           {{ t('compose.create') }}
         </Button>
@@ -314,6 +317,7 @@ onMounted(async () => {
               variant="ghost"
               size="icon-sm"
               class="text-destructive hover:text-destructive opacity-80 group-hover:opacity-100 shrink-0"
+              :disabled="fileSaving"
               @click.stop="handleDeleteProject(project.name)"
             >
               <Trash2 class="size-3.5" />
@@ -424,6 +428,7 @@ onMounted(async () => {
                 size="icon-sm"
                 class="ml-auto"
                 :title="t('compose.editorExpand')"
+                :disabled="fileSaving || fileLoading"
                 @click="openEditorDialog"
               >
                 <Maximize2 class="size-3.5" />
@@ -434,6 +439,7 @@ onMounted(async () => {
               :project-name="selectedProject"
               :content="fileContent"
               :loading="fileLoading"
+              :saving="fileSaving"
               @save="handleSaveFile"
               @change="handleFileChange"
             />
@@ -499,6 +505,7 @@ onMounted(async () => {
             :project-name="selectedProject"
             :content="fileContent"
             :loading="fileLoading"
+            :saving="fileSaving"
             @save="handleSaveFile"
           />
         </div>

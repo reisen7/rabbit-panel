@@ -3,12 +3,13 @@ import { ref, reactive, computed, watch, nextTick, onUnmounted } from 'vue'
 import { Loader2 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
-import { imageApi } from '../api'
+import { imageApi, type BuildMessage } from '../api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -52,7 +53,7 @@ const errors = reactive({
 const building = ref(false)
 const buildSuccess = ref(false)
 const buildError = ref(false)
-const buildLogs = ref<Array<{ type: string; message: string }>>([])
+const buildLogs = ref<BuildMessage[]>([])
 const logsContainer = ref<HTMLElement>()
 
 const dockerfilePlaceholder = `FROM node:18-alpine
@@ -108,9 +109,7 @@ onUnmounted(() => {
 })
 
 async function handleBuild() {
-  if (!validate()) return
-
-  buildController?.abort()
+  if (building.value || !validate()) return
   const controller = new AbortController()
   buildController = controller
   building.value = true
@@ -120,48 +119,22 @@ async function handleBuild() {
 
   try {
     await imageApi.build(
-      form.name.trim(),
-      form.tag.trim(),
-      form.dockerfile,
-      (data) => {
-        if (data.message) {
-          buildLogs.value.push({
-            type: data.type || 'info',
-            message: data.message,
-          })
-        }
-        if (data.error) {
-          buildLogs.value.push({
-            type: 'error',
-            message: data.error,
-          })
-          buildError.value = true
-        }
-      },
-      (error) => {
-        buildLogs.value.push({
-          type: 'error',
-          message: error,
-        })
-        buildError.value = true
-        building.value = false
-        toast.error(t('image.buildFailed'))
-      },
-      () => {
-        building.value = false
-        if (!buildError.value) {
-          buildSuccess.value = true
-          toast.success(t('image.buildSuccess'))
-          emit('built')
-        }
-      },
+      { imageName: form.name.trim(), tag: form.tag.trim(), dockerfile: form.dockerfile },
+      entry => buildLogs.value.push(entry),
       controller.signal
     )
-  } catch {
-    building.value = false
+    if (controller.signal.aborted) return
+    buildSuccess.value = true
+    toast.success(t('image.buildSuccess'))
+    emit('built')
+  } catch (error) {
+    if (controller.signal.aborted) return
+    const message = error instanceof Error && error.message ? error.message : t('image.buildFailed')
+    buildLogs.value.push({ type: 'error', message })
     buildError.value = true
     toast.error(t('image.buildFailed'))
   } finally {
+    controller.abort()
     if (buildController === controller) {
       buildController = null
     }
@@ -180,6 +153,7 @@ async function handleBuild() {
     >
       <DialogHeader>
         <DialogTitle>{{ t('image.build') }}</DialogTitle>
+        <DialogDescription class="sr-only">{{ t('image.dockerfilePlaceholder') }}</DialogDescription>
       </DialogHeader>
 
       <div class="flex-1 overflow-y-auto space-y-4 pr-1 py-1">

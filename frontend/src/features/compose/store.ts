@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { composeApi } from './api'
 import type { ComposeProject } from './types'
 
@@ -15,6 +15,16 @@ export const useComposeStore = defineStore('compose', () => {
   const selectedProject = ref<string | null>(null)
   const fileContent = ref<string>('')
   const fileLoading = ref(false)
+  const fileSaving = ref(false)
+  let fileVersion = 0
+
+  // Project names can be reused on other nodes. Ignore completions from a previous selection.
+  watch(selectedProject, () => {
+    fileVersion++
+    fileLoading.value = false
+    fileSaving.value = false
+    fileContent.value = ''
+  }, { flush: 'sync' })
   const actionLoading = ref(false)
   const actionOutput = ref<string>('')
 
@@ -98,25 +108,32 @@ export const useComposeStore = defineStore('compose', () => {
    * @param project Project name
    */
   async function loadFileContent(project: string): Promise<void> {
+    if (fileSaving.value || project !== selectedProject.value) return
+    const version = ++fileVersion
+    fileLoading.value = true
     try {
-      fileLoading.value = true
-      fileContent.value = await composeApi.getFile(project)
-    } catch (e) {
-      fileContent.value = ''
-      throw e
+      const content = await composeApi.getFile(project)
+      if (version === fileVersion) fileContent.value = content
     } finally {
-      fileLoading.value = false
+      if (version === fileVersion) fileLoading.value = false
     }
   }
 
-  /**
-   * Save docker-compose.yml file content
-   * @param project Project name
-   * @param content File content
-   */
-  async function saveFileContent(project: string, content: string): Promise<void> {
-    await composeApi.saveFile(project, content)
-    fileContent.value = content
+  async function saveFileContent(project: string, content: string): Promise<boolean> {
+    if (project !== selectedProject.value || fileSaving.value || fileLoading.value) return false
+    const version = fileVersion
+    fileSaving.value = true
+    try {
+      await composeApi.saveFile(project, content)
+      if (version !== fileVersion) return false
+      fileContent.value = content
+      return true
+    } catch (error) {
+      if (version !== fileVersion) return false
+      throw error
+    } finally {
+      if (version === fileVersion) fileSaving.value = false
+    }
   }
 
   /**
@@ -201,6 +218,7 @@ export const useComposeStore = defineStore('compose', () => {
     selectedProject,
     fileContent,
     fileLoading,
+    fileSaving,
     actionLoading,
     actionOutput,
     searchQuery,

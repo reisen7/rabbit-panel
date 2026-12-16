@@ -3,7 +3,6 @@ package docker
 import (
 	"context"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"time"
@@ -77,10 +76,8 @@ func (s *ImageService) PullImage(ctx context.Context, name string, opts types.Im
 	if err != nil {
 		return err
 	}
-	defer reader.Close()
-	_, err = io.Copy(io.Discard, reader)
-	s.cacheRepo.InvalidateImages()
-	return err
+	defer s.cacheRepo.InvalidateImages()
+	return dockerrepo.ConsumeImagePull(reader, nil)
 }
 
 // RemoveImage 删除镜像

@@ -138,9 +138,7 @@ func (s *Service) PullImage(ctx context.Context, image string) error {
 	if err != nil {
 		return err
 	}
-	defer reader.Close()
-	io.Copy(io.Discard, reader)
-	return nil
+	return dockerrepo.ConsumeImagePull(reader, nil)
 }
 
 // convertContainers 转换 Docker 容器类型到模型

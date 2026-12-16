@@ -59,7 +59,7 @@ func TestHandleContainerRunClosesPullReader(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Chdir(t.TempDir())
 
-	body := &trackingReadCloser{Reader: strings.NewReader(`{"status":"Pulling"}`)}
+	body := &trackingReadCloser{Reader: strings.NewReader(`{"status":"Status: Image is up to date for alpine:latest"}`)}
 	app := &config.App{
 		DockerRepo:      &pullTestDocker{pullBody: body},
 		CacheRepo:       cacherepo.New(),
@@ -116,5 +116,27 @@ func TestHandleContainerRunStreamClosesReaderAndStopsOnBadJSON(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("handleContainerRunStream hung (infinite decode loop)")
+	}
+}
+
+func TestContainerRunStopsOnDockerPullError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Chdir(t.TempDir())
+	for _, path := range []string{"/run", "/run/stream"} {
+		t.Run(path, func(t *testing.T) {
+			body := &trackingReadCloser{Reader: strings.NewReader("{\"status\":\"Pulling\"}\n{\"errorDetail\":{\"message\":\"missing layer\"}}")}
+			app := &config.App{DockerRepo: &pullTestDocker{pullBody: body}, CacheRepo: cacherepo.New(), RegistryService: docker.NewRegistryService(filerepo.New())}
+			r := &handlers{app: app}
+			engine := gin.New()
+			engine.POST("/run", r.handleContainerRun)
+			engine.POST("/run/stream", r.handleContainerRunStream)
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{\"image\":\"alpine:latest\"}"))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, req)
+			if !body.closed.Load() || !strings.Contains(rec.Body.String(), "missing layer") || strings.Contains(rec.Body.String(), "success") {
+				t.Fatalf("closed=%v body=%s", body.closed.Load(), rec.Body.String())
+			}
+		})
 	}
 }
