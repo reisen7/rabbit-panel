@@ -113,6 +113,7 @@ declare module 'vue' {
     SortableTableHead: typeof import('./components/common/SortableTableHead.vue')['default']
     SshDialog: typeof import('./features/node/components/SshDialog.vue')['default']
     SshFileExplorer: typeof import('./features/node/components/SshFileExplorer.vue')['default']
+    SshPathBar: typeof import('./features/node/components/SshPathBar.vue')['default']
     StatsNotice: typeof import('./features/dashboard/components/StatsNotice.vue')['default']
     Switch: typeof import('./components/ui/switch/Switch.vue')['default']
     SystemMonitor: typeof import('./features/dashboard/components/SystemMonitor.vue')['default']

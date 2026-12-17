@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, watch } from 'vue'
 import {
   ArrowLeft,
-  ChevronRight,
   Download,
   Edit3,
   File as FileIcon,
@@ -21,6 +20,7 @@ import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
 import { sshApi, type SshConnParams } from '../sshApi'
 import type { FileInfo } from '@/types'
+import SshPathBar from './SshPathBar.vue'
 import LoadingOverlay from '@/components/common/LoadingOverlay.vue'
 import { Button } from '@/components/ui/button'
 import { FilePicker, Input } from '@/components/ui/input'
@@ -55,7 +55,10 @@ const { t } = useI18n()
 const toast = useToast()
 const { confirm } = useConfirm()
 
+// File actions always use the last successfully listed directory, never an unsubmitted address.
 const currentPath = ref('/')
+const pathDraft = ref('/')
+let listingVersion = 0
 const files = ref<FileInfo[]>([])
 const loading = ref(false)
 const loaded = ref(false)
@@ -78,37 +81,31 @@ const saving = ref(false)
 
 const PROTECTED_PATHS = ['/', '/bin', '/sbin', '/usr', '/lib', '/lib64', '/etc', '/var', '/root', '/home', '/boot', '/dev', '/proc', '/sys']
 
-const pathSegments = computed(() => {
-  const segments = currentPath.value.split('/').filter(Boolean)
-  return ['', ...segments]
-})
-
-async function fetchFiles() {
+async function fetchFiles(path = currentPath.value) {
+  const version = ++listingVersion
   loading.value = true
   try {
-    files.value = await sshApi.sftpList(props.conn, currentPath.value)
-    files.value.sort((a, b) => {
-      if (a.is_dir && !b.is_dir) return -1
-      if (!a.is_dir && b.is_dir) return 1
+    const entries = await sshApi.sftpList(props.conn, path)
+    if (version !== listingVersion) return
+    files.value = entries.sort((a, b) => {
+      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1
       return a.name.localeCompare(b.name)
     })
+    currentPath.value = path
     loaded.value = true
   } catch {
-    toast.error(t('file.loadError'))
+    // The request interceptor reports the SFTP error. Keep the current listing and directory together.
   } finally {
-    loading.value = false
+    if (version === listingVersion) {
+      pathDraft.value = currentPath.value
+      loading.value = false
+    }
   }
 }
 
 function navigateTo(path: string) {
-  currentPath.value = path || '/'
-  editingFile.value = null
-  fetchFiles()
-}
-
-function navigateToSegment(index: number) {
-  if (index >= pathSegments.value.length - 1) return
-  navigateTo('/' + pathSegments.value.slice(1, index + 1).join('/'))
+  if (loading.value) return
+  void fetchFiles(path)
 }
 
 function handleRowDblClick(row: FileInfo) {
@@ -305,8 +302,12 @@ watch(
 watch(
   () => props.conn,
   () => {
+    listingVersion++
+    loading.value = false
     loaded.value = false
+    files.value = []
     currentPath.value = '/'
+    pathDraft.value = '/'
     editingFile.value = null
     if (props.active) fetchFiles()
   }
@@ -324,7 +325,7 @@ watch(
           <Button variant="ghost" size="icon-sm" class="shrink-0" @click="editingFile = null">
             <ArrowLeft class="size-4" />
           </Button>
-          <span class="font-mono text-xs text-muted-foreground truncate">{{ editingFile.path }}</span>
+          <span class="select-text font-mono text-xs text-muted-foreground truncate" :title="editingFile.path">{{ editingFile.path }}</span>
         </div>
         <div class="flex items-center gap-2 shrink-0">
           <Button variant="outline" size="sm" @click="editingFile = null">{{ t('common.cancel') }}</Button>
@@ -344,26 +345,12 @@ watch(
 
     <!-- 文件浏览视图 -->
     <template v-else>
-      <!-- Toolbar -->
-      <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2 shrink-0">
-        <nav class="flex flex-wrap items-center gap-1 text-sm min-w-0">
-          <template v-for="(segment, index) in pathSegments" :key="index">
-            <ChevronRight v-if="index > 0" class="size-3.5 text-muted-foreground shrink-0" />
-            <Button variant="plain"
-              type="button"
-              class="rounded px-1.5 py-0.5 text-xs font-mono transition-colors"
-              :class="index < pathSegments.length - 1
-                ? 'text-primary hover:bg-accent cursor-pointer'
-                : 'text-foreground font-semibold cursor-default'"
-              @click="navigateToSegment(index)"
-            >
-              {{ segment || '/' }}
-            </Button>
-          </template>
-        </nav>
-
-        <div class="flex items-center gap-2 shrink-0">
-          <Button variant="outline" size="icon-sm" @click="fetchFiles">
+      <SshPathBar v-model="pathDraft" :current-path="currentPath" :loading="loading" @navigate="navigateTo">
+        <div class="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline" size="icon-sm" :aria-label="t('common.refresh')" :title="t('common.refresh')"
+            :disabled="loading" @click="fetchFiles()"
+          >
             <RefreshCw :class="{ 'animate-spin': loading }" />
           </Button>
           <Button size="sm" variant="outline" @click="showCreateDirDialog = true">
@@ -377,7 +364,7 @@ watch(
           </Button>
           <FilePicker ref="filePicker" @select="handleFileSelect" />
         </div>
-      </div>
+      </SshPathBar>
 
       <!-- File table -->
       <div class="relative flex-1 min-h-0 overflow-auto rounded-md border">

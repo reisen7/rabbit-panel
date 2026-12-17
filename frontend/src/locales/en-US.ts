@@ -258,6 +258,14 @@ export default {
 
   // File Explorer
   file: {
+    directoryPath: 'Directory path',
+    pathHint: 'Type or paste a directory path. Enter to open, Esc to reset.',
+    parentDir: 'Parent directory',
+    parentDirShort: 'Up',
+    goToPath: 'Go to directory',
+    copyPath: 'Copy path',
+    pathCopied: 'Path copied',
+    pathCopyFailed: 'Copy failed. Select the path and copy it manually.',
     createDir: 'New Folder',
     upload: 'Upload',
     download: 'Download',

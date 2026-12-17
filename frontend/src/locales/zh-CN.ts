@@ -258,6 +258,14 @@ export default {
 
   // File Explorer
   file: {
+    directoryPath: '目录路径',
+    pathHint: '输入或粘贴目录路径，回车前往，Esc 还原',
+    parentDir: '上一级目录',
+    parentDirShort: '上一级',
+    goToPath: '前往目录',
+    copyPath: '复制路径',
+    pathCopied: '路径已复制',
+    pathCopyFailed: '复制失败，请选中路径后手动复制',
     createDir: '新建文件夹',
     upload: '上传文件',
     download: '下载',
