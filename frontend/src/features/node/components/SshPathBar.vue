@@ -16,9 +16,20 @@ const toast = useToast()
 const segments = computed(() => props.currentPath.split('/').filter(Boolean))
 const canGo = computed(() => !props.loading && !!draft.value.trim())
 
-function goToPath(event?: KeyboardEvent) {
-  if (!canGo.value || event?.isComposing) return
+function goToPath() {
+  if (!canGo.value) return
   emit('navigate', resolveDirectoryPath(props.currentPath, draft.value))
+}
+
+function handlePathKey(event: KeyboardEvent) {
+  // Keep Escape away from the dialog, but let the IME consume both keys natively.
+  if (event.key !== 'Enter' && event.key !== 'Escape') return
+  if (event.key === 'Escape') event.stopPropagation()
+  if (event.isComposing || event.keyCode === 229) return
+
+  event.preventDefault()
+  if (event.key === 'Enter') goToPath()
+  else draft.value = props.currentPath
 }
 
 function selectPath(event: FocusEvent) {
@@ -51,8 +62,7 @@ async function copyPath() {
         :aria-label="t('file.directoryPath')" :title="t('file.pathHint')" :placeholder="t('file.pathHint')"
         :readonly="loading"
         @focus="selectPath"
-        @keydown.enter.prevent="goToPath"
-        @keydown.esc.stop.prevent="draft = currentPath"
+        @keydown="handlePathKey"
       />
       <Button
         type="button" variant="outline" size="icon-sm"
@@ -64,7 +74,7 @@ async function copyPath() {
       <Button
         type="button" size="icon-sm"
         :aria-label="t('file.goToPath')" :title="t('file.goToPath')" :disabled="!canGo"
-        @click="goToPath()"
+        @click="goToPath"
       >
         <ArrowRight />
       </Button>

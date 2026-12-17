@@ -3,10 +3,12 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import SshFileExplorer from '@/features/node/components/SshFileExplorer.vue'
 import { sshApi } from '@/features/node/sshApi'
 import { copyText } from '@/utils/clipboard'
+import { toast } from 'vue-sonner'
 import { useI18n } from '@/composables/useI18n'
 import type { FileInfo } from '@/types'
 
 vi.mock('@/features/node/sshApi', () => ({ sshApi: { sftpList: vi.fn() } }))
+vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/utils/clipboard', () => ({ copyText: vi.fn() }))
 
 const { t } = useI18n()
@@ -43,6 +45,33 @@ it('edits and copies the address without navigating until Enter, and cancels edi
   await input.trigger('keydown', { key: 'Escape' })
   expect(input.element.value).toBe('/etc/服务 A')
   expect(list).toHaveBeenCalledTimes(2)
+})
+
+it.each([
+  { key: 'Enter', isComposing: true },
+  { key: 'Escape', isComposing: true },
+  { key: 'Enter', keyCode: 229 },
+  { key: 'Escape', keyCode: 229 },
+])('leaves composition keys to the input method: %o', async options => {
+  const { input } = await openExplorer()
+  await input.setValue('/etc/服务')
+  const event = new KeyboardEvent('keydown', { ...options, bubbles: true, cancelable: true })
+  input.element.dispatchEvent(event)
+  await flushPromises()
+  expect(input.element.value).toBe('/etc/服务')
+  expect(list).toHaveBeenCalledTimes(1)
+  expect(event.defaultPrevented).toBe(false)
+})
+
+it('reports a failed copy without changing the draft or opening it', async () => {
+  const { input, action } = await openExplorer()
+  await input.setValue('/tmp/草稿')
+  vi.mocked(copyText).mockResolvedValueOnce(false)
+  await action('copyPath').trigger('click')
+  await flushPromises()
+  expect(toast.error).toHaveBeenCalledWith(t('file.pathCopyFailed'))
+  expect(input.element.value).toBe('/tmp/草稿')
+  expect(list).toHaveBeenCalledTimes(1)
 })
 
 it('keeps folder clicks, relative paths, parent and breadcrumb navigation in sync', async () => {
