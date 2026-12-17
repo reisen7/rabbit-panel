@@ -74,7 +74,7 @@ async function choose(id: string, index: number) {
   await trigger.trigger('keydown', { key: 'Enter' })
   await flushPromises()
   const menu = new DOMWrapper(document.querySelector('[data-slot="select-content"]')!)
-  await menu.findAll('[role="option"]')[index]!.trigger('click')
+  await menu.findAll('[role="option"]')[index]!.trigger('keydown', { key: 'Enter' })
   await flushPromises()
 }
 
@@ -337,7 +337,7 @@ describe('scheduled tasks', () => {
     const options = document.querySelectorAll('[data-slot="select-content"] [role="option"]')
     expect(options).toHaveLength(3)
     expect(Array.from(options).map(el => el.textContent).join()).not.toMatch(/状态检查|Check status/)
-    await new DOMWrapper(options[1]!).trigger('click')
+    await new DOMWrapper(options[1]!).trigger('keydown', { key: 'Enter' })
     await flushPromises()
     await form.trigger('submit')
     await flushPromises()

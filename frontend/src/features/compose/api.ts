@@ -54,7 +54,8 @@ export const composeApi = {
       params: { project },
       transformResponse: [(data) => data], // Return raw string
     })
-    if (typeof response.data !== 'string' || response.headers?.['content-type']?.includes('text/html')) {
+    const contentType = String(response.headers?.['content-type'] ?? '').toLowerCase()
+    if (typeof response.data !== 'string' || contentType.includes('text/html')) {
       throw new Error('Invalid Compose file response')
     }
     return { content: response.data, revision: response.headers?.etag as string | undefined }

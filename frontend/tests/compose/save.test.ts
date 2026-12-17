@@ -134,6 +134,28 @@ it('waits for an earlier write before reopening the same project', async () => {
   expect(store.fileContent).toBe('latest')
 })
 
+it.each([
+  { contentType: 'text/html; charset=utf-8' },
+  { contentType: 'Text/HTML' },
+  { contentType: ['text/html; charset=UTF-8'] },
+])('rejects an HTML fallback instead of opening it as Compose YAML: $contentType', async ({ contentType }) => {
+  const store = openedProject()
+  vi.mocked(request.get).mockResolvedValueOnce({ data: '<html>gateway</html>', headers: { 'content-type': contentType } })
+  await expect(store.loadFileContent('app')).rejects.toThrow('Invalid Compose file response')
+  expect(store.fileContent).toBe('before')
+  expect(store.fileReadFailed).toBe(true)
+})
+
+it.each([undefined, false, 0, 'text/plain; charset=utf-8'])(
+  'loads Compose text without assuming a string content-type: %s',
+  async contentType => {
+    const store = openedProject()
+    vi.mocked(request.get).mockResolvedValueOnce({ data: 'services: {}', headers: { 'content-type': contentType } })
+    await store.loadFileContent('app')
+    expect(store.fileContent).toBe('services: {}')
+  },
+)
+
 it('does not write after a failed read', async () => {
   const store = openedProject()
   vi.mocked(request.get).mockRejectedValueOnce(new Error('offline'))
