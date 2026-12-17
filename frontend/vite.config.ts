@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig, transformWithEsbuild } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
@@ -49,6 +49,21 @@ export default defineConfig({
     emptyOutDir: true,
     // 优化打包体积
     rollupOptions: {
+      plugins: [
+        {
+          name: 'xterm-mode-queries',
+          // esbuild 同时降级并压缩 xterm 6 的 ||= 会丢失 requestMode 的局部变量，导致 vi 卡住。
+          // 先单独降级逻辑赋值，再由 Vite 正常压缩整个分包。
+          transform(code, id) {
+            if (id.endsWith('/@xterm/xterm/lib/xterm.mjs')) {
+              return transformWithEsbuild(code, id, {
+                loader: 'js',
+                supported: { 'logical-assignment': false },
+              })
+            }
+          },
+        },
+      ],
       output: {
         // 分离第三方库，优化缓存
         manualChunks: {
