@@ -2,6 +2,26 @@
 
 For the complete release history, see [CHANGELOG.md](https://github.com/reisen7/rabbit-panel/blob/main/.doc/CHANGELOG.md) and [GitHub Releases](https://github.com/reisen7/rabbit-panel/releases).
 
+## v2.3.9 (2026-12-17)
+
+### New features
+
+- **Container settings**: Edit images, port mappings, mounts, and environment variables. Preview which changes apply live and which require recreating the container. If the replacement fails to start, the panel tries to restore the original container.
+- **Scheduled tasks and batch checks**: Schedule container starts, stops, and restarts. Select multiple containers to create individual status checks and review their run history. Real-time alert rules still control failure and recovery notifications.
+- **SSH file manager**: Copy, paste, or edit a path and press Enter to open it. A new button takes you to the parent directory.
+
+### Fixes and improvements
+
+- **SSH terminal**: Fixed a freeze that could occur when opening `vi` in the browser.
+- **Multi-node monitoring**: The dashboard and resource lists now follow the selected node. Stale metrics are clearly marked.
+- **Compose**: File version checks prevent overwriting concurrent edits. Failed saves preserve drafts, and tasks are shown separately for each node.
+- **Images and volumes**: A gateway timeout during an image build or pull is reported as an unknown outcome. Preview unused volumes on the selected node and choose whether to include named volumes before pruning.
+- **Sign-in**: Only a password is required by default. After three consecutive incorrect passwords from the same IP address, the next sign-in requires an image CAPTCHA.
+
+### Before recreating a container
+
+- Back up important files outside mounted directories. Scheduled tasks and checks use container IDs, so select the replacement container after recreation.
+
 ## v2.3.8 (2026-12-15)
 
 - **Real-Time Container Alert Engine**: Live Docker event monitoring across Master and all Worker nodes, supporting non-zero exits, OOMKilled merging, health check failures, restart storms, recovery notifications, cooldowns, Showdoc push, and SQLite alert history.

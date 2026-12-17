@@ -1,0 +1,71 @@
+name: Fill missing release notes
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.doc/CHANGELOG.md'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fill-release-notes
+  cancel-in-progress: false
+
+jobs:
+  fill-notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Fill a blank or comparison-only latest stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          releases = f"repos/{repo}/releases"
+
+          def latest():
+              return json.loads(subprocess.check_output(["gh", "api", f"{releases}/latest"]))
+
+          release = latest()
+          tag = release["tag_name"]
+          if release["draft"] or release["prerelease"] or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+              raise SystemExit(0)
+
+          # GitHub may generate only a comparison link when there are no merged PRs.
+          body = (release["body"] or "").strip()
+          compare = rf"\*\*Full Changelog\*\*:\s+https://github\.com/{re.escape(repo)}/compare/v\d+\.\d+\.\d+\.\.\.{re.escape(tag)}"
+          if body and not re.fullmatch(compare, body):
+              print(f"Keeping existing notes for {tag}")
+              raise SystemExit(0)
+
+          changelog = Path(".doc/CHANGELOG.md").read_text(encoding="utf-8")
+          section = re.search(rf"^## {re.escape(tag)}(?=[ \t\n])[^\n]*\n(.*?)(?=^## |\Z)", changelog, re.M | re.S)
+          if not section or not section[1].strip():
+              print(f"No changelog entry for {tag}")
+              raise SystemExit(0)
+
+          notes = section[1].strip() + ("\n\n" + body if body else "")
+          current = latest()
+          if any(current[k] != release[k] for k in ("id", "tag_name", "body", "updated_at", "draft", "prerelease")):
+              raise SystemExit("Release changed during synchronization; skipping edit")
+
+          result = subprocess.check_output(
+              ["gh", "api", "--method", "PATCH", f"{releases}/{release['id']}", "--input", "-"],
+              input=json.dumps({"body": notes}).encode(),
+          )
+          if json.loads(result)["body"].strip() != notes:
+              raise SystemExit("Release body verification failed")
+          print(f"Updated {tag} release notes")
+          PY
