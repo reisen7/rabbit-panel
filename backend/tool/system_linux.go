@@ -8,18 +8,12 @@ import (
 	"math"
 	"os"
 	"strings"
-	"sync"
 	"syscall"
-	"time"
 )
 
-var (
-	cpuSampleMu   sync.Mutex
-	lastCPUTotal  uint64
-	lastCPUIdle   uint64
-	lastCPUUsage  float64
-	hasCPUSample  bool
-)
+// Linux /proc/stat 常见 USER_HZ=100（1 tick = 10ms），至少累积 10 ticks（100ms CPU 时间）
+// 且配合 1s 最小采样间隔，避免 /api/system/stats 与 /api/nodes 并发调用造成单 tick 假 100% 飙升。
+var linuxCPUSampler = newCPUDeltaSampler(10, readProcStatCPU)
 
 func readProcStatCPU() (total, idle uint64, err error) {
 	file, err := os.Open("/proc/stat")
@@ -38,45 +32,9 @@ func readProcStatCPU() (total, idle uint64, err error) {
 	return parseProcStatCPU(scanner.Text())
 }
 
-// GetCPUUsage 通过两次 /proc/stat 采样差值获取瞬时 CPU 使用率，避免返回开机以来的累计均值。
+// GetCPUUsage 通过两次 /proc/stat 采样差值获取瞬时 CPU 使用率，避免返回开机以来的累计均值或短间隔抖动。
 func GetCPUUsage() (float64, error) {
-	curTotal, curIdle, err := readProcStatCPU()
-	if err != nil {
-		return 0, err
-	}
-
-	cpuSampleMu.Lock()
-	if !hasCPUSample {
-		lastCPUTotal = curTotal
-		lastCPUIdle = curIdle
-		hasCPUSample = true
-		cpuSampleMu.Unlock()
-
-		// 首次调用做一次短间隔二次采样，避免第一次返回开机累计均值或 0%。
-		time.Sleep(100 * time.Millisecond)
-		nextTotal, nextIdle, nextErr := readProcStatCPU()
-		if nextErr != nil {
-			return 0, nextErr
-		}
-		cpuSampleMu.Lock()
-		defer cpuSampleMu.Unlock()
-		if usage, ok := calcCPUDelta(lastCPUTotal, lastCPUIdle, nextTotal, nextIdle); ok {
-			lastCPUTotal = nextTotal
-			lastCPUIdle = nextIdle
-			lastCPUUsage = usage
-			return usage, nil
-		}
-		return lastCPUUsage, nil
-	}
-
-	defer cpuSampleMu.Unlock()
-	if usage, ok := calcCPUDelta(lastCPUTotal, lastCPUIdle, curTotal, curIdle); ok {
-		lastCPUTotal = curTotal
-		lastCPUIdle = curIdle
-		lastCPUUsage = usage
-		return usage, nil
-	}
-	return lastCPUUsage, nil
+	return linuxCPUSampler.Sample()
 }
 
 // GetMemoryUsage 获取内存使用率

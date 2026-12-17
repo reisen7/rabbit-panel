@@ -4,8 +4,10 @@ package tool
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -26,34 +28,26 @@ type memoryStatusEx struct {
 	AvailExtendedVirtual uint64
 }
 
-// GetCPUUsage 获取 CPU 使用率。
-// GetSystemTimes 返回自启动以来的累计时间，与 Linux /proc/stat 语义一致；
-// kernelTime 已包含 idleTime。
-func GetCPUUsage() (float64, error) {
+var windowsCPUSampler = newCPUDeltaSampler(uint64(50*time.Millisecond), readWindowsCPU)
+
+func readWindowsCPU() (total, idle uint64, err error) {
 	var idleTime, kernelTime, userTime windows.Filetime
-	ret, _, err := kernel32.NewProc("GetSystemTimes").Call(
+	ret, _, callErr := kernel32.NewProc("GetSystemTimes").Call(
 		uintptr(unsafe.Pointer(&idleTime)),
 		uintptr(unsafe.Pointer(&kernelTime)),
 		uintptr(unsafe.Pointer(&userTime)),
 	)
 	if ret == 0 {
-		return 0, err
+		return 0, 0, callErr
 	}
+	idle = uint64(idleTime.Nanoseconds())
+	total = uint64(kernelTime.Nanoseconds()) + uint64(userTime.Nanoseconds())
+	return total, idle, nil
+}
 
-	idle := uint64(idleTime.Nanoseconds())
-	total := uint64(kernelTime.Nanoseconds()) + uint64(userTime.Nanoseconds())
-	if total == 0 {
-		return 0, nil
-	}
-
-	usage := 100.0 * (1.0 - float64(idle)/float64(total))
-	if usage < 0 {
-		usage = 0
-	}
-	if usage > 100 {
-		usage = 100
-	}
-	return usage, nil
+// GetCPUUsage 获取瞬时 CPU 使用率（基于 GetSystemTimes 两次采样差值，1s 最小采样窗口）。
+func GetCPUUsage() (float64, error) {
+	return windowsCPUSampler.Sample()
 }
 
 // GetMemoryUsage 获取内存使用率
@@ -78,7 +72,7 @@ func GetMemoryUsage() (MemInfo, error) {
 	if usage > 100 {
 		usage = 100
 	}
-	return MemInfo{Usage: usage, Used: used / 1024, Total: status.TotalPhys / 1024}, nil
+	return MemInfo{Usage: math.Round(usage*10) / 10, Used: used / 1024, Total: status.TotalPhys / 1024}, nil
 }
 
 // GetDiskUsage 获取磁盘使用率（工作目录所在卷）
@@ -108,5 +102,5 @@ func GetDiskUsage() (DiskInfo, error) {
 	if usage > 100 {
 		usage = 100
 	}
-	return DiskInfo{Usage: usage, Used: used / 1024, Total: total / 1024}, nil
+	return DiskInfo{Usage: math.Round(usage*10) / 10, Used: used / 1024, Total: total / 1024}, nil
 }
