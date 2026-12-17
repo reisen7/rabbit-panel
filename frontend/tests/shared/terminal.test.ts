@@ -1,30 +1,41 @@
 // @vitest-environment node
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'vite'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import config from '../../vite.config'
 
-// A direct import bypasses Vite's ES2015 lowering and minification, hiding the DECRQM failure.
+// Use the production Vite config including manualChunks. A small public entry
+// lets the test import the real hashed chunk without guessing its minified exports.
 async function buildTerminal(outDir: string): Promise<typeof import('@xterm/xterm')> {
-  await build({
-    configFile: false,
+  const entryId = 'virtual:terminal-test'
+  const result = await build({
+    mode: 'production',
     logLevel: 'error',
     publicDir: false,
+    plugins: [{
+      name: 'terminal-test-entry',
+      resolveId: id => id === entryId ? entryId : null,
+      load: id => id === entryId ? `
+        export { Terminal } from '@xterm/xterm'
+        export { FitAddon } from '@xterm/addon-fit'
+        export { WebLinksAddon } from '@xterm/addon-web-links'
+      ` : null,
+    }],
     build: {
-      ...config.build,
       outDir,
-      rollupOptions: {
-        ...config.build?.rollupOptions,
-        input: '@xterm/xterm',
-        preserveEntrySignatures: 'strict',
-        output: { format: 'es', entryFileNames: 'terminal.mjs' },
-      },
+      rollupOptions: { input: entryId, preserveEntrySignatures: 'strict' },
     },
   })
-  return import(/* @vite-ignore */ pathToFileURL(join(outDir, 'terminal.mjs')).href)
+  if (Array.isArray(result) || !('output' in result)) throw new Error('Expected a single production build')
+  const entry = result.output.find(item => item.type === 'chunk' && item.isEntry)
+  if (!entry || entry.type !== 'chunk') throw new Error('Missing terminal test entry')
+  const vendor = result.output.find(item => item.type === 'chunk' && item.name === 'xterm')
+  if (!vendor) throw new Error('Missing production xterm chunk')
+  expect(entry.imports).toEqual([vendor.fileName])
+  await writeFile(join(outDir, 'package.json'), '{"type":"module"}')
+  return import(/* @vite-ignore */ pathToFileURL(join(outDir, entry.fileName)).href)
 }
 
 it('answers vi mode queries in the production bundle and continues rendering', async () => {
@@ -47,4 +58,4 @@ it('answers vi mode queries in the production bundle and continues rendering', a
     '\x1b[4;2$y', '\x1b[?9999;0$y', '\x1b[?1049;2$y',
   ])
   expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe('OK')
-}, 15000)
+}, 30000)

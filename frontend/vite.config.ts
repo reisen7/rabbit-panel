@@ -1,4 +1,4 @@
-import { defineConfig, transformWithEsbuild } from 'vite'
+import { defineConfig, normalizePath, transformWithEsbuild, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
@@ -10,8 +10,34 @@ import Components from 'unplugin-vue-components/vite'
 const backendTarget = process.env.RABBIT_DEV_BACKEND ?? 'http://localhost:3958'
 const wsTarget = backendTarget.replace(/^http/, 'ws')
 
+// esbuild 同时降级并压缩 xterm 6 的 ||= 会丢失 requestMode 的局部变量，导致 vi 卡住。
+// 让 Vite 解析实际入口（包含别名），在生产压缩之前单独降级逻辑赋值。
+function xtermModeQueries(): Plugin {
+  let entry: string
+  const modulePath = (id: string) => normalizePath(id.split(/[?#]/, 1)[0])
+
+  return {
+    name: 'xterm-mode-queries',
+    apply: 'build',
+    enforce: 'pre',
+    async buildStart() {
+      const resolved = await this.resolve('@xterm/xterm')
+      if (!resolved || resolved.external) this.error('Cannot resolve the bundled @xterm/xterm entry')
+      entry = modulePath(resolved.id)
+    },
+    transform(code, id) {
+      if (modulePath(id) !== entry) return
+      return transformWithEsbuild(code, id, {
+        loader: 'js',
+        supported: { 'logical-assignment': false },
+      })
+    },
+  }
+}
+
 export default defineConfig({
   plugins: [
+    xtermModeQueries(),
     vue(),
     tailwindcss(),
     AutoImport({
@@ -49,21 +75,6 @@ export default defineConfig({
     emptyOutDir: true,
     // 优化打包体积
     rollupOptions: {
-      plugins: [
-        {
-          name: 'xterm-mode-queries',
-          // esbuild 同时降级并压缩 xterm 6 的 ||= 会丢失 requestMode 的局部变量，导致 vi 卡住。
-          // 先单独降级逻辑赋值，再由 Vite 正常压缩整个分包。
-          transform(code, id) {
-            if (id.endsWith('/@xterm/xterm/lib/xterm.mjs')) {
-              return transformWithEsbuild(code, id, {
-                loader: 'js',
-                supported: { 'logical-assignment': false },
-              })
-            }
-          },
-        },
-      ],
       output: {
         // 分离第三方库，优化缓存
         manualChunks: {
