@@ -2,6 +2,14 @@
 
 完整提交记录与历史版本请查阅 GitHub 仓库的 [CHANGELOG.md](https://github.com/reisen7/rabbit-panel/blob/main/.doc/CHANGELOG.md) 与 [Releases](https://github.com/reisen7/rabbit-panel/releases)。
 
+## v2.3.10 (2026-12-19)
+
+### 修复与改进
+
+- **CPU 监控采样**：为瞬时 CPU 使用率采样增加 1 秒最小间隔和最小时间片阈值，消除多接口并发轮询时因极短时间窗口落入单个 tick 导致的假 100% 飙升。
+- **Windows 系统监控**：Windows CPU 使用率改用瞬时差值采样（与 Linux 行为一致），内存与磁盘使用率统一保留一位小数。
+- **发布流程**：当 GitHub Release 说明为空或仅有对比链接时，推送更新日志后自动补写对应版本的发布说明。
+
 ## v2.3.9 (2026-12-17)
 
 ### 新功能

@@ -2,6 +2,14 @@
 
 For the complete release history, see [CHANGELOG.md](https://github.com/reisen7/rabbit-panel/blob/main/.doc/CHANGELOG.md) and [GitHub Releases](https://github.com/reisen7/rabbit-panel/releases).
 
+## v2.3.10 (2026-12-19)
+
+### Fixes and improvements
+
+- **CPU sampling**: Added a 1-second minimum sampling interval and a minimum CPU-time delta threshold to instantaneous CPU sampling, eliminating false 100% spikes caused by concurrent polling falling inside a single tick.
+- **Windows system metrics**: Switched Windows CPU usage to instantaneous delta sampling to match Linux behavior, and rounded memory and disk usage percentages to one decimal place.
+- **Release workflow**: Automatically backfills missing GitHub Release notes from `.doc/CHANGELOG.md` when a release body is blank or contains only the comparison link.
+
 ## v2.3.9 (2026-12-17)
 
 ### New features
