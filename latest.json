@@ -1,0 +1,30 @@
+{
+  "version": "v2.3.9",
+  "version_number": "2.3.9",
+  "release_url": "https://github.com/reisen7/rabbit-panel/releases/tag/v2.3.9",
+  "release_name": "v2.3.9",
+  "release_notes": "### 新功能\n\n- **容器配置编辑**：可调整镜像、端口映射、挂载和环境变量。保存前可预览变更，确认哪些能在线生效、哪些需要重建。新容器启动失败时，面板会尝试恢复原容器。\n- **定时任务与批量巡检**：可定时启动、停止或重启容器。在「定时任务 → 通知管理 → 定时巡检」中可多选容器，批量创建状态检查并查看执行记录。异常和恢复通知仍由实时告警规则控制。\n- **SSH 文件管理**：路径栏支持复制、粘贴和直接编辑，按回车跳转，也可以一键返回上级目录。\n\n### 修复与改进\n\n- **SSH 终端**：修复在浏览器终端打开 `vi` 时可能卡死的问题。\n- **多节点监控**：切换节点后，仪表盘和资源列表跟随当前节点，过期的监控数据会明确标记，避免把旧数据误当作实时状态。\n- **Compose**：保存前校验文件版本，避免覆盖他人的修改；保存失败时保留草稿。不同节点的任务独立显示。\n- **镜像与存储卷**：镜像构建或拉取遇到网关超时时提示结果未知；清理前可预览当前节点未使用的卷，并选择是否包含命名卷。\n- **登录**：输入密码即可登录。同一 IP 连续输错 3 次密码后，下次登录需填写图片验证码。\n\n### 使用提示\n\n- 定时任务和巡检绑定容器 ID，重建容器后请重新选择目标。重建前请备份未挂载目录中的重要数据。\n\n**Full Changelog**: https://github.com/reisen7/rabbit-panel/compare/v2.3.8...v2.3.9",
+  "published_at": "2026-12-17T04:10:41Z",
+  "docker_image": "reisen7/rabbit-panel",
+  "docker_tag": "latest",
+  "docker_tags": [
+    "v2.3.9",
+    "2.3.9",
+    "latest"
+  ],
+  "assets": {
+    "linux-amd64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.9/rabbit-panel-linux-amd64-v2.3.9",
+    "linux-arm64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.9/rabbit-panel-linux-arm64-v2.3.9",
+    "linux-armv7": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.9/rabbit-panel-linux-armv7-v2.3.9",
+    "windows-amd64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.9/rabbit-panel-windows-amd64-v2.3.9.exe",
+    "windows-arm64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.9/rabbit-panel-windows-arm64-v2.3.9.exe",
+    "sha256sums": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.9/sha256sums.txt"
+  },
+  "sha256": {
+    "linux-amd64": "792727f89dc8bdf9eefc781aabfa6854068d0874c0a523408b1b5e600038da64",
+    "linux-arm64": "5be4acf33dcc650d5242a9c3cad9f3dcf83ede10263178d3f2e823d1aee95f70",
+    "linux-armv7": "e92f85c7925bbf598cf97af4766c8d4f2bcd29c7d38ca866a3138ca646c2cf19",
+    "windows-amd64": "e2eb49a6f0466527f19e117247f753bb047b1a4342d830d9b2e19bf27260befe",
+    "windows-arm64": "8fe51e769127617ea90440e13dfbe655ac5e33444b7d0fa016ed91056849d275"
+  }
+}
