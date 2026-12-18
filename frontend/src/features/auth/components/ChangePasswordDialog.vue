@@ -4,6 +4,7 @@ import { isAxiosError } from 'axios'
 import { AlertTriangle, Eye, EyeOff, Loader2 } from 'lucide-vue-next'
 import { useAuthStore } from '../store'
 import { useToast } from '@/composables/useToast'
+import { getErrorMessage } from '@/utils/request'
 import {
   validatePassword,
   getStrengthColor,
@@ -123,8 +124,12 @@ async function handleSubmit() {
     toast.success('密码修改成功')
     handleClose()
   } catch (error: unknown) {
-    // HTTP 错误由请求拦截器统一提示，保留表单供重试。
-    if (!isAxiosError(error)) toast.error('密码修改失败')
+    // 400/404/409 无响应体时拦截器不会弹提示，这里补充兜底。
+    const status = isAxiosError(error) ? error.response?.status : undefined
+    const silentClientError =
+      (status === 400 || status === 404 || status === 409) &&
+      !getErrorMessage(isAxiosError(error) ? error.response?.data : undefined)
+    if (!isAxiosError(error) || silentClientError) toast.error('密码修改失败')
   } finally {
     loading.value = false
   }
@@ -189,6 +194,7 @@ watch(visible, (newVal) => {
             <Button variant="plain"
               type="button"
               class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              :aria-label="showOldPassword ? '隐藏旧密码' : '显示旧密码'"
               @click="showOldPassword = !showOldPassword"
             >
               <EyeOff v-if="showOldPassword" class="size-4" />
@@ -213,6 +219,7 @@ watch(visible, (newVal) => {
             <Button variant="plain"
               type="button"
               class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              :aria-label="showNewPassword ? '隐藏新密码' : '显示新密码'"
               @click="showNewPassword = !showNewPassword"
             >
               <EyeOff v-if="showNewPassword" class="size-4" />
@@ -261,6 +268,7 @@ watch(visible, (newVal) => {
             <Button variant="plain"
               type="button"
               class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              :aria-label="showConfirmPassword ? '隐藏确认密码' : '显示确认密码'"
               @click="showConfirmPassword = !showConfirmPassword"
             >
               <EyeOff v-if="showConfirmPassword" class="size-4" />

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -265,11 +266,15 @@ func RateLimitMiddlewareWithContext(ctx context.Context, maxRequests int, window
 		}
 		rec.count++
 		count := rec.count
+		remaining := window - time.Since(rec.windowStart)
 		mu.Unlock()
 
 		if count > maxRequests {
+			retryAfter := max(int(math.Ceil(remaining.Seconds())), 1)
+			c.Header("Retry-After", fmt.Sprintf("%d", retryAfter))
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
-				"error": "请求过于频繁，请稍后再试",
+				"error":               "请求过于频繁，请稍后再试",
+				"retry_after_seconds": retryAfter,
 			})
 			return
 		}

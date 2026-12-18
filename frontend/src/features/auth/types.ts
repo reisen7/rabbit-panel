@@ -7,6 +7,7 @@ export interface LoginRequest {
 export interface LoginFailure {
   error: string
   captcha_required?: boolean
+  retry_after_seconds?: number
 }
 
 export interface CaptchaResponse {

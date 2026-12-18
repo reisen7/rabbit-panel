@@ -72,7 +72,6 @@ declare module 'vue' {
     FileEditor: typeof import('./features/container/components/FileEditor.vue')['default']
     FileExplorer: typeof import('./features/container/components/FileExplorer.vue')['default']
     FilePicker: typeof import('./components/ui/input/FilePicker.vue')['default']
-    HelloWorld: typeof import('./components/HelloWorld.vue')['default']
     ImageSearchCard: typeof import('./features/image/components/ImageSearchCard.vue')['default']
     ImageSearchFloat: typeof import('./features/image/components/ImageSearchFloat.vue')['default']
     Input: typeof import('./components/ui/input/Input.vue')['default']

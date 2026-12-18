@@ -17,7 +17,8 @@ type handlers struct {
 func RegisterPublic(engine *gin.Engine, app *config.App) {
 	r := handlers{app: app}
 	engine.GET("/api/auth/captcha", middleware.RateLimitMiddlewareWithContext(app.Context(), 30, time.Minute), r.handleCaptcha)
-	engine.POST("/api/auth/login", middleware.RateLimitMiddlewareWithContext(app.Context(), 5, time.Minute), r.handleLogin)
+	// 并发校验锁 + 连续输错 3 次出验证码已防撞库；放宽每分钟阈值，避免正常输错后填对验证码仍被 429 拦截。
+	engine.POST("/api/auth/login", middleware.RateLimitMiddlewareWithContext(app.Context(), 15, time.Minute), r.handleLogin)
 }
 
 func RegisterAccount(api *gin.RouterGroup, app *config.App) {

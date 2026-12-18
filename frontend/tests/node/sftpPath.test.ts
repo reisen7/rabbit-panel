@@ -92,9 +92,14 @@ it('keeps folder clicks, relative paths, parent and breadcrumb navigation in syn
   await flushPromises()
   expect(input.element.value).toBe('/')
   expect(action('parentDir').attributes('disabled')).toBeDefined()
+  await input.setValue(' /etc/服务 A ')
+  await input.trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+  expect(list).toHaveBeenLastCalledWith(conn, '/etc/服务 A')
+  expect(input.element.value).toBe('/etc/服务 A')
   await input.setValue('   ')
   await input.trigger('keydown', { key: 'Enter' })
-  expect(list).toHaveBeenCalledTimes(5)
+  expect(list).toHaveBeenCalledTimes(6)
 })
 
 it('keeps the last accessible directory and its files when navigation fails', async () => {

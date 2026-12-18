@@ -76,6 +76,21 @@ describe('password change', () => {
     expect(submit).toHaveBeenCalledTimes(2)
   })
 
+  it('shows a fallback error for an empty 400 response and labels password toggles', async () => {
+    const { dialog } = await renderDialog(async config => {
+      throw new AxiosError('Bad Request', 'ERR_BAD_REQUEST', config, undefined, {
+        config, data: '', status: 400, statusText: 'Bad Request', headers: {},
+      })
+    })
+    expect(dialog.find('button[aria-label="显示旧密码"]').exists()).toBe(true)
+    expect(dialog.find('button[aria-label="显示新密码"]').exists()).toBe(true)
+    expect(dialog.find('button[aria-label="显示确认密码"]').exists()).toBe(true)
+    await dialog.get('form').trigger('submit')
+    await flushPromises()
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(toast.error).toHaveBeenCalledWith('密码修改失败')
+  })
+
   it('waits for the mandatory change before mounting protected pages and checking updates', async () => {
     const pinia = createPinia()
     const auth = useAuthStore(pinia)

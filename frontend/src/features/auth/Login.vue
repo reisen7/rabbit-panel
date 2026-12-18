@@ -85,8 +85,13 @@ async function handleLogin() {
     router.push(typeof redirect === 'string' && redirect.startsWith('/') ? redirect : '/')
   } catch (e: unknown) {
     const response = (e as AxiosError<LoginFailure>)?.response
+    if (response?.status === 429) {
+      const retryAfter = response.data?.retry_after_seconds ?? Number(response.headers?.['retry-after'])
+      const waitHint = retryAfter > 0 ? `，请在 ${Math.ceil(retryAfter)} 秒后重试` : ''
+      toast.error((response.data?.error || '请求过于频繁') + waitHint)
+      return
+    }
     toast.error(response?.data?.error || '登录失败，请稍后重试')
-    if (response?.status === 429) return
     captchaRequired.value = response?.data?.captcha_required ?? captchaRequired.value
     if (captchaRequired.value) {
       await loadCaptcha()

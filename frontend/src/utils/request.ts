@@ -114,7 +114,7 @@ function isNodeScopedPath(url: string): boolean {
   )
 }
 
-function getErrorMessage(data: unknown): string | null {
+export function getErrorMessage(data: unknown): string | null {
   if (!data) return null
   
   // 如果是字符串，直接返回

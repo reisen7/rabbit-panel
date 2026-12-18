@@ -18,7 +18,7 @@ const canGo = computed(() => !props.loading && !!draft.value.trim())
 
 function goToPath() {
   if (!canGo.value) return
-  emit('navigate', resolveDirectoryPath(props.currentPath, draft.value))
+  emit('navigate', resolveDirectoryPath(props.currentPath, draft.value.trim()))
 }
 
 function handlePathKey(event: KeyboardEvent) {
