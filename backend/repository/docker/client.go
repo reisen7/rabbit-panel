@@ -32,6 +32,7 @@ type Repository interface {
 	ContainerExecResize(ctx context.Context, execID string, options container.ResizeOptions) error
 	ContainerRename(ctx context.Context, containerID string, name string) error
 	ContainerUpdate(ctx context.Context, containerID string, update container.UpdateConfig) (container.ContainerUpdateOKBody, error)
+	ContainersPrune(ctx context.Context, pruneFilters filters.Args) (types.ContainersPruneReport, error)
 
 	// === Image Operations ===
 	ImageList(ctx context.Context, opts types.ImageListOptions) ([]image.Summary, error)
@@ -39,6 +40,7 @@ type Repository interface {
 	ImageRemove(ctx context.Context, imageID string, opts types.ImageRemoveOptions) ([]types.ImageDeleteResponseItem, error)
 	ImageInspectWithRaw(ctx context.Context, imageID string) (types.ImageInspect, []byte, error)
 	ImageBuild(ctx context.Context, context_ io.Reader, opts types.ImageBuildOptions) (types.ImageBuildResponse, error)
+	ImagesPrune(ctx context.Context, pruneFilters filters.Args) (types.ImagesPruneReport, error)
 
 	// === Network Operations ===
 	NetworkList(ctx context.Context, opts types.NetworkListOptions) ([]types.NetworkResource, error)
@@ -47,6 +49,7 @@ type Repository interface {
 	NetworkInspect(ctx context.Context, networkID string, opts types.NetworkInspectOptions) (types.NetworkResource, error)
 	NetworkConnect(ctx context.Context, networkID, containerID string, config *network.EndpointSettings) error
 	NetworkDisconnect(ctx context.Context, networkID, containerID string, force bool) error
+	NetworksPrune(ctx context.Context, pruneFilters filters.Args) (types.NetworksPruneReport, error)
 
 	// === Volume Operations ===
 	VolumeList(ctx context.Context, opts volume.ListOptions) (volume.ListResponse, error)
@@ -132,6 +135,10 @@ func (r *Client) ContainerExecResize(ctx context.Context, execID string, options
 	return r.client.ContainerExecResize(ctx, execID, options)
 }
 
+func (r *Client) ContainersPrune(ctx context.Context, pruneFilters filters.Args) (types.ContainersPruneReport, error) {
+	return r.client.ContainersPrune(ctx, pruneFilters)
+}
+
 func (r *Client) ContainerRename(ctx context.Context, containerID string, name string) error {
 	return r.client.ContainerRename(ctx, containerID, name)
 }
@@ -162,6 +169,10 @@ func (r *Client) ImageBuild(ctx context.Context, context_ io.Reader, opts types.
 	return r.client.ImageBuild(ctx, context_, opts)
 }
 
+func (r *Client) ImagesPrune(ctx context.Context, pruneFilters filters.Args) (types.ImagesPruneReport, error) {
+	return r.client.ImagesPrune(ctx, pruneFilters)
+}
+
 // === Network Operations ===
 
 func (r *Client) NetworkList(ctx context.Context, opts types.NetworkListOptions) ([]types.NetworkResource, error) {
@@ -186,6 +197,10 @@ func (r *Client) NetworkConnect(ctx context.Context, networkID, containerID stri
 
 func (r *Client) NetworkDisconnect(ctx context.Context, networkID, containerID string, force bool) error {
 	return r.client.NetworkDisconnect(ctx, networkID, containerID, force)
+}
+
+func (r *Client) NetworksPrune(ctx context.Context, pruneFilters filters.Args) (types.NetworksPruneReport, error) {
+	return r.client.NetworksPrune(ctx, pruneFilters)
 }
 
 // === Volume Operations ===

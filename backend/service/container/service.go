@@ -10,6 +10,7 @@ import (
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/filters"
 
 	model "rabbit-panel/model/container"
 	cacherepo "rabbit-panel/repository/cache"
@@ -111,6 +112,22 @@ func (s *Service) RemoveContainer(ctx context.Context, id string, force bool) er
 // RenameContainer 重命名容器
 func (s *Service) RenameContainer(ctx context.Context, id, newName string) error {
 	return s.dockerRepo.ContainerRename(ctx, id, newName)
+}
+
+// PruneContainers 清理所有已停止容器。
+func (s *Service) PruneContainers(ctx context.Context) (*model.PruneResult, error) {
+	defer s.cacheRepo.InvalidateContainers()
+	report, err := s.dockerRepo.ContainersPrune(ctx, filters.NewArgs())
+	if err != nil {
+		return nil, err
+	}
+	if report.ContainersDeleted == nil {
+		report.ContainersDeleted = []string{}
+	}
+	return &model.PruneResult{
+		ContainersDeleted: report.ContainersDeleted,
+		SpaceReclaimed:    report.SpaceReclaimed,
+	}, nil
 }
 
 // GetContainerLogs 获取容器日志

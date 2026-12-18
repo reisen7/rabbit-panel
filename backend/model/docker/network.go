@@ -56,3 +56,11 @@ type CreateNetworkRequest struct {
 	Attachable bool              `json:"attachable"`
 	Labels     map[string]string `json:"labels"`
 }
+
+// NetworkPruneRequest 清理未使用网络请求
+type NetworkPruneRequest struct{}
+
+// NetworkPruneResult 清理未使用网络结果
+type NetworkPruneResult struct {
+	NetworksDeleted []string `json:"networksDeleted"`
+}

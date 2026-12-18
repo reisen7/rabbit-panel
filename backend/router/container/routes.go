@@ -30,6 +30,7 @@ func RegisterOperations(api *gin.RouterGroup, app *config.App) {
 	api.POST("/containers/update", r.handleContainerUpdate)
 	api.POST("/containers/rename", r.handleContainerRename)
 	api.POST("/containers/recreate", r.handleContainerRecreate)
+	api.POST("/containers/prune", r.handleContainersPrune)
 	api.POST("/containers/files/mkdir", r.handleContainerFileMkdir)
 	api.POST("/containers/files/delete", r.handleContainerFileDelete)
 	api.POST("/containers/files/upload", r.handleContainerFileUpload)

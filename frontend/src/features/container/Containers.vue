@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { ref, onMounted, watch, computed, onUnmounted, reactive } from 'vue'
 import { useRoute } from 'vue-router'
-import { Plus, RefreshCw, Search, Monitor } from 'lucide-vue-next'
+import { Plus, RefreshCw, Search, Monitor, Trash2 } from 'lucide-vue-next'
 import { useContainerStore, type ContainerState, type SortField } from './store'
 import { useContainerCreateStore } from './createStore'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
+import { useConfirm } from '@/composables/useConfirm'
+import { getTargetNodeId } from '@/features/node/targetNode'
+import { useNodesStore } from '@/features/node/store'
 import { useNodeRefresh } from '@/features/node/useNodeRefresh'
+import { formatBytes } from '@/utils/format'
 import { containerApi } from './api'
 import type { ContainerStats } from './types'
 import ContainerActions from './components/ContainerActions.vue'
@@ -41,7 +45,9 @@ import {
 const { t } = useI18n()
 const route = useRoute()
 const containerStore = useContainerStore()
+const nodes = useNodesStore()
 const toast = useToast()
+const { confirm } = useConfirm()
 
 const containerStats = reactive<Record<string, ContainerStats | null>>({})
 const loadingStats = reactive<Record<string, boolean>>({})
@@ -197,6 +203,41 @@ function handleContainerCreated() {
   containerStore.fetchContainers()
 }
 
+async function confirmPruneContainers() {
+  if (containerStore.loading || containerStore.pruning) return
+  const node = getTargetNodeId()
+  await containerStore.fetchContainers()
+  if (node !== getTargetNodeId() || containerStore.loading || containerStore.error) return
+  const count = containerStore.stoppedCount
+  if (!count) {
+    toast.info(t('container.pruneEmpty'))
+    return
+  }
+  const nodeName = nodes.getNodeById(node)?.name || node || t('node.master')
+  const ok = await confirm({
+    title: t('common.confirm'),
+    description: t('container.pruneConfirm', { node: nodeName, count }),
+    confirmText: t('common.confirm'),
+    cancelText: t('common.cancel'),
+    destructive: true,
+  })
+  if (!ok || node !== getTargetNodeId()) return
+  try {
+    const result = await containerStore.pruneContainers()
+    if (!result) return
+    if (result.containersDeleted.length === 0) {
+      toast.info(t('container.pruneEmpty'))
+      return
+    }
+    toast.success(t('container.pruneSuccess', {
+      count: result.containersDeleted.length,
+      size: formatBytes(result.spaceReclaimed),
+    }))
+  } catch {
+    // Error is handled by request interceptor
+  }
+}
+
 function getStateTagType(state: string): 'success' | 'destructive' | 'warning' | 'info' {
   switch (state) {
     case 'running':
@@ -292,6 +333,15 @@ onMounted(async () => {
         <Button variant="outline" @click="showDockerRunDialog = true">
           <Monitor />
           {{ t('container.dockerRun') }}
+        </Button>
+        <Button
+          variant="outline"
+          class="text-amber-600 dark:text-amber-500"
+          :disabled="containerStore.stoppedCount === 0 || containerStore.loading || containerStore.pruning"
+          @click="confirmPruneContainers"
+        >
+          <Trash2 />
+          {{ t('container.prune') }} ({{ containerStore.stoppedCount }})
         </Button>
         <Button variant="outline" :disabled="containerStore.loading" @click="handleRefresh">
           <RefreshCw :class="{ 'animate-spin': containerStore.loading }" />

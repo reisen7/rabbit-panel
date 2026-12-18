@@ -16,6 +16,7 @@ func RegisterResources(api *gin.RouterGroup, app *config.App) {
 	api.GET("/networks/inspect", r.handleNetworksInspect)
 	api.POST("/networks/connect", r.handleNetworksConnect)
 	api.POST("/networks/disconnect", r.handleNetworksDisconnect)
+	api.POST("/networks/prune", r.handleNetworksPrune)
 	api.GET("/volumes", r.handleVolumesList)
 	api.POST("/volumes/create", r.handleVolumesCreate)
 	api.POST("/volumes/remove", r.handleVolumesRemove)

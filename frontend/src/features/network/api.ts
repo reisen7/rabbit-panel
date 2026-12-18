@@ -1,5 +1,6 @@
 import request from '@/utils/request'
-import type { NetworkInfo, NetworkDetail } from './types'
+import { getTargetNodeId } from '@/features/node/targetNode'
+import type { NetworkInfo, NetworkDetail, NetworkPruneResult } from './types'
 
 /**
  * Create network request parameters
@@ -49,6 +50,13 @@ export const networkApi = {
    */
   async remove(id: string): Promise<void> {
     await request.post('/networks/remove', { id })
+  },
+
+  async prune(): Promise<NetworkPruneResult> {
+    const response = await request.post<NetworkPruneResult>('/networks/prune', {}, {
+      headers: { 'X-Target-Node': getTargetNodeId() },
+    })
+    return response.data
   },
 
   /**

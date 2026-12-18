@@ -21,3 +21,7 @@ export interface NetworkDetail extends NetworkInfo {
     macAddress: string
   }>
 }
+
+export interface NetworkPruneResult {
+  networksDeleted: string[]
+}

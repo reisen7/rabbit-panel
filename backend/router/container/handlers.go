@@ -2,6 +2,7 @@ package container
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 
@@ -62,6 +63,22 @@ func (r *handlers) handleContainerAction(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"status": "success"})
+}
+
+func (r *handlers) handleContainersPrune(c *gin.Context) {
+	var req *model.PruneRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil || req == nil || decoder.Decode(new(any)) != io.EOF {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "清理参数无效，请刷新页面后重试"})
+		return
+	}
+	result, err := r.app.ContainerService.PruneContainers(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 func (r *handlers) handleContainerInspect(c *gin.Context) {

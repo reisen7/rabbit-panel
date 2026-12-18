@@ -6,6 +6,7 @@ import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
 import { getTargetNodeId } from '@/features/node/targetNode'
+import { useNodesStore } from '@/features/node/store'
 import type { NetworkInfo } from './types'
 import CreateNetworkDialog from './components/CreateNetworkDialog.vue'
 import NetworkDetailDialog from './components/NetworkDetailDialog.vue'
@@ -31,6 +32,7 @@ import {
 
 const { t } = useI18n()
 const networkStore = useNetworkStore()
+const nodes = useNodesStore()
 const toast = useToast()
 const { confirm } = useConfirm()
 
@@ -100,6 +102,38 @@ function handleNetworkCreated() {
   networkStore.fetchNetworks()
 }
 
+async function confirmPruneNetworks() {
+  if (networkStore.loading || networkStore.pruning) return
+  const node = getTargetNodeId()
+  await networkStore.fetchNetworks()
+  if (node !== getTargetNodeId() || networkStore.loading || networkStore.error) return
+  const count = networkStore.unusedCount
+  if (!count) {
+    toast.info(t('network.pruneEmpty'))
+    return
+  }
+  const nodeName = nodes.getNodeById(node)?.name || node || t('node.master')
+  const ok = await confirm({
+    title: t('common.confirm'),
+    description: t('network.pruneConfirm', { node: nodeName, count }),
+    confirmText: t('common.confirm'),
+    cancelText: t('common.cancel'),
+    destructive: true,
+  })
+  if (!ok || node !== getTargetNodeId()) return
+  try {
+    const result = await networkStore.pruneNetworks()
+    if (!result) return
+    if (result.networksDeleted.length === 0) {
+      toast.info(t('network.pruneEmpty'))
+      return
+    }
+    toast.success(t('network.pruneSuccess', { count: result.networksDeleted.length }))
+  } catch {
+    // Error is handled by request interceptor
+  }
+}
+
 watch(getTargetNodeId, () => {
   showDetailDialog.value = false
   showCreateDialog.value = false
@@ -120,6 +154,15 @@ onMounted(() => {
         <Button @click="showCreateDialog = true">
           <Plus />
           {{ t('network.create') }}
+        </Button>
+        <Button
+          variant="outline"
+          class="text-amber-600 dark:text-amber-500"
+          :disabled="networkStore.unusedCount === 0 || networkStore.loading || networkStore.pruning"
+          @click="confirmPruneNetworks"
+        >
+          <Trash2 />
+          {{ t('network.prune') }} ({{ networkStore.unusedCount }})
         </Button>
         <Button variant="outline" :disabled="networkStore.loading" @click="handleRefresh">
           <RefreshCw :class="{ 'animate-spin': networkStore.loading }" />

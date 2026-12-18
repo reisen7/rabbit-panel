@@ -2,7 +2,7 @@ import { useNodeList } from '@/features/node/useNodeList'
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { imageApi } from './api'
-import type { ImageInfo } from './types'
+import type { ImageInfo, ImagePrunePreview, ImagePruneRequest, ImagePruneResult } from './types'
 import { getSavedPageSize, savePageSize } from '@/utils/pagination'
 
 export type SortField = 'id' | 'name' | 'tag' | 'size' | 'created'
@@ -107,9 +107,31 @@ export const useImageStore = defineStore('images', () => {
    * Total number of filtered images
    */
   const totalImages = computed(() => filteredImages.value.length)
+  const pruning = ref(false)
+  let nodeGeneration = 0
+
+  const prunePreview = computed<ImagePrunePreview>(() => {
+    let danglingCount = 0
+    const unusedTaggedImages: string[] = []
+    for (const img of images.value) {
+      if (img.in_use) continue
+      const isDangling = !img.name || img.name === '<none>' || img.tag === '<none>'
+      if (isDangling) {
+        danglingCount++
+      } else {
+        unusedTaggedImages.push(`${img.name}:${img.tag || 'latest'}`)
+      }
+    }
+    return { danglingCount, unusedTaggedImages }
+  })
+
+  const unusedCount = computed(
+    () => prunePreview.value.danglingCount + prunePreview.value.unusedTaggedImages.length
+  )
 
   // Actions
   function prepareNodeSwitch() {
+    nodeGeneration++
     list.reset()
     currentPage.value = 1
   }
@@ -130,6 +152,20 @@ export const useImageStore = defineStore('images', () => {
     await imageApi.remove(id)
     // Refresh list after removal
     await fetchImages()
+  }
+
+  async function pruneImages(scope: ImagePruneRequest): Promise<ImagePruneResult | null> {
+    if (pruning.value) return null
+    const generation = nodeGeneration
+    pruning.value = true
+    try {
+      const result = await imageApi.prune(scope)
+      if (generation !== nodeGeneration) return null
+      await fetchImages(true)
+      return generation === nodeGeneration ? result : null
+    } finally {
+      pruning.value = false
+    }
   }
 
   /**
@@ -202,10 +238,14 @@ export const useImageStore = defineStore('images', () => {
     paginatedImages,
     totalPages,
     totalImages,
+    unusedCount,
+    prunePreview,
+    pruning,
     // Actions
     prepareNodeSwitch,
     fetchImages,
     removeImage,
+    pruneImages,
     setSearch,
     setSort,
     setPage,

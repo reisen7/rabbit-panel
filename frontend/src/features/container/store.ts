@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { containerApi } from './api'
-import type { ContainerInfo } from './types'
+import type { ContainerInfo, ContainerPruneResult } from './types'
 import { getSavedPageSize, savePageSize } from '@/utils/pagination'
 
 export type ContainerState = 'all' | 'running' | 'exited' | 'paused' | 'created'
@@ -114,12 +114,18 @@ export const useContainerStore = defineStore('containers', () => {
    * Total number of filtered containers
    */
   const totalContainers = computed(() => filteredContainers.value.length)
+  const pruning = ref(false)
+  const stoppedCount = computed(
+    () => containers.value.filter(c => c.state === 'exited' || c.state === 'created').length
+  )
 
   // Actions
 
   let listVersion = 0
+  let nodeGeneration = 0
 
   function prepareNodeSwitch(): void {
+    nodeGeneration++
     listVersion++
     loading.value = false
     containers.value = []
@@ -163,6 +169,20 @@ export const useContainerStore = defineStore('containers', () => {
       await fetchContainers()
     } finally {
       actionInProgress.value = false
+    }
+  }
+
+  async function pruneContainers(): Promise<ContainerPruneResult | null> {
+    if (pruning.value) return null
+    const generation = nodeGeneration
+    pruning.value = true
+    try {
+      const result = await containerApi.prune()
+      if (generation !== nodeGeneration) return null
+      await fetchContainers()
+      return generation === nodeGeneration ? result : null
+    } finally {
+      pruning.value = false
     }
   }
 
@@ -249,10 +269,13 @@ export const useContainerStore = defineStore('containers', () => {
     paginatedContainers,
     totalPages,
     totalContainers,
+    stoppedCount,
+    pruning,
     // Actions
     prepareNodeSwitch,
     fetchContainers,
     containerAction,
+    pruneContainers,
     setSearch,
     setStatusFilter,
     setSort,

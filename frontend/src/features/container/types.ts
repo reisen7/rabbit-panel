@@ -9,6 +9,11 @@ export interface ContainerInfo {
   state: 'running' | 'exited' | 'paused' | 'created'
 }
 
+export interface ContainerPruneResult {
+  containersDeleted: string[]
+  spaceReclaimed: number
+}
+
 export interface ContainerConfig {
   revision: string
   isSelf: boolean

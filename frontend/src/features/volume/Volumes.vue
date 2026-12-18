@@ -7,6 +7,7 @@ import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
 import { useNodesStore } from '@/features/node/store'
+import { formatBytes } from '@/utils/format'
 import PruneVolumeDialog from './components/PruneVolumeDialog.vue'
 import type { VolumePruneRequest } from './types'
 import CreateVolumeDialog from './components/CreateVolumeDialog.vue'
@@ -50,14 +51,6 @@ function formatDate(dateStr: string): string {
   if (!dateStr) return '-'
   const date = new Date(dateStr)
   return date.toLocaleString()
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return '0 B'
-  const k = 1024
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
 }
 
 function handleSearch(value: string) {

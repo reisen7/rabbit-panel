@@ -6,7 +6,11 @@ import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
 import { getTargetNodeId } from '@/features/node/targetNode'
+import { useNodesStore } from '@/features/node/store'
+import { formatBytes } from '@/utils/format'
+import type { ImagePruneRequest } from './types'
 import BuildImageDialog from './components/BuildImageDialog.vue'
+import PruneImageDialog from './components/PruneImageDialog.vue'
 import CreateContainerDialog from '@/features/container/components/CreateContainerDialog.vue'
 import { useContainerCreateStore } from '@/features/container/createStore'
 import { runnableImageRef } from './imageRun'
@@ -32,6 +36,7 @@ import {
 
 const { t } = useI18n()
 const imageStore = useImageStore()
+const nodes = useNodesStore()
 const toast = useToast()
 const { confirm } = useConfirm()
 
@@ -41,6 +46,7 @@ const pageSizeValue = ref(imageStore.pageSize)
 const showBuildDialog = ref(false)
 const showRunDialog = ref(false)
 const runImage = ref('')
+const pruneTarget = ref<{ id: string; name: string } | null>(null)
 const containerCreateStore = useContainerCreateStore()
 
 watch(() => imageStore.searchQuery, (val) => { searchInput.value = val })
@@ -115,9 +121,41 @@ watch(
   }
 )
 
+async function openPruneDialog() {
+  if (imageStore.loading || imageStore.pruning) return
+  const id = getTargetNodeId()
+  await imageStore.fetchImages(true)
+  if (id !== getTargetNodeId() || imageStore.loading || imageStore.error) return
+  if (!imageStore.unusedCount) {
+    toast.info(t('image.pruneEmpty'))
+    return
+  }
+  pruneTarget.value = { id, name: nodes.getNodeById(id)?.name || id || t('node.master') }
+}
+
+async function handlePrune(scope: ImagePruneRequest) {
+  const target = pruneTarget.value
+  if (!target || target.id !== getTargetNodeId() || imageStore.pruning) return
+  try {
+    const result = await imageStore.pruneImages(scope)
+    if (!result || target !== pruneTarget.value) return
+    const count = result.imagesDeleted.length
+    if (count === 0) {
+      toast.info(t('image.pruneEmpty'))
+      return
+    }
+    toast.success(t('image.pruneSuccess', { count, size: formatBytes(result.spaceReclaimed) }))
+  } catch {
+    // Error is handled by request interceptor
+  } finally {
+    if (target === pruneTarget.value) pruneTarget.value = null
+  }
+}
+
 watch(getTargetNodeId, () => {
   showBuildDialog.value = false
   showRunDialog.value = false
+  pruneTarget.value = null
   void imageStore.fetchImages()
 })
 
@@ -138,6 +176,15 @@ onMounted(() => {
         <Button @click="showBuildDialog = true">
           <Box />
           {{ t('image.build') }}
+        </Button>
+        <Button
+          variant="outline"
+          class="text-amber-600 dark:text-amber-500"
+          :disabled="imageStore.unusedCount === 0 || imageStore.loading || imageStore.pruning"
+          @click="openPruneDialog"
+        >
+          <Trash2 />
+          {{ t('image.prune') }} ({{ imageStore.unusedCount }})
         </Button>
         <Button variant="outline" :disabled="imageStore.loading" @click="handleRefresh">
           <RefreshCw :class="{ 'animate-spin': imageStore.loading }" />
@@ -278,6 +325,14 @@ onMounted(() => {
     </div>
 
     <BuildImageDialog :key="getTargetNodeId()" v-model:visible="showBuildDialog" @built="handleImageBuilt" />
+    <PruneImageDialog
+      v-if="pruneTarget"
+      :node-name="pruneTarget.name"
+      :preview="imageStore.prunePreview"
+      :busy="imageStore.pruning"
+      @cancel="pruneTarget = null"
+      @confirm="handlePrune"
+    />
     <CreateContainerDialog v-model:visible="showRunDialog" :initial-image="runImage" @created="handleContainerCreated" />
   </div>
 </template>

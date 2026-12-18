@@ -2,7 +2,7 @@ import { useNodeList } from '@/features/node/useNodeList'
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { networkApi } from './api'
-import type { NetworkInfo, NetworkDetail } from './types'
+import type { NetworkInfo, NetworkDetail, NetworkPruneResult } from './types'
 import { getSavedPageSize, savePageSize } from '@/utils/pagination'
 
 export type SortField = 'id' | 'name' | 'driver' | 'scope' | 'containers'
@@ -109,6 +109,11 @@ export const useNetworkStore = defineStore('networks', () => {
    * Total number of filtered networks
    */
   const totalNetworks = computed(() => filteredNetworks.value.length)
+  const pruning = ref(false)
+  let nodeGeneration = 0
+  const unusedCount = computed(
+    () => networks.value.filter(n => !n.in_use && !isProtectedNetwork(n.name)).length
+  )
 
   // Actions
 
@@ -116,6 +121,7 @@ export const useNetworkStore = defineStore('networks', () => {
    * Fetch networks from API
    */
   function prepareNodeSwitch(): void {
+    nodeGeneration++
     list.reset()
     currentPage.value = 1
   }
@@ -149,6 +155,20 @@ export const useNetworkStore = defineStore('networks', () => {
     await networkApi.remove(id)
     // Refresh list after removal
     await fetchNetworks()
+  }
+
+  async function pruneNetworks(): Promise<NetworkPruneResult | null> {
+    if (pruning.value) return null
+    const generation = nodeGeneration
+    pruning.value = true
+    try {
+      const result = await networkApi.prune()
+      if (generation !== nodeGeneration) return null
+      await fetchNetworks()
+      return generation === nodeGeneration ? result : null
+    } finally {
+      pruning.value = false
+    }
   }
 
   /**
@@ -239,11 +259,14 @@ export const useNetworkStore = defineStore('networks', () => {
     paginatedNetworks,
     totalPages,
     totalNetworks,
+    unusedCount,
+    pruning,
     // Actions
     prepareNodeSwitch,
     fetchNetworks,
     createNetwork,
     removeNetwork,
+    pruneNetworks,
     inspectNetwork,
     isProtectedNetwork,
     setSearch,

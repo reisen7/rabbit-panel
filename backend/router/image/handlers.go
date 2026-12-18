@@ -1,14 +1,17 @@
 package image
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os/exec"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
+	model "rabbit-panel/model/docker"
 	dockerrepo "rabbit-panel/repository/docker"
 	"rabbit-panel/router/stream"
 )
@@ -110,4 +113,21 @@ func (r *handlers) handleImagesRemove(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "success"})
+}
+
+func (r *handlers) handleImagesPrune(c *gin.Context) {
+	// 拒绝空请求或未知字段，避免旧客户端误触发全量删除。
+	var req *model.ImagePruneRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil || req == nil || decoder.Decode(new(any)) != io.EOF {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "清理范围无效，请刷新页面后重试"})
+		return
+	}
+	result, err := r.app.ImageService.PruneImages(c.Request.Context(), *req)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }

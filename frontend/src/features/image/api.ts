@@ -1,9 +1,9 @@
 import { isGatewayInterruption } from '@/utils/gateway'
 import { isAxiosError } from 'axios'
 import request, { handleUnauthorized } from '@/utils/request'
-import { targetNodeHeaders, withTargetNode } from '@/features/node/targetNode'
+import { targetNodeHeaders, withTargetNode, getTargetNodeId } from '@/features/node/targetNode'
 import { consumeSSEStream } from '@/utils/sse'
-import type { ImageInfo } from './types'
+import type { ImageInfo, ImagePruneRequest, ImagePruneResult } from './types'
 
 export interface BuildMessage {
   type: string
@@ -37,6 +37,13 @@ export const imageApi = {
    */
   async remove(id: string): Promise<void> {
     await request.post('/images/remove', { id })
+  },
+
+  async prune(scope: ImagePruneRequest): Promise<ImagePruneResult> {
+    const response = await request.post<ImagePruneResult>('/images/prune', scope, {
+      headers: { 'X-Target-Node': getTargetNodeId() },
+    })
+    return response.data
   },
 
   /**

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/network"
 
 	model "rabbit-panel/model/docker"
@@ -97,6 +98,20 @@ func (s *NetworkService) CreateNetwork(ctx context.Context, req *model.CreateNet
 
 	_, err := s.dockerRepo.NetworkCreate(ctx, req.Name, opts)
 	return err
+}
+
+// PruneNetworks 清理未使用的自定义网络（Docker 不会删除 bridge/host/none 等内置网络）。
+func (s *NetworkService) PruneNetworks(ctx context.Context) (*model.NetworkPruneResult, error) {
+	report, err := s.dockerRepo.NetworksPrune(ctx, filters.NewArgs())
+	if err != nil {
+		return nil, err
+	}
+	if report.NetworksDeleted == nil {
+		report.NetworksDeleted = []string{}
+	}
+	return &model.NetworkPruneResult{
+		NetworksDeleted: report.NetworksDeleted,
+	}, nil
 }
 
 // RemoveNetwork 删除网络

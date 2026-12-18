@@ -9,6 +9,7 @@ import (
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
 
 	model "rabbit-panel/model/docker"
@@ -83,11 +84,43 @@ func (s *ImageService) RemoveImage(ctx context.Context, id string, force bool) e
 	return err
 }
 
-// PruneImages 清理未使用的镜像 (no-op, ImagePrune not in current interface)
-// func (s *ImageService) PruneImages(ctx context.Context) error {
-//     _, err := s.dockerRepo.ImagePrune(ctx, filters.NewArgs())
-//     return err
-// }
+// PruneImages 清理未使用的镜像；IncludeUnused=false 时仅清理悬空（dangling）镜像。
+func (s *ImageService) PruneImages(ctx context.Context, req model.ImagePruneRequest) (*model.ImagePruneResult, error) {
+	opts := filters.NewArgs()
+	if req.IncludeUnused {
+		opts.Add("dangling", "false")
+	} else {
+		opts.Add("dangling", "true")
+	}
+	defer s.cacheRepo.InvalidateImages()
+	report, err := s.dockerRepo.ImagesPrune(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	deleted := make([]string, 0, len(report.ImagesDeleted))
+	seen := make(map[string]struct{}, len(report.ImagesDeleted))
+	addUnique := func(value string) {
+		if value == "" {
+			return
+		}
+		if _, ok := seen[value]; ok {
+			return
+		}
+		seen[value] = struct{}{}
+		deleted = append(deleted, value)
+	}
+	for _, item := range report.ImagesDeleted {
+		if item.Untagged != "" {
+			addUnique(item.Untagged)
+		} else {
+			addUnique(item.Deleted)
+		}
+	}
+	return &model.ImagePruneResult{
+		ImagesDeleted:  deleted,
+		SpaceReclaimed: report.SpaceReclaimed,
+	}, nil
+}
 
 // convertImages 转换 Docker 镜像类型到模型
 func (s *ImageService) convertImages(images []image.Summary, usageMap map[string][]string) []model.ImageInfo {

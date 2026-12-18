@@ -1,10 +1,11 @@
 import request from '@/utils/request'
 import { handleUnauthorized } from '@/utils/request'
-import { targetNodeHeaders, withTargetNode } from '@/features/node/targetNode'
+import { targetNodeHeaders, withTargetNode, getTargetNodeId } from '@/features/node/targetNode'
 import { consumeSSEStream, isAbortError } from '@/utils/sse'
 import type {
   ContainerInfo,
   ContainerConfig,
+  ContainerPruneResult,
   ContainerStats,
   CreateContainerRequest,
   ContainerConfigRequest,
@@ -39,6 +40,13 @@ export const containerApi = {
    */
   async action(containerId: string, action: 'start' | 'stop' | 'restart' | 'remove'): Promise<void> {
     await request.post('/containers/action', { container_id: containerId, action })
+  },
+
+  async prune(): Promise<ContainerPruneResult> {
+    const response = await request.post<ContainerPruneResult>('/containers/prune', {}, {
+      headers: { 'X-Target-Node': getTargetNodeId() },
+    })
+    return response.data
   },
 
   /**
