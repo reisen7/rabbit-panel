@@ -220,3 +220,88 @@ func TestBackgroundSchedulerClaimsDueTaskAndCancelsOnClose(t *testing.T) {
 		t.Fatal(runs, err)
 	}
 }
+
+type targetExecutor struct {
+	Executor
+	targets chan string
+}
+
+func (e targetExecutor) Execute(_ context.Context, t model.Task) error {
+	e.targets <- t.ContainerID
+	return nil
+}
+
+func TestReplaceContainerIDPreservesTasksAndDispatchesToReplacement(t *testing.T) {
+	s, _, exact := setup(t)
+	s.executor = targetExecutor{Executor: s.executor, targets: make(chan string, 1)}
+	targets := s.executor.(targetExecutor).targets
+	oldID := exact.ContainerID
+	newID := strings.Repeat("b", 64)
+	save := func(target string) model.Task {
+		t.Helper()
+		task := exact
+		task.ID = 0
+		task.ContainerID = target
+		task.Enabled = false
+		task.NextAt = 0
+		id, err := s.repo.SaveSchedule(task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err = s.repo.Schedule(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	short := save(oldID[:12])
+	unrelated := save(oldID[:12] + strings.Repeat("c", 52))
+	if _, err := s.repo.ClaimSchedule(exact, exact.NextAt, model.Run{Status: "success", StartedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	history, err := s.History(exact.ID)
+	if err != nil || len(history) != 1 {
+		t.Fatalf("history: %+v, %v", history, err)
+	}
+	exact, err = s.repo.Schedule(exact.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-s.wake
+	if count, err := s.ReplaceContainerID(context.Background(), oldID, newID); count != 2 || err != nil {
+		t.Fatalf("migrated %d: %v", count, err)
+	}
+	select {
+	case <-s.wake:
+	default:
+		t.Fatal("scheduler was not woken")
+	}
+	for _, want := range []model.Task{exact, short, unrelated} {
+		if want.ID != unrelated.ID {
+			want.ContainerID = newID
+		}
+		got, err := s.repo.Schedule(want.ID)
+		if err != nil || got != want {
+			t.Fatalf("got %+v, %v; want %+v", got, err, want)
+		}
+	}
+	got, err := s.History(exact.ID)
+	if err != nil || len(got) != 1 || got[0] != history[0] {
+		t.Fatalf("history changed: %+v, %v", got, err)
+	}
+	if _, err := s.repo.ClaimSchedule(exact, exact.NextAt, model.Run{}); !errors.Is(err, model.ErrConflict) {
+		t.Fatalf("stale occurrence claimed: %v", err)
+	}
+	if s.dispatch(time.Unix(exact.NextAt, 0)) {
+		t.Fatal("dispatch needs retry")
+	}
+	s.jobs.Wait()
+	select {
+	case target := <-targets:
+		if target != newID {
+			t.Fatalf("dispatch target=%s", target)
+		}
+	default:
+		t.Fatal("replacement not dispatched")
+	}
+}

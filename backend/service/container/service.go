@@ -19,9 +19,10 @@ import (
 
 // Service 容器服务
 type Service struct {
-	configMu   sync.Mutex
-	dockerRepo dockerrepo.Repository
-	cacheRepo  cacherepo.Repository
+	configMu                    sync.Mutex
+	replaceScheduledContainerID func(context.Context, string, string) (int, error)
+	dockerRepo                  dockerrepo.Repository
+	cacheRepo                   cacherepo.Repository
 }
 
 // New 创建容器服务
@@ -30,6 +31,11 @@ func New(dr dockerrepo.Repository, cr cacherepo.Repository) *Service {
 		dockerRepo: dr,
 		cacheRepo:  cr,
 	}
+}
+
+// SetScheduleMigration wires the node-local scheduler before serving requests.
+func (s *Service) SetScheduleMigration(replace func(context.Context, string, string) (int, error)) {
+	s.replaceScheduledContainerID = replace
 }
 
 // ListContainers 列出容器

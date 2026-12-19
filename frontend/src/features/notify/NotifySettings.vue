@@ -17,20 +17,26 @@ import {
   Send,
   X,
 } from 'lucide-vue-next'
+import { isAxiosError } from 'axios'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
+import { getErrorMessage } from '@/utils/request'
 import { containerApi } from '@/features/container/api'
 import {
   errorText,
   getNotifySettings,
   saveNotifySettings,
   testNotify,
+  testWebhook,
+  type WebhookConfig,
   type NotifySettings,
 } from './api'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import AlertHistory from './components/AlertHistory.vue'
+import WebhookSettings from './components/WebhookSettings.vue'
+import { emptyWebhook, validateWebhook } from './webhook'
 import ShowdocGuideDialog from './components/ShowdocGuideDialog.vue'
 import LoadingOverlay from '@/components/common/LoadingOverlay.vue'
 import { Badge } from '@/components/ui/badge'
@@ -53,8 +59,9 @@ const showGuide = ref(false)
 const showToken = ref(false)
 const customContainerInput = ref('')
 const containerNames = ref<string[]>([])
-const saved = ref<NotifySettings>(emptySettings())
-const form = ref<NotifySettings>(emptySettings())
+type NotifyForm = NotifySettings & { webhook: WebhookConfig }
+const saved = ref<NotifyForm>(emptySettings())
+const form = ref<NotifyForm>(emptySettings())
 
 const tokenPlaceholder = computed(() =>
   saved.value.has_token ? t('notify.tokenKeep') : t('notify.tokenPlaceholder')
@@ -68,8 +75,9 @@ const containerOptions = computed(() => {
   return names
 })
 
-function emptySettings(): NotifySettings {
+function emptySettings(): NotifyForm {
   return {
+    webhook: emptyWebhook(),
     enabled: false,
     token: '',
     token_mask: '',
@@ -112,8 +120,8 @@ async function loadContainers() {
 }
 
 function applySettings(data: NotifySettings) {
-  saved.value = { ...emptySettings(), ...data, token: '', containers: data.containers ?? [] }
-  form.value = { ...saved.value, containers: [...saved.value.containers] }
+  saved.value = { ...emptySettings(), ...data, webhook: { ...emptyWebhook(), ...data.webhook }, token: '', containers: data.containers ?? [] }
+  form.value = { ...saved.value, webhook: { ...saved.value.webhook }, containers: [...saved.value.containers] }
 }
 
 async function loadSettings() {
@@ -130,27 +138,45 @@ async function loadSettings() {
   }
 }
 
+function notifyFallbackError(error: unknown, fallback: string) {
+  if (isAxiosError(error)) {
+    const status = error.response?.status ?? 0
+    if (status === 401 || status === 403 || status >= 500 || getErrorMessage(error.response?.data)) {
+      return
+    }
+    if (!error.response && error.message) return
+  }
+  toast.error(errorText(error, fallback))
+}
+
 async function handleSave() {
   if (loading.value || loadFailed.value || saving.value) return
+  const invalid = validateWebhook(form.value.webhook)
+  if (invalid) return toast.error(t(invalid))
   saving.value = true
   try {
     const { data } = await saveNotifySettings({ ...form.value, containers: form.value.containers || [] })
     applySettings(data)
     toast.success(t('notify.saved'))
   } catch (error) {
-    toast.error(errorText(error, t('notify.saveFailed')))
+    notifyFallbackError(error, t('notify.saveFailed'))
   } finally {
     saving.value = false
   }
 }
 
-async function handleTest() {
+async function handleTest(channel: 'showdoc' | 'webhook') {
+  if (channel === 'webhook') {
+    const invalid = validateWebhook(form.value.webhook, true)
+    if (invalid) return toast.error(t(invalid))
+  }
   testing.value = true
   try {
-    await testNotify(form.value.token || '')
+    if (channel === 'webhook') await testWebhook(form.value.webhook)
+    else await testNotify(form.value.token || '')
     toast.success(t('notify.testSent'))
   } catch (error) {
-    toast.error(errorText(error, t('notify.testFailed')))
+    notifyFallbackError(error, t('notify.testFailed'))
   } finally {
     testing.value = false
   }
@@ -245,6 +271,8 @@ onMounted(() => {
                   </div>
                 </CardContent>
               </Card>
+
+              <WebhookSettings v-model="form.webhook" :busy="loading || testing || saving" @test="handleTest('webhook')" />
 
               <!-- Scope -->
               <Card class="gap-3 py-4 shadow-none">
@@ -406,8 +434,8 @@ onMounted(() => {
               </Card>
             </div>
             <div class="flex shrink-0 flex-wrap justify-end gap-2 border-t px-5 py-3">
-              <Button variant="outline" :disabled="loading || testing || saving" @click="handleTest">
-                <Loader2 v-if="testing" class="animate-spin" /><Send v-else />{{ t('notify.test') }}
+              <Button variant="outline" :disabled="loading || testing || saving" @click="handleTest('showdoc')">
+                <Loader2 v-if="testing" class="animate-spin" /><Send v-else />{{ t('notify.showdocTest') }}
               </Button>
               <Button data-testid="save-alerts" :disabled="loading || testing || saving" @click="handleSave">
                 <Loader2 v-if="saving" class="animate-spin" />{{ t('common.save') }}

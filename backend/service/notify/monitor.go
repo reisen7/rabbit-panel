@@ -105,7 +105,19 @@ func (s *Service) HandleEvent(ctx context.Context, ev ContainerAlertEvent) {
 
 	alerts := s.evaluateEvent(cfg, ev)
 	for _, alert := range alerts {
-		s.deliverAlert(ctx, cfg.Token, ev, alert)
+		if cfg.Enabled {
+			s.deliverAlert(ctx, "Showdoc", ev, alert, func(ctx context.Context) error {
+				if strings.TrimSpace(cfg.Token) == "" {
+					return fmt.Errorf("未配置 Showdoc Token")
+				}
+				return s.push(ctx, cfg.Token, alert.title, alert.content)
+			})
+		}
+		if webhook := cfg.webhook(); webhook.Enabled {
+			s.deliverAlert(ctx, "Webhook", ev, alert, func(ctx context.Context) error {
+				return s.pushWebhook(ctx, webhook, ev, alert)
+			})
+		}
 	}
 }
 
@@ -115,7 +127,7 @@ func (s *Service) evaluateEvent(cfg NotifyConfig, ev ContainerAlertEvent) []pend
 		now = s.now()
 	}
 	key := containerStateKey(ev.NodeID, ev.ContainerName, ev.ContainerID)
-	inScope := cfg.Enabled && matchesNotifyScope(cfg, ev.ContainerName)
+	inScope := (cfg.Enabled || cfg.webhook().Enabled) && matchesNotifyScope(cfg, ev.ContainerName)
 	cooldown := time.Duration(cfg.CooldownMinutes) * time.Minute
 	if cooldown <= 0 {
 		cooldown = 10 * time.Minute
@@ -244,7 +256,7 @@ func (s *Service) evaluateEvent(cfg NotifyConfig, ev ContainerAlertEvent) []pend
 	return out
 }
 
-func (s *Service) deliverAlert(ctx context.Context, token string, ev ContainerAlertEvent, alert pendingAlert) {
+func (s *Service) deliverAlert(ctx context.Context, channel string, ev ContainerAlertEvent, alert pendingAlert, send func(context.Context) error) error {
 	rec := &sqlite.NotifyAlertRecord{
 		NodeID:        ev.NodeID,
 		NodeName:      ev.NodeName,
@@ -256,21 +268,18 @@ func (s *Service) deliverAlert(ctx context.Context, token string, ev ContainerAl
 		CreatedAt:     ev.Timestamp,
 	}
 
-	if strings.TrimSpace(token) == "" {
+	// Keep legacy Showdoc titles unchanged. Channel labels in titles also work with historical schema/UI.
+	if channel == "Webhook" {
+		rec.Title = "[Webhook] " + rec.Title
+	}
+	pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	err := send(pushCtx)
+	rec.Status = "sent"
+	if err != nil {
 		rec.Status = "failed"
-		rec.ErrorMessage = "未配置 Showdoc Token"
-	} else {
-		pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := s.push(pushCtx, token, alert.title, alert.content)
-		cancel()
-		if err != nil {
-			rec.Status = "failed"
-			rec.ErrorMessage = err.Error()
-			log.Printf("[Notify] 推送告警失败 (%s/%s %s): %v", ev.NodeName, ev.ContainerName, alert.eventType, err)
-		} else {
-			rec.Status = "sent"
-			log.Printf("[Notify] 已推送告警 (%s/%s %s)", ev.NodeName, ev.ContainerName, alert.eventType)
-		}
+		rec.ErrorMessage = err.Error()
+		log.Printf("[Notify] %s 推送告警失败 (%s/%s %s): %v", channel, ev.NodeName, ev.ContainerName, alert.eventType, err)
 	}
 
 	s.mu.RLock()
@@ -281,6 +290,7 @@ func (s *Service) deliverAlert(ctx context.Context, token string, ev ContainerAl
 			log.Printf("[Notify] 保存告警历史失败: %v", err)
 		}
 	}
+	return err
 }
 
 func (s *Service) ensureStateMapsLocked() {

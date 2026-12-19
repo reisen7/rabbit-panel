@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -83,6 +84,15 @@ func (r *Store) querySchedules(query string, args ...any) ([]model.Task, error) 
 	return tasks, rows.Err()
 }
 
+func (r *Store) ReplaceScheduleContainerID(ctx context.Context, oldID, shortID, newID string) (int, error) {
+	result, err := r.db.ExecContext(ctx, "UPDATE schedules SET container_id=? WHERE container_id IN (?,?)", newID, oldID, shortID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := result.RowsAffected()
+	return int(n), err
+}
+
 func (r *Store) SaveSchedule(t model.Task) (int64, error) {
 	values := []any{t.Name, t.Action, t.ContainerID, t.ContainerName, t.Cron, t.Timezone, t.Enabled, t.NextAt}
 	if t.ID == 0 {
@@ -121,8 +131,8 @@ func (r *Store) ClaimSchedule(t model.Task, next int64, run model.Run) (int64, e
 		return 0, err
 	}
 	defer tx.Rollback()
-	if err = checkScheduleWrite(tx.Exec(`UPDATE schedules SET next_at=? WHERE id=? AND revision=? AND next_at=?`,
-		next, t.ID, t.Revision, t.NextAt)); err != nil {
+	if err = checkScheduleWrite(tx.Exec(`UPDATE schedules SET next_at=? WHERE id=? AND revision=? AND next_at=? AND container_id=?`,
+		next, t.ID, t.Revision, t.NextAt, t.ContainerID)); err != nil {
 		return 0, err
 	}
 	result, err := tx.Exec(`INSERT INTO schedule_runs(task_id,trigger,action,container_name,started_at,finished_at,status,message)

@@ -137,6 +137,7 @@ declare module 'vue' {
     TooltipTrigger: typeof import('./components/ui/tooltip/TooltipTrigger.vue')['default']
     UpdateBanner: typeof import('./features/update/components/UpdateBanner.vue')['default']
     UpdateDialog: typeof import('./features/update/components/UpdateDialog.vue')['default']
+    WebhookSettings: typeof import('./features/notify/components/WebhookSettings.vue')['default']
     WeChatQRPanel: typeof import('./features/wechat/components/WeChatQRPanel.vue')['default']
   }
 }

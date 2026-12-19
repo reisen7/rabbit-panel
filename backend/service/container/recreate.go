@@ -56,6 +56,17 @@ func (s *Service) recreateContainer(ctx context.Context, plan *configPlan, markE
 	if err := s.dockerRepo.ContainerRemove(operation, backup.id, container.RemoveOptions{}); err != nil {
 		result.Warning = fmt.Sprintf("重建成功，但备份 %s 清理失败: %v", backup.backupName, err)
 	}
+	if s.replaceScheduledContainerID != nil {
+		migration, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if _, err := s.replaceScheduledContainerID(migration, backup.id, created.ID); err != nil {
+			warning := fmt.Sprintf("重建成功，但定时任务目标迁移失败: %v", err)
+			if result.Warning != "" {
+				result.Warning += "；"
+			}
+			result.Warning += warning
+		}
+	}
 	return result, nil
 }
 

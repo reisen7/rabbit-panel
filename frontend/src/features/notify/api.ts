@@ -1,6 +1,18 @@
 import request from '@/utils/request'
+import { webhookRequest } from './webhook'
+
+export interface WebhookConfig {
+  enabled: boolean
+  url: string
+  method: 'POST' | 'PUT'
+  content_type: string
+  headers?: Record<string, string>
+  payload_template: string
+  allow_private: boolean
+}
 
 export interface NotifySettings {
+  webhook?: WebhookConfig
   enabled: boolean
   token?: string
   token_mask: string
@@ -33,11 +45,15 @@ export function getNotifySettings() {
 }
 
 export function saveNotifySettings(data: NotifySettings) {
-  return request.post<NotifySettings>('/settings/notify', data)
+  return request.post<NotifySettings>('/settings/notify', data.webhook ? { ...data, webhook: webhookRequest(data.webhook) } : data)
 }
 
 export function testNotify(token: string) {
   return request.post('/settings/notify/test', { token }, { timeout: 20000 })
+}
+
+export function testWebhook(config: WebhookConfig) {
+  return request.post('/settings/notify/test', { channel: 'webhook', webhook: webhookRequest(config) }, { timeout: 20000 })
 }
 
 export function getNotifyHistory(limit = 50) {

@@ -234,6 +234,7 @@ func (app *App) initServices() {
 		Containers:       app.ContainerService,
 		MarkExpectedStop: app.NotifyService.MarkExpectedStop,
 	})
+	app.ContainerService.SetScheduleMigration(app.Schedules.ReplaceContainerID)
 	app.Schedules.Start()
 	app.AgentService = agent.New(app.SQLiteRepo, app.DockerRepo)
 	app.AgentService.UseRegistry(app.RegistryService)

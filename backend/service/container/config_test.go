@@ -344,3 +344,49 @@ func TestConfig_VerifiesRunningReplacementBeforeDeletingBackup(t *testing.T) {
 		t.Fatalf("unexpected lifecycle: %v %+v %v", err, result, d.events)
 	}
 }
+
+func TestConfig_RecreationMigratesSchedulesOnlyAfterReplacementSucceeds(t *testing.T) {
+	for _, tc := range []struct {
+		name, fail string
+		migrateErr error
+		wantCalled bool
+	}{
+		{name: "success", wantCalled: true},
+		{name: "migration and cleanup warnings", fail: "remove:original", migrateErr: errors.New("database unavailable"), wantCalled: true},
+		{name: "startup rollback", fail: "start:replacement"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := configFixture()
+			d.fail = []string{tc.fail}
+			svc := New(d, nil)
+			called := false
+			svc.SetScheduleMigration(func(ctx context.Context, oldID, newID string) (int, error) {
+				called = true
+				if oldID != "original" || newID != "replacement" || ctx.Err() != nil ||
+					!slices.Contains(d.events, "inspect:replacement") {
+					t.Fatalf("migration before verified replacement: %s -> %s, %v", oldID, newID, d.events)
+				}
+				return 1, tc.migrateErr
+			})
+			result, err := svc.SaveConfig(context.Background(), model.ContainerConfigRequest{
+				ContainerID: d.inspect.ID, Revision: ConfigRevision(d.inspect), ConfirmRecreate: true,
+				Changes: model.ContainerChanges{Cmd: []string{"new"}},
+			}, SaveChanges, nil)
+			if called != tc.wantCalled {
+				t.Fatalf("callback called=%t, err=%v", called, err)
+			}
+			if !tc.wantCalled {
+				if err == nil || result.Recreated || !slices.Contains(d.events, "start:original") {
+					t.Fatalf("rollback: %+v, %v, %v", result, err, d.events)
+				}
+				return
+			}
+			if err != nil || !result.Recreated || result.ContainerID != "replacement" {
+				t.Fatalf("recreation: %+v, %v", result, err)
+			}
+			if tc.migrateErr != nil && (!strings.Contains(result.Warning, "database unavailable") || !strings.Contains(result.Warning, "remove:original")) {
+				t.Fatalf("missing warnings: %s", result.Warning)
+			}
+		})
+	}
+}

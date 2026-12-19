@@ -16,6 +16,7 @@ import (
 
 type Repository interface {
 	Schedules() ([]model.Task, error)
+	ReplaceScheduleContainerID(context.Context, string, string, string) (int, error)
 	Schedule(int64) (model.Task, error)
 	NextScheduleAt() (int64, error)
 	DueSchedules(int64) ([]model.Task, error)
@@ -38,7 +39,7 @@ type Service struct {
 	ctx      context.Context
 	mu       sync.Mutex
 	// One operation per container, including manual runs and different tasks.
-	active map[string]int64
+	active map[int64]string
 	jobs   sync.WaitGroup
 	wake   chan struct{}
 	done   chan struct{}
@@ -47,7 +48,7 @@ type Service struct {
 func New(parent context.Context, repo Repository, executor Executor) *Service {
 	return &Service{
 		repo: repo, executor: executor, ctx: parent,
-		active: make(map[string]int64),
+		active: make(map[int64]string),
 		wake:   make(chan struct{}, 1),
 		done:   make(chan struct{}),
 	}
@@ -75,11 +76,38 @@ func (s *Service) List() ([]model.Task, error) {
 	defer s.mu.Unlock()
 	tasks, err := s.repo.Schedules()
 	for i := range tasks {
-		if s.active[tasks[i].ContainerID] == tasks[i].ID {
+		if s.active[tasks[i].ID] != "" {
 			tasks[i].LastStatus = "running"
 		}
 	}
 	return tasks, err
+}
+
+// ReplaceContainerID retargets persisted occurrences without changing their timing or revision.
+func (s *Service) ReplaceContainerID(ctx context.Context, oldID, newID string) (int, error) {
+	if len(oldID) != 64 || len(newID) != 64 || !containerID.MatchString(oldID) || !containerID.MatchString(newID) {
+		return 0, fmt.Errorf("%w: 迁移需要完整容器 ID", model.ErrInvalid)
+	}
+	if oldID == newID {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	shortID := oldID[:12]
+	count, err := s.repo.ReplaceScheduleContainerID(ctx, oldID, shortID, newID)
+	if err != nil {
+		return 0, err
+	}
+	for id, target := range s.active {
+		if target == oldID || target == shortID {
+			s.active[id] = newID
+		}
+	}
+	// The timer reads SQLite on wake; no separate cron registration is kept.
+	if count > 0 {
+		s.wakeScheduler()
+	}
+	return count, nil
 }
 
 func (s *Service) History(id int64) ([]model.Run, error) {
@@ -104,13 +132,13 @@ func (s *Service) Save(ctx context.Context, id, revision int64, spec model.Spec)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	fullID, name, err := s.executor.Resolve(ctx, spec.ContainerID)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", model.ErrInvalid, err)
 	}
 	spec.ContainerID = fullID
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if id != 0 {
 		if _, err = s.current(id, revision); err != nil {
 			return 0, err
@@ -178,7 +206,7 @@ func (s *Service) current(id, revision int64) (model.Task, error) {
 	if t.Revision != revision {
 		return t, model.ErrConflict
 	}
-	if s.active[t.ContainerID] == id {
+	if s.active[id] != "" {
 		return t, model.ErrBusy
 	}
 	return t, nil
@@ -226,7 +254,13 @@ func (s *Service) launch(t model.Task, now time.Time, trigger string) error {
 	if len(s.active) >= maxConcurrentTasks {
 		return errCapacity
 	}
-	busy := s.active[t.ContainerID] != 0
+	busy := false
+	for id, target := range s.active {
+		if id == t.ID || target == t.ContainerID {
+			busy = true
+			break
+		}
+	}
 	run := model.Run{StartedAt: now.Unix(), Trigger: trigger, Status: "running"}
 	next := t.NextAt
 	if trigger == "scheduled" {
@@ -253,7 +287,7 @@ func (s *Service) launch(t model.Task, now time.Time, trigger string) error {
 	if err != nil || run.Status == "skipped" {
 		return err
 	}
-	s.active[t.ContainerID] = t.ID
+	s.active[t.ID] = t.ContainerID
 	s.jobs.Add(1)
 	go s.execute(t, runID)
 	return nil
@@ -275,7 +309,7 @@ func (s *Service) execute(t model.Task, id int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	wasFull := len(s.active) == maxConcurrentTasks
-	delete(s.active, t.ContainerID)
+	delete(s.active, t.ID)
 	if wasFull {
 		s.wakeScheduler()
 	}

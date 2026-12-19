@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,28 +23,30 @@ const showdocPushHost = "https://push.showdoc.com.cn/server/api/push/"
 
 var showdocTokenPattern = regexp.MustCompile(`^[A-Za-z0-9]{8,128}$`)
 
-// NotifyConfig 是 Showdoc 异常通知的绑定设置。Token 只存在服务端。
+// NotifyConfig stores channel settings and the shared alert rules. Enabled controls Showdoc.
 type NotifyConfig struct {
-	Enabled         bool     `json:"enabled"`
-	Token           string   `json:"token,omitempty"`
-	TokenMask       string   `json:"token_mask"`
-	HasToken        bool     `json:"has_token"`
-	AllContainers   bool     `json:"all_containers"`
-	Containers      []string `json:"containers"`
-	ExitNonZero     bool     `json:"exit_nonzero"`
-	Unhealthy       bool     `json:"unhealthy"`
-	RestartStorm    bool     `json:"restart_storm"`
-	Recovery        bool     `json:"recovery"`
-	CooldownMinutes int      `json:"cooldown_minutes"`
+	Webhook         *WebhookConfig `json:"webhook,omitempty"`
+	Enabled         bool           `json:"enabled"`
+	Token           string         `json:"token,omitempty"`
+	TokenMask       string         `json:"token_mask"`
+	HasToken        bool           `json:"has_token"`
+	AllContainers   bool           `json:"all_containers"`
+	Containers      []string       `json:"containers"`
+	ExitNonZero     bool           `json:"exit_nonzero"`
+	Unhealthy       bool           `json:"unhealthy"`
+	RestartStorm    bool           `json:"restart_storm"`
+	Recovery        bool           `json:"recovery"`
+	CooldownMinutes int            `json:"cooldown_minutes"`
 }
 
-// Service 保存通知绑定，评估容器异常事件并负责向 Showdoc 推送消息与落库历史。
+// Service stores notification settings, evaluates events, and delivers alerts.
 type Service struct {
-	mu       sync.RWMutex
-	path     string
-	pushHost string
-	config   NotifyConfig
-	client   *http.Client
+	mu            sync.RWMutex
+	path          string
+	pushHost      string
+	config        NotifyConfig
+	client        *http.Client
+	webhookClient *http.Client
 
 	alertRepo sqlite.INotifyAlertRepository
 
@@ -133,6 +136,13 @@ func (s *Service) Save(input NotifyConfig) (NotifyConfig, error) {
 	defer s.mu.Unlock()
 
 	next := s.config
+	if input.Webhook != nil {
+		webhook, err := normalizeWebhook(*input.Webhook, next.webhook())
+		if err != nil {
+			return NotifyConfig{}, err
+		}
+		next.Webhook = &webhook
+	}
 	token, keep, err := normalizeShowdocToken(input.Token)
 	if err != nil {
 		return NotifyConfig{}, err
@@ -158,28 +168,85 @@ func (s *Service) Save(input NotifyConfig) (NotifyConfig, error) {
 	if next.CooldownMinutes > 1440 {
 		next.CooldownMinutes = 1440
 	}
-	s.config = next
-	if err := s.persistLocked(); err != nil {
+	if err := s.persistLocked(next); err != nil {
 		return NotifyConfig{}, err
 	}
+	s.config = next
 	return publicNotifyConfig(next), nil
 }
 
-// Test 向固定的 Showdoc 推送地址发一条测试消息。传入的 Token 只用于这一次，不会写入文件。
+type TestRequest struct {
+	Channel string         `json:"channel"`
+	Token   string         `json:"token"`
+	Webhook *WebhookConfig `json:"webhook,omitempty"`
+}
+
+// Test preserves the original Showdoc-only call and request format.
 func (s *Service) Test(ctx context.Context, token string) error {
+	s.mu.RLock()
+	savedToken := s.config.Token
+	s.mu.RUnlock()
+	return s.testShowdoc(ctx, token, savedToken)
+}
+
+func (s *Service) TestChannels(ctx context.Context, input TestRequest) error {
+	s.mu.RLock()
+	saved := s.config
+	s.mu.RUnlock()
+	switch input.Channel {
+	case "", "showdoc":
+		return s.testShowdoc(ctx, input.Token, saved.Token)
+	case "webhook":
+		return s.testWebhook(ctx, input.Webhook, saved.webhook())
+	case "all":
+		if !saved.Enabled && !saved.webhook().Enabled {
+			return errors.New("请先启用通知渠道")
+		}
+		var showdoc, webhook error
+		if saved.Enabled {
+			showdoc = s.testShowdoc(ctx, input.Token, saved.Token)
+		}
+		if saved.webhook().Enabled {
+			webhook = s.testWebhook(ctx, input.Webhook, saved.webhook())
+		}
+		return errors.Join(showdoc, webhook)
+	default:
+		return errors.New("不支持的通知渠道")
+	}
+}
+
+var testAlert = pendingAlert{
+	eventType: "test", title: "Rabbit Panel 测试",
+	content: "这是一条测试消息。收到它，说明通知绑定已经接通。",
+}
+
+func (s *Service) testShowdoc(ctx context.Context, token, savedToken string) error {
 	normalized, keep, err := normalizeShowdocToken(token)
 	if err != nil {
 		return err
 	}
 	if keep {
-		s.mu.RLock()
-		normalized = s.config.Token
-		s.mu.RUnlock()
+		normalized = savedToken
 	}
 	if normalized == "" {
-		return fmt.Errorf("请先填写 Showdoc Token")
+		return errors.New("请先填写 Showdoc Token")
 	}
-	return s.push(ctx, normalized, "Rabbit Panel 测试", "这是一条测试消息。收到它，说明通知绑定已经接通。")
+	return s.push(ctx, normalized, testAlert.title, testAlert.content)
+}
+
+func (s *Service) testWebhook(ctx context.Context, input *WebhookConfig, saved WebhookConfig) error {
+	ev := ContainerAlertEvent{Timestamp: s.now()}
+	return s.deliverAlert(ctx, "Webhook", ev, testAlert, func(ctx context.Context) error {
+		cfg := saved
+		if input != nil {
+			var err error
+			cfg, err = normalizeWebhook(*input, saved)
+			if err != nil {
+				return err
+			}
+		}
+		return s.pushWebhook(ctx, cfg, ev, testAlert)
+	})
 }
 
 func (s *Service) push(ctx context.Context, token, title, content string) error {
@@ -242,18 +309,33 @@ func (s *Service) load() error {
 	return nil
 }
 
-func (s *Service) persistLocked() error {
+func (s *Service) persistLocked(cfg NotifyConfig) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
 		return err
 	}
-	payload, err := json.MarshalIndent(s.config, "", "  ")
+	payload, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
 	return atomicfile.Write(s.path, append(payload, '\n'), 0600)
 }
 
+func (cfg NotifyConfig) webhook() WebhookConfig {
+	if cfg.Webhook != nil {
+		return *cfg.Webhook
+	}
+	return WebhookConfig{}
+}
+
 func publicNotifyConfig(cfg NotifyConfig) NotifyConfig {
+	webhook := cfg.webhook().withDefaults()
+	if len(webhook.Headers) != 0 {
+		webhook.Headers = make(map[string]string, len(webhook.Headers))
+		for key := range cfg.Webhook.Headers {
+			webhook.Headers[key] = webhookHeaderMask
+		}
+	}
+	cfg.Webhook = &webhook
 	cfg.HasToken = cfg.Token != ""
 	cfg.TokenMask = maskToken(cfg.Token)
 	cfg.Token = ""

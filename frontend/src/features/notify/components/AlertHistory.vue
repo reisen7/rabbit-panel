@@ -153,8 +153,10 @@ onMounted(loadHistory)
               {{ formatAlertTime(item.created_at) }}
             </span>
           </div>
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
-            <span class="font-mono break-all">{{ item.node_name || item.node_id }} / {{ item.container_name }}</span>
+          <div v-if="item.node_name || item.node_id || item.container_name || item.container_id" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+            <span v-if="item.node_name || item.node_id || item.container_name" class="font-mono break-all">
+              {{ [item.node_name || item.node_id, item.container_name].filter(Boolean).join(' / ') }}
+            </span>
             <span v-if="item.container_id" class="font-mono break-all opacity-75">({{ item.container_id }})</span>
           </div>
           <p v-if="item.error_message" class="text-destructive break-words text-[11px]">

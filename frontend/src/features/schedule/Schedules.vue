@@ -153,7 +153,6 @@ useNodeRefresh(() => {
   history.value = undefined
   tasks.value = []
   runs.value = []
-  showNotify.value = false
   saving.value = loading.value = loadFailed.value = false
   return refresh()
 })
