@@ -25,10 +25,10 @@ export const containerApi = {
    * Get list of all containers
    * @returns Array of container info
    */
-  async list(): Promise<ContainerInfo[]> {
+  async list(refresh?: boolean): Promise<ContainerInfo[]> {
     // 添加时间戳避免浏览器缓存
     const response = await request.get<ContainerInfo[]>('/containers', {
-      params: { _t: Date.now() }
+      params: { _t: Date.now(), ...(refresh ? { refresh: 'true' } : {}) }
     })
     return response.data
   },
@@ -45,6 +45,7 @@ export const containerApi = {
   async prune(): Promise<ContainerPruneResult> {
     const response = await request.post<ContainerPruneResult>('/containers/prune', {}, {
       headers: { 'X-Target-Node': getTargetNodeId() },
+      suppressErrorMessage: true,
     })
     return response.data
   },

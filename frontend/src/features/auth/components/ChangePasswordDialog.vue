@@ -166,7 +166,7 @@ watch(visible, (newVal) => {
 <template>
   <Dialog v-model:open="visible">
     <DialogContent
-      class="sm:max-w-[440px]"
+      class="sm:max-w-[440px] max-h-[90dvh] overflow-y-auto"
       :show-close-button="!isForced"
       @interact-outside="(e) => { if (isForced) e.preventDefault() }"
       @escape-key-down="(e) => { if (isForced) e.preventDefault() }"
@@ -232,6 +232,7 @@ watch(visible, (newVal) => {
             <div class="flex items-center gap-2">
               <span class="text-xs text-muted-foreground whitespace-nowrap">密码强度：</span>
               <Progress
+                aria-label="密码强度"
                 :model-value="strengthPercentage"
                 class="h-1.5 max-w-[140px]"
                 :indicator-style="{ backgroundColor: strengthColor }"

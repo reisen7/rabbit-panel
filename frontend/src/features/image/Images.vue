@@ -4,6 +4,7 @@ import { RefreshCw, Search, Trash2, Box, Play } from 'lucide-vue-next'
 import { useImageStore, type SortField } from './store'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
+import { reportPruneError } from '@/features/node/pruneError'
 import { useConfirm } from '@/composables/useConfirm'
 import { getTargetNodeId } from '@/features/node/targetNode'
 import { useNodesStore } from '@/features/node/store'
@@ -145,8 +146,8 @@ async function handlePrune(scope: ImagePruneRequest) {
       return
     }
     toast.success(t('image.pruneSuccess', { count, size: formatBytes(result.spaceReclaimed) }))
-  } catch {
-    // Error is handled by request interceptor
+  } catch (error) {
+    reportPruneError(error, target.name)
   } finally {
     if (target === pruneTarget.value) pruneTarget.value = null
   }
@@ -179,7 +180,7 @@ onMounted(() => {
         </Button>
         <Button
           variant="outline"
-          class="text-amber-600 dark:text-amber-500"
+          class="text-amber-700 dark:text-amber-400"
           :disabled="imageStore.unusedCount === 0 || imageStore.loading || imageStore.pruning"
           @click="openPruneDialog"
         >

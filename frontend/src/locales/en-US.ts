@@ -217,6 +217,7 @@ export default {
     stopped: 'Stopped',
     paused: 'Paused',
     created: 'Created',
+    dead: 'Dead',
     image: 'Image',
     ports: 'Ports',
     volumes: 'Volumes',
@@ -225,7 +226,7 @@ export default {
     restartPolicy: 'Restart Policy',
     dockerRun: 'Docker Run Command',
     prune: 'Prune Stopped',
-    pruneConfirm: 'Remove {count} stopped containers on node {node}? Running and paused containers are unaffected.',
+    pruneConfirm: 'Prune stopped containers on node {node}? Estimated count: {count}. Docker evaluates all matching containers at execution time. Running and paused containers are unaffected.',
     pruneEmpty: 'Docker removed no containers. The list was refreshed.',
     pruneSuccess: 'Removed {count} stopped containers, reclaimed {size}',
     confirmRemove: 'Are you sure you want to remove this container?',
@@ -417,6 +418,7 @@ export default {
     unusedTaggedImages: 'Unused tagged images',
     includeUnused: 'Also prune all unused tagged images',
     pruneWarning: 'Images will be removed from the selected node. Docker checks references at execution time, so reclaimed space may change.',
+    pruneMultiTagWarning: 'Docker may also remove extra repository tags from multi-tag images still in use, even if those tags are not shown in this preview.',
     pruneEstimate: 'Estimated removal: {count} images',
     pruneAction: 'Confirm prune',
     pruning: 'Pruning…',
@@ -445,7 +447,7 @@ export default {
     removeSuccess: 'Network removed successfully',
     removeFailed: 'Failed to remove network',
     prune: 'Prune Unused',
-    pruneConfirm: 'Remove {count} unused custom networks on node {node}? Built-in networks are unaffected.',
+    pruneConfirm: 'Prune unused custom networks on node {node}? Estimated count: {count}. Docker evaluates all matching networks at execution time. Built-in networks are unaffected.',
     pruneEmpty: 'Docker removed no networks. The list was refreshed.',
     pruneSuccess: 'Removed {count} unused networks',
     createSuccess: 'Network created successfully',
@@ -522,6 +524,9 @@ export default {
 
   // Nodes
   node: {
+    pruneUnsupported: 'Node {node} does not support pruning. Update that node first.',
+    pruneFailed: 'Pruning failed on node {node}: {error}',
+    pruneUnknownError: 'Unknown error',
     title: 'Node Management',
     list: 'Node List',
     master: 'Master',

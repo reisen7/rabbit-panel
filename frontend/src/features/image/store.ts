@@ -1,5 +1,6 @@
 import { useNodeList } from '@/features/node/useNodeList'
 import { defineStore } from 'pinia'
+import { getTargetNodeId } from '@/features/node/targetNode'
 import { ref, computed } from 'vue'
 import { imageApi } from './api'
 import type { ImageInfo, ImagePrunePreview, ImagePruneRequest, ImagePruneResult } from './types'
@@ -107,7 +108,8 @@ export const useImageStore = defineStore('images', () => {
    * Total number of filtered images
    */
   const totalImages = computed(() => filteredImages.value.length)
-  const pruning = ref(false)
+  const pruningNodes = ref(new Set<string>())
+  const pruning = computed(() => pruningNodes.value.has(getTargetNodeId()))
   let nodeGeneration = 0
 
   const prunePreview = computed<ImagePrunePreview>(() => {
@@ -155,16 +157,17 @@ export const useImageStore = defineStore('images', () => {
   }
 
   async function pruneImages(scope: ImagePruneRequest): Promise<ImagePruneResult | null> {
-    if (pruning.value) return null
+    const node = getTargetNodeId()
+    if (pruningNodes.value.has(node)) return null
     const generation = nodeGeneration
-    pruning.value = true
+    pruningNodes.value.add(node)
     try {
       const result = await imageApi.prune(scope)
       if (generation !== nodeGeneration) return null
       await fetchImages(true)
       return generation === nodeGeneration ? result : null
     } finally {
-      pruning.value = false
+      pruningNodes.value.delete(node)
     }
   }
 

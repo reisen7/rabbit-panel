@@ -31,6 +31,7 @@ describe('resource prune', () => {
     await flushPromises()
     const dialog = new DOMWrapper(document.querySelector('[role="dialog"]')!)
     expect(dialog.text()).toContain(t('image.pruneEstimate', { count: 2 }))
+    expect(dialog.text()).not.toContain(t('image.pruneMultiTagWarning'))
     const confirmBtn = () => dialog.findAll('button').find(b => b.text() === t('image.pruneAction'))!
     await confirmBtn().trigger('click')
     expect(wrapper.emitted('confirm')?.[0]).toEqual([{ includeUnused: false }])
@@ -38,6 +39,7 @@ describe('resource prune', () => {
     await dialog.get('[role="checkbox"]').trigger('click')
     await flushPromises()
     expect(dialog.text()).toContain('nginx:old')
+    expect(dialog.text()).toContain(t('image.pruneMultiTagWarning'))
     expect(dialog.text()).toContain(t('image.pruneEstimate', { count: 3 }))
     await confirmBtn().trigger('click')
     expect(wrapper.emitted('confirm')?.[1]).toEqual([{ includeUnused: true }])
@@ -69,7 +71,8 @@ describe('resource prune', () => {
       { id: 'c3', name: 'old', image: 'alpine', status: 'Exited', ports: '', memory: '', created: '', state: 'exited' },
       { id: 'c4', name: 'init', image: 'alpine', status: 'Created', ports: '', memory: '', created: '', state: 'created' },
     ]
-    expect(containers.stoppedCount).toBe(2)
+    containers.containers.push({ ...containers.containers[3]!, id: 'c5', state: 'dead' })
+    expect(containers.stoppedCount).toBe(3)
 
     let finish!: (v: { imagesDeleted: string[]; spaceReclaimed: number }) => void
     vi.mocked(imageApi.prune).mockImplementationOnce(() => new Promise(r => { finish = r }))

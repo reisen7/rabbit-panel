@@ -37,6 +37,11 @@ func (s *ImageService) ListImages(ctx context.Context) ([]model.ImageInfo, error
 		return cached, nil
 	}
 
+	return s.ListImagesForce(ctx)
+}
+
+// ListImagesForce refreshes the cached image list from Docker.
+func (s *ImageService) ListImagesForce(ctx context.Context) ([]model.ImageInfo, error) {
 	// 两个 docker 调用无依赖关系，并行执行减少整体延迟
 	var (
 		images     []image.Summary

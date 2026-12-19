@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { AlertTriangle, Loader2 } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Label } from '@/components/ui/label'
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
@@ -19,6 +20,7 @@ const emit = defineEmits<{
   confirm: [scope: ImagePruneRequest]
 }>()
 const { t } = useI18n()
+const includeUnusedId = 'prune-image-include-unused'
 const includeUnused = ref(false)
 const unusedTaggedCount = computed(() => props.preview.unusedTaggedImages.length)
 const estimate = computed(() =>
@@ -51,17 +53,22 @@ function confirm() {
         </div>
       </dl>
       <div v-if="unusedTaggedCount" class="space-y-2">
-        <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
-          <Checkbox v-model="includeUnused" :disabled="busy" />
-          {{ t('image.includeUnused') }}
-        </label>
+        <div class="flex items-center gap-2">
+          <Checkbox :id="includeUnusedId" v-model="includeUnused" :disabled="busy" />
+          <Label :for="includeUnusedId" class="text-sm font-medium cursor-pointer">
+            {{ t('image.includeUnused') }}
+          </Label>
+        </div>
         <ul v-if="includeUnused" class="max-h-32 overflow-auto rounded-md bg-muted p-3 text-xs font-mono space-y-1">
           <li v-for="name in preview.unusedTaggedImages" :key="name" class="break-all">{{ name }}</li>
         </ul>
       </div>
       <p class="flex gap-2 rounded-md bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-400">
         <AlertTriangle class="mt-0.5 size-4 shrink-0" />
-        {{ t('image.pruneWarning') }}
+        <span class="space-y-1">
+          <span class="block">{{ t('image.pruneWarning') }}</span>
+          <span v-if="includeUnused && unusedTaggedCount > 0" class="block">{{ t('image.pruneMultiTagWarning') }}</span>
+        </span>
       </p>
       <p class="font-medium text-sm">{{ t('image.pruneEstimate', { count: estimate }) }}</p>
       <DialogFooter>

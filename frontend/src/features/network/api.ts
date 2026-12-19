@@ -55,6 +55,7 @@ export const networkApi = {
   async prune(): Promise<NetworkPruneResult> {
     const response = await request.post<NetworkPruneResult>('/networks/prune', {}, {
       headers: { 'X-Target-Node': getTargetNodeId() },
+      suppressErrorMessage: true,
     })
     return response.data
   },

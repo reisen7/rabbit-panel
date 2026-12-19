@@ -36,6 +36,7 @@ func imagePruneRoutes(t *testing.T, daemon http.HandlerFunc) (*gin.Engine, cache
 	app := &config.App{ImageService: dockerservice.NewImageService(dockerrepo.New(cli), cache)}
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
+	RegisterRead(engine.Group("/api"), app)
 	RegisterOperations(engine.Group("/api"), app)
 	return engine, cache
 }
@@ -118,5 +119,32 @@ func TestImagePruneEmptyAndErrorReports(t *testing.T) {
 	})
 	if rec := requestImagePrune(engine, `{}`); rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "image prune failed") {
 		t.Fatalf("lost Docker error: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestImagesListRefreshBypassesAndUpdatesCache(t *testing.T) {
+	engine, cache := imagePruneRoutes(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/images/json") {
+			w.Write([]byte(`[{"Id":"sha256:fresh","RepoTags":["test:fresh"]}]`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/containers/json") {
+			w.Write([]byte(`[]`))
+			return
+		}
+		t.Errorf("unexpected Docker request: %s", r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	})
+	cache.SetImages(nil)
+	for _, tc := range []struct {
+		query     string
+		wantFresh bool
+	}{{"?refresh=false", false}, {"?refresh=true", true}, {"", true}} {
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/images"+tc.query, nil))
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `test`) != tc.wantFresh {
+			t.Errorf("GET with query %q: %d %s", tc.query, rec.Code, rec.Body)
+		}
 	}
 }

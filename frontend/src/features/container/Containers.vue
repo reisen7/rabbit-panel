@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref, onMounted, watch, computed, onUnmounted, reactive } from 'vue'
 import { useRoute } from 'vue-router'
-import { Plus, RefreshCw, Search, Monitor, Trash2 } from 'lucide-vue-next'
+import { Plus, RefreshCw, Search, Monitor, Trash2, Loader2 } from 'lucide-vue-next'
 import { useContainerStore, type ContainerState, type SortField } from './store'
 import { useContainerCreateStore } from './createStore'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
+import { reportPruneError } from '@/features/node/pruneError'
 import { useConfirm } from '@/composables/useConfirm'
 import { getTargetNodeId } from '@/features/node/targetNode'
 import { useNodesStore } from '@/features/node/store'
@@ -163,7 +164,7 @@ function handlePageSizeChange(size: number) {
 }
 
 async function handleRefresh() {
-  await containerStore.fetchContainers()
+  await containerStore.fetchContainers(true)
 }
 
 async function handleContainerAction(id: string, action: 'start' | 'stop' | 'restart' | 'remove') {
@@ -206,7 +207,7 @@ function handleContainerCreated() {
 async function confirmPruneContainers() {
   if (containerStore.loading || containerStore.pruning) return
   const node = getTargetNodeId()
-  await containerStore.fetchContainers()
+  await containerStore.fetchContainers(true)
   if (node !== getTargetNodeId() || containerStore.loading || containerStore.error) return
   const count = containerStore.stoppedCount
   if (!count) {
@@ -233,8 +234,8 @@ async function confirmPruneContainers() {
       count: result.containersDeleted.length,
       size: formatBytes(result.spaceReclaimed),
     }))
-  } catch {
-    // Error is handled by request interceptor
+  } catch (error) {
+    reportPruneError(error, nodeName)
   }
 }
 
@@ -243,6 +244,7 @@ function getStateTagType(state: string): 'success' | 'destructive' | 'warning' |
     case 'running':
       return 'success'
     case 'exited':
+    case 'dead':
       return 'destructive'
     case 'paused':
       return 'warning'
@@ -257,6 +259,8 @@ function getStateLabel(state: string): string {
       return t('container.running')
     case 'exited':
       return t('container.stopped')
+    case 'dead':
+      return t('container.dead')
     case 'paused':
       return t('container.paused')
     case 'created':
@@ -336,12 +340,13 @@ onMounted(async () => {
         </Button>
         <Button
           variant="outline"
-          class="text-amber-600 dark:text-amber-500"
+          class="text-amber-700 dark:text-amber-400"
           :disabled="containerStore.stoppedCount === 0 || containerStore.loading || containerStore.pruning"
           @click="confirmPruneContainers"
         >
-          <Trash2 />
-          {{ t('container.prune') }} ({{ containerStore.stoppedCount }})
+          <Loader2 v-if="containerStore.pruning" class="animate-spin" />
+          <Trash2 v-else />
+          {{ containerStore.pruning ? t('image.pruning') : `${t('container.prune')} (${containerStore.stoppedCount})` }}
         </Button>
         <Button variant="outline" :disabled="containerStore.loading" @click="handleRefresh">
           <RefreshCw :class="{ 'animate-spin': containerStore.loading }" />
@@ -372,6 +377,7 @@ onMounted(async () => {
           <SelectItem value="exited">{{ t('container.stopped') }}</SelectItem>
           <SelectItem value="paused">{{ t('container.paused') }}</SelectItem>
           <SelectItem value="created">{{ t('container.created') }}</SelectItem>
+          <SelectItem value="dead">{{ t('container.dead') }}</SelectItem>
         </SelectContent>
       </Select>
     </div>

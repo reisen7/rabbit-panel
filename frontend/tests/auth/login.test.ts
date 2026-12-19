@@ -5,7 +5,7 @@ import Login from '@/features/auth/Login.vue'
 import { authApi } from '@/features/auth/api'
 import { useAuthStore } from '@/features/auth/store'
 
-const push = vi.hoisted(() => vi.fn())
+const { push, showError } = vi.hoisted(() => ({ push: vi.fn(), showError: vi.fn() }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: { redirect: '/schedules' } }),
   useRouter: () => ({ push }),
@@ -14,7 +14,7 @@ vi.mock('@/features/update/store', () => ({ useUpdateStore: () => ({}) }))
 vi.mock('@/features/auth/api', () => ({
   authApi: { getCaptcha: vi.fn(), login: vi.fn() },
 }))
-vi.mock('@/composables/useToast', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }))
+vi.mock('@/composables/useToast', () => ({ useToast: () => ({ success: vi.fn(), error: showError }) }))
 
 enableAutoUnmount(afterEach)
 afterEach(() => vi.resetAllMocks())
@@ -77,6 +77,20 @@ describe('panel login', () => {
     expect(wrapper.get<HTMLInputElement>('#login-captcha').element.value).toBe('')
     expect(store.isAuthenticated).toBe(false)
     expect(push).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{}, 12],
+    [{ retry_after_seconds: 7 }, 7],
+  ])('uses Retry-After only when the response omits retry_after_seconds (%o)', async (data, seconds) => {
+    const { wrapper } = await renderLogin()
+    vi.mocked(authApi.login).mockRejectedValueOnce({
+      response: { status: 429, headers: { 'retry-after': '12' }, data },
+    })
+    await wrapper.get('#login-password').setValue('test')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith(expect.stringContaining(` ${seconds} 秒后重试`))
   })
 
   it('allows retrying a failed image load and keeps the current code when rate limited', async () => {

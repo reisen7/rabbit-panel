@@ -14,7 +14,11 @@ import (
 )
 
 func (r *handlers) handleContainersList(c *gin.Context) {
-	containers, err := r.app.ContainerService.ListContainers(c.Request.Context())
+	list := r.app.ContainerService.ListContainers
+	if c.Query("refresh") == "true" {
+		list = r.app.ContainerService.ListContainersForce
+	}
+	containers, err := list(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

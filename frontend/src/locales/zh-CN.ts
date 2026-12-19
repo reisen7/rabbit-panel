@@ -217,6 +217,7 @@ export default {
     stopped: '已停止',
     paused: '已暂停',
     created: '已创建',
+    dead: '已失效',
     image: '镜像',
     ports: '端口',
     volumes: '卷',
@@ -225,7 +226,7 @@ export default {
     restartPolicy: '重启策略',
     dockerRun: 'Docker Run 命令',
     prune: '清理已停止',
-    pruneConfirm: '确定清理节点 {node} 上的 {count} 个已停止容器吗？运行中与暂停的容器不受影响。',
+    pruneConfirm: '确定清理节点 {node} 上已停止的容器吗？预计 {count} 个。Docker 会在执行时判断节点上的所有匹配容器，运行中和暂停的容器不受影响。',
     pruneEmpty: 'Docker 未删除任何容器，列表已刷新。',
     pruneSuccess: '已清理 {count} 个已停止容器，释放 {size}',
     confirmRemove: '确定要删除此容器吗？',
@@ -417,6 +418,7 @@ export default {
     unusedTaggedImages: '未使用的带标签镜像',
     includeUnused: '同时清理所有未使用的带标签镜像',
     pruneWarning: '镜像将从当前节点移除。Docker 会在执行时重新判断引用关系，实际释放空间可能变化。',
+    pruneMultiTagWarning: 'Docker 还可能取消仍在使用的多标签镜像的额外仓库标签，即使这些标签未列在预览中。',
     pruneEstimate: '预计清理 {count} 个镜像',
     pruneAction: '确认清理',
     pruning: '清理中…',
@@ -445,7 +447,7 @@ export default {
     removeSuccess: '网络删除成功',
     removeFailed: '网络删除失败',
     prune: '清理未使用',
-    pruneConfirm: '确定清理节点 {node} 上未使用的 {count} 个自定义网络吗？内置网络不受影响。',
+    pruneConfirm: '确定清理节点 {node} 上未使用的自定义网络吗？预计 {count} 个。Docker 会在执行时判断节点上的所有匹配网络，内置网络不受影响。',
     pruneEmpty: 'Docker 未删除任何网络，列表已刷新。',
     pruneSuccess: '已清理 {count} 个未使用网络',
     createSuccess: '网络创建成功',
@@ -522,6 +524,9 @@ export default {
 
   // Nodes
   node: {
+    pruneUnsupported: '节点 {node} 不支持清理，请先更新该节点。',
+    pruneFailed: '节点 {node} 清理失败：{error}',
+    pruneUnknownError: '未知错误',
     title: '节点管理',
     list: '节点列表',
     master: '主节点',

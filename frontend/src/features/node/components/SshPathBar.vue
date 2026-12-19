@@ -14,11 +14,12 @@ const emit = defineEmits<{ navigate: [path: string] }>()
 const { t } = useI18n()
 const toast = useToast()
 const segments = computed(() => props.currentPath.split('/').filter(Boolean))
-const canGo = computed(() => !props.loading && !!draft.value.trim())
+const normalizedDraft = computed(() => draft.value.replace(/^\s+(?=\/)/, ''))
+const canGo = computed(() => !props.loading && !!normalizedDraft.value.trim())
 
 function goToPath() {
   if (!canGo.value) return
-  emit('navigate', resolveDirectoryPath(props.currentPath, draft.value.trim()))
+  emit('navigate', resolveDirectoryPath(props.currentPath, normalizedDraft.value))
 }
 
 function handlePathKey(event: KeyboardEvent) {
@@ -66,7 +67,7 @@ async function copyPath() {
       />
       <Button
         type="button" variant="outline" size="icon-sm"
-        :aria-label="t('file.copyPath')" :title="t('file.copyPath')" :disabled="!draft"
+        :aria-label="t('file.copyPath')" :title="t('file.copyPath')" :disabled="!draft.trim()"
         @click="copyPath"
       >
         <Copy />

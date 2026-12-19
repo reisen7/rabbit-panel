@@ -87,8 +87,11 @@ async function handleLogin() {
     const response = (e as AxiosError<LoginFailure>)?.response
     if (response?.status === 429) {
       const retryAfter = response.data?.retry_after_seconds ?? Number(response.headers?.['retry-after'])
-      const waitHint = retryAfter > 0 ? `，请在 ${Math.ceil(retryAfter)} 秒后重试` : ''
-      toast.error((response.data?.error || '请求过于频繁') + waitHint)
+      toast.error(
+        retryAfter > 0
+          ? `请求过于频繁，请在 ${Math.ceil(retryAfter)} 秒后重试`
+          : (response.data?.error || '请求过于频繁，请稍后再试'),
+      )
       return
     }
     toast.error(response?.data?.error || '登录失败，请稍后重试')

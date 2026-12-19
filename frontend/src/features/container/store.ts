@@ -1,10 +1,11 @@
 import { defineStore } from 'pinia'
+import { getTargetNodeId } from '@/features/node/targetNode'
 import { ref, computed } from 'vue'
 import { containerApi } from './api'
 import type { ContainerInfo, ContainerPruneResult } from './types'
 import { getSavedPageSize, savePageSize } from '@/utils/pagination'
 
-export type ContainerState = 'all' | 'running' | 'exited' | 'paused' | 'created'
+export type ContainerState = 'all' | 'running' | 'exited' | 'paused' | 'created' | 'dead'
 export type SortField = 'id' | 'name' | 'image' | 'state' | 'created'
 export type SortOrder = 'asc' | 'desc'
 const PAGE_SIZE_STORAGE_KEY = 'rabbit-page-size-containers'
@@ -114,9 +115,10 @@ export const useContainerStore = defineStore('containers', () => {
    * Total number of filtered containers
    */
   const totalContainers = computed(() => filteredContainers.value.length)
-  const pruning = ref(false)
+  const pruningNodes = ref(new Set<string>())
+  const pruning = computed(() => pruningNodes.value.has(getTargetNodeId()))
   const stoppedCount = computed(
-    () => containers.value.filter(c => c.state === 'exited' || c.state === 'created').length
+    () => containers.value.filter(c => c.state === 'exited' || c.state === 'created' || c.state === 'dead').length
   )
 
   // Actions
@@ -133,12 +135,12 @@ export const useContainerStore = defineStore('containers', () => {
     error.value = null
   }
 
-  async function fetchContainers(): Promise<void> {
+  async function fetchContainers(refresh?: boolean): Promise<void> {
     const version = ++listVersion
     try {
       loading.value = true
       error.value = null
-      const data = await containerApi.list()
+      const data = await containerApi.list(refresh)
       if (version === listVersion) containers.value = data
     } catch (e) {
       if (version !== listVersion) return
@@ -173,16 +175,17 @@ export const useContainerStore = defineStore('containers', () => {
   }
 
   async function pruneContainers(): Promise<ContainerPruneResult | null> {
-    if (pruning.value) return null
+    const node = getTargetNodeId()
+    if (pruningNodes.value.has(node)) return null
     const generation = nodeGeneration
-    pruning.value = true
+    pruningNodes.value.add(node)
     try {
       const result = await containerApi.prune()
       if (generation !== nodeGeneration) return null
-      await fetchContainers()
+      await fetchContainers(true)
       return generation === nodeGeneration ? result : null
     } finally {
-      pruning.value = false
+      pruningNodes.value.delete(node)
     }
   }
 

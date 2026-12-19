@@ -17,7 +17,11 @@ import (
 )
 
 func (r *handlers) handleImagesList(c *gin.Context) {
-	images, err := r.app.ImageService.ListImages(c.Request.Context())
+	list := r.app.ImageService.ListImages
+	if c.Query("refresh") == "true" {
+		list = r.app.ImageService.ListImagesForce
+	}
+	images, err := list(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

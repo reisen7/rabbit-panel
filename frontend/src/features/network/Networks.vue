@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ref, onMounted, watch } from 'vue'
-import { RefreshCw, Search, Trash2, Plus, Eye } from 'lucide-vue-next'
+import { RefreshCw, Search, Trash2, Plus, Eye, Loader2 } from 'lucide-vue-next'
 import { useNetworkStore, type SortField } from './store'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
+import { reportPruneError } from '@/features/node/pruneError'
 import { useConfirm } from '@/composables/useConfirm'
 import { getTargetNodeId } from '@/features/node/targetNode'
 import { useNodesStore } from '@/features/node/store'
@@ -129,8 +130,8 @@ async function confirmPruneNetworks() {
       return
     }
     toast.success(t('network.pruneSuccess', { count: result.networksDeleted.length }))
-  } catch {
-    // Error is handled by request interceptor
+  } catch (error) {
+    reportPruneError(error, nodeName)
   }
 }
 
@@ -157,12 +158,13 @@ onMounted(() => {
         </Button>
         <Button
           variant="outline"
-          class="text-amber-600 dark:text-amber-500"
+          class="text-amber-700 dark:text-amber-400"
           :disabled="networkStore.unusedCount === 0 || networkStore.loading || networkStore.pruning"
           @click="confirmPruneNetworks"
         >
-          <Trash2 />
-          {{ t('network.prune') }} ({{ networkStore.unusedCount }})
+          <Loader2 v-if="networkStore.pruning" class="animate-spin" />
+          <Trash2 v-else />
+          {{ networkStore.pruning ? t('image.pruning') : `${t('network.prune')} (${networkStore.unusedCount})` }}
         </Button>
         <Button variant="outline" :disabled="networkStore.loading" @click="handleRefresh">
           <RefreshCw :class="{ 'animate-spin': networkStore.loading }" />

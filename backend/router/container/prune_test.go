@@ -34,6 +34,7 @@ func containerPruneRoutes(t *testing.T, daemon http.HandlerFunc) (*gin.Engine, c
 	app := &config.App{ContainerService: containerservice.New(dockerrepo.New(cli), cache)}
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
+	RegisterRead(engine.Group("/api"), app)
 	RegisterOperations(engine.Group("/api"), app)
 	return engine, cache
 }
@@ -85,5 +86,28 @@ func TestContainerPruneValidationCacheAndReports(t *testing.T) {
 	})
 	if rec := requestContainerPrune(engine, `{}`); rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "container prune failed") {
 		t.Fatalf("lost Docker error: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestContainersListRefreshBypassesAndUpdatesCache(t *testing.T) {
+	engine, cache := containerPruneRoutes(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/containers/json") {
+			w.Write([]byte(`[{"Id":"0123456789abcdef","Names":["/fresh"],"State":"dead"}]`))
+			return
+		}
+		t.Errorf("unexpected Docker request: %s", r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	})
+	cache.SetContainers(nil)
+	for _, tc := range []struct {
+		query     string
+		wantFresh bool
+	}{{"?refresh=false", false}, {"?refresh=true", true}, {"", true}} {
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/containers"+tc.query, nil))
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"state":"dead"`) != tc.wantFresh {
+			t.Errorf("GET with query %q: %d %s", tc.query, rec.Code, rec.Body)
+		}
 	}
 }

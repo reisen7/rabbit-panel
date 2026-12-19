@@ -42,6 +42,7 @@ export const volumeApi = {
     const response = await request.post<VolumePruneResult>('/volumes/prune', scope, {
       // 固定确认时的目标，避免请求排队期间自动切换到另一节点。
       headers: { 'X-Target-Node': getTargetNodeId() },
+      suppressErrorMessage: true,
     })
     return response.data
   },

@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   backend:
+    needs: frontend
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -27,6 +28,11 @@ jobs:
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: backend/.dist
 
       - name: Vet
         run: go vet ./...
@@ -58,3 +64,10 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: backend/.dist/
+          include-hidden-files: true
+          if-no-files-found: error

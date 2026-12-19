@@ -42,6 +42,7 @@ export const imageApi = {
   async prune(scope: ImagePruneRequest): Promise<ImagePruneResult> {
     const response = await request.post<ImagePruneResult>('/images/prune', scope, {
       headers: { 'X-Target-Node': getTargetNodeId() },
+      suppressErrorMessage: true,
     })
     return response.data
   },

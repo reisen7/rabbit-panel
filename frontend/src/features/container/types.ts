@@ -6,7 +6,7 @@ export interface ContainerInfo {
   ports: string
   memory: string
   created: string
-  state: 'running' | 'exited' | 'paused' | 'created'
+  state: 'running' | 'exited' | 'paused' | 'created' | 'dead'
 }
 
 export interface ContainerPruneResult {

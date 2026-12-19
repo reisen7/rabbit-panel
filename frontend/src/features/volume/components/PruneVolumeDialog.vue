@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { AlertTriangle, Loader2 } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Label } from '@/components/ui/label'
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
@@ -19,6 +20,7 @@ const emit = defineEmits<{
   confirm: [scope: VolumePruneRequest]
 }>()
 const { t } = useI18n()
+const includeNamedId = 'prune-volume-include-named'
 const includeNamed = ref(false)
 const namedCount = computed(() => props.preview.namedVolumes.length)
 const estimate = computed(() =>
@@ -51,10 +53,12 @@ function confirm() {
         </div>
       </dl>
       <div v-if="namedCount" class="space-y-2">
-        <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
-          <Checkbox v-model="includeNamed" :disabled="busy" />
-          {{ t('volumes.includeNamed') }}
-        </label>
+        <div class="flex items-center gap-2">
+          <Checkbox :id="includeNamedId" v-model="includeNamed" :disabled="busy" />
+          <Label :for="includeNamedId" class="text-sm font-medium cursor-pointer">
+            {{ t('volumes.includeNamed') }}
+          </Label>
+        </div>
         <ul v-if="includeNamed" class="max-h-32 overflow-auto rounded-md bg-muted p-3 text-xs font-mono space-y-1">
           <li v-for="name in preview.namedVolumes" :key="name" class="break-all">{{ name }}</li>
         </ul>

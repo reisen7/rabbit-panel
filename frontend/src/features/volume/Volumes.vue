@@ -5,6 +5,7 @@ import { RefreshCw, Search, Trash2, Plus } from 'lucide-vue-next'
 import { useVolumeStore, type SortField } from './store'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
+import { reportPruneError } from '@/features/node/pruneError'
 import { useConfirm } from '@/composables/useConfirm'
 import { useNodesStore } from '@/features/node/store'
 import { formatBytes } from '@/utils/format'
@@ -124,8 +125,8 @@ async function handlePrune(scope: VolumePruneRequest) {
     }
     const size = formatBytes(result.spaceReclaimed)
     toast.success(t('volumes.pruneSuccess', { count, size }))
-  } catch {
-    // 请求错误由拦截器展示。重新打开时需重新获取清理范围。
+  } catch (error) {
+    reportPruneError(error, target.name)
   } finally {
     if (target === pruneTarget.value) pruneTarget.value = null
   }
@@ -158,7 +159,7 @@ onMounted(() => {
         </Button>
         <Button
           variant="outline"
-          class="text-amber-600 dark:text-amber-500"
+          class="text-amber-700 dark:text-amber-400"
           :disabled="volumeStore.unusedCount === 0 || volumeStore.loading || volumeStore.pruning"
           @click="confirmPrune"
         >
