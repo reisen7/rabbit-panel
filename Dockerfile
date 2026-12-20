@@ -1,27 +1,27 @@
-FROM node:20-alpine AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:20-alpine AS frontend-builder
+
+ARG NPM_REGISTRY=https://registry.npmmirror.com
 
 WORKDIR /app/frontend
 
 COPY frontend/package.json frontend/package-lock.json ./
 
-RUN npm config set registry https://registry.npmmirror.com && \
+RUN npm config set registry "${NPM_REGISTRY}" && \
     npm ci
 
 COPY frontend/ ./
 
 RUN npm run build
 
-FROM golang:1.25-alpine AS backend-builder
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS backend-builder
 
-ARG VERSION=dev
-ARG COMMIT=unknown
-ARG BUILD_TIME=unknown
+ARG GOPROXY=https://goproxy.cn,direct
 
 WORKDIR /app
 
 COPY backend/go.mod backend/go.sum ./
 
-ENV GOPROXY=https://goproxy.cn,direct
+ENV GOPROXY=${GOPROXY}
 
 RUN go mod download
 
@@ -29,7 +29,13 @@ COPY backend/ ./
 
 COPY --from=frontend-builder /app/backend/.dist ./.dist
 
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X 'main.Version=${VERSION}' -X 'main.Commit=${COMMIT}' -X 'main.BuildTime=${BUILD_TIME}'" -o rabbit-panel .
+ARG TARGETOS=linux
+ARG TARGETARCH
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_TIME=unknown
+
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X 'main.Version=${VERSION}' -X 'main.Commit=${COMMIT}' -X 'main.BuildTime=${BUILD_TIME}'" -o rabbit-panel .
 
 FROM alpine:latest
 

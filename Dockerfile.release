@@ -1,0 +1,22 @@
+FROM alpine:latest
+
+WORKDIR /app
+
+RUN apk add --no-cache \
+    docker-cli \
+    docker-cli-compose \
+    tzdata \
+    ca-certificates && \
+    mkdir -p /app/compose_projects /app/data/certs
+
+ENV TZ=Asia/Shanghai
+
+ARG TARGETOS=linux
+ARG TARGETARCH
+
+COPY --chmod=0755 bin/${TARGETOS}/${TARGETARCH}/rabbit-panel /app/rabbit-panel
+
+# 3958: panel port (HTTP by default, HTTPS when TLS_ENABLED=true); 3959: optional HTTP -> HTTPS redirect port
+EXPOSE 3958 3959
+
+CMD ["./rabbit-panel"]

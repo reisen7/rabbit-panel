@@ -71,7 +71,7 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: |
-          npm install
+          npm ci
           npm run build
 
       - name: Build release binaries
@@ -79,6 +79,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.tag }}
           COMMIT_HASH: ${{ github.sha }}
           BUILD_TIME_VALUE: ${{ steps.version.outputs.build_time }}
+          GOPROXY: https://proxy.golang.org,direct
         run: |
           chmod +x rabbit.sh
           ./rabbit.sh build all --skip-frontend -v "${VERSION}"
@@ -148,17 +149,30 @@ jobs:
             .dist/sha256sums.txt \
             --clobber
 
+      - name: Prepare Docker build context
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          for arch in amd64 arm64; do
+            name="rabbit-panel-linux-${arch}-${TAG}"
+            binary=".dist/${name}-release/${name}"
+            if [[ ! -f "$binary" || ! -x "$binary" ]]; then
+              echo "Release binary missing or not executable: $binary" >&2
+              exit 1
+            fi
+            install -D -m 0755 "$binary" ".dist/docker-context/bin/linux/${arch}/rabbit-panel"
+          done
+
       - name: Build and push Docker image
         uses: docker/build-push-action@v5
         with:
-          context: .
+          context: .dist/docker-context
+          file: Dockerfile.release
           platforms: linux/amd64,linux/arm64
           push: true
-          no-cache: true
-          build-args: |
-            VERSION=${{ steps.version.outputs.tag }}
-            COMMIT=${{ github.sha }}
-            BUILD_TIME=${{ steps.version.outputs.build_time }}
+          pull: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
           tags: |
             ${{ env.DOCKER_IMAGE }}:${{ steps.version.outputs.tag }}
             ${{ env.DOCKER_IMAGE }}:latest

@@ -125,7 +125,7 @@ build_target() {
     mkdir -p "$output_dir"
     cd "$BACKEND_DIR"
 
-    local -a envs=("GOOS=$goos" "GOARCH=$goarch" "CGO_ENABLED=0" "GOPROXY=https://goproxy.cn,direct")
+    local -a envs=("GOOS=$goos" "GOARCH=$goarch" "CGO_ENABLED=0" GOPROXY="${GOPROXY:-https://goproxy.cn,direct}")
     if [ -n "$goarm" ]; then
         envs+=("GOARM=$goarm")
     fi
