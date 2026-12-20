@@ -31,3 +31,11 @@ Go 业务文件约 200–400 行、Vue 组件约 200–350 行、函数约 15–
 - `backend/`：先确保存在 .dist（在 frontend 执行 `npm run build`），再用 `go run main.go`。按需设置 `TLS_ENABLED=true` 或 `RABBIT_UPDATE_CHECK_DISABLED=true`。
 - 后端验证：`go test ./...`、`go vet ./...`。前端验证：`npm run test`、`npm run build`。先跑受影响测试，再跑相关全量检查；报告实际结果和未验证项。
 - 根目录：`./rabbit.sh build`，跨平台用 `./rabbit.sh build all`。已构建前端时可加 `--skip-frontend`。
+
+## 子代理分工约定
+
+- 日常代码实现、常规批量重构时，自动委派给 `codex/gpt-6.2-sol`（`reasoningEffort: high`），主代理负责审查改动、核对验证结果并汇报。
+- 复杂功能设计、高风险改动、深度代码审查，或 `codex/gpt-6.2-sol` 处理不理想时，委派给 `codex/gpt-6.3-astra`（`reasoningEffort: high`）。
+- 涉及前端页面 UI / 交互实机验收时，自动委派给 `opencode/deepseek-v4.1-flash-free`（`variant: max`）。
+- 极小的审查修复（几行以内）可由主代理直接完成，除非用户明确指定委托。
+- 若指定模型不可用，先说明情况，不要静默切换或回退到其他模型。
