@@ -2,6 +2,23 @@
 
 For the complete release history, see [CHANGELOG.md](https://github.com/reisen7/rabbit-panel/blob/main/.doc/CHANGELOG.md) and [GitHub Releases](https://github.com/reisen7/rabbit-panel/releases).
 
+## v2.3.11 (2026-12-20)
+
+### New features
+
+- **Generic Webhook notifications**: Added a generic Webhook alert channel alongside Showdoc with custom HTTP methods, masked secret header storage/removal, JSON payload templates with presets (Generic / WeCom / DingTalk / Feishu), independent channel testing, per-channel push history, and dial-time SSRF protection blocking loopback, metadata, and private networks by default.
+- **Node-scoped resource pruning**: Added previewed prune workflows for images, containers, and networks with cache-bypassed refresh, per-node busy/error isolation, clear upgrade guidance on older Workers, and `dead` container state labeling/filtering.
+- **Automatic schedule follow on container recreation**: When a container is recreated through the panel, schedules and checks on the same node atomically migrate to the new container ID and wake the scheduler immediately (skipped on failure or rollback).
+- **SSH known-hosts management**: Added a collapsible Known Hosts panel in the SSH dialog to inspect and reset pinned host fingerprints, using structured WebSocket close code `4409` and SFTP error code `SSH_HOST_KEY_MISMATCH` to prevent spoofed reset prompts.
+
+### Fixes and improvements
+
+- **Docker daemon config**: Fixed `iptables: false` and `cgroupfs` persistence, preserved unmanaged `daemon.json` keys and extra `exec-opts` on save, guarded Worker views with a Master-only notice and quick switch-back button, and ensured Insecure Registries always load from Master.
+- **Networks, containers, and mobile navigation**: Fixed the empty `IPAM` column and English table overflow on `/networks`, restored container ID display in `Docker Run` logs, added the missing Page Settings entry to the mobile drawer, and fixed confirm-dialog stacking, `/schedules?notify=1` deep links, and duplicate error toasts.
+- **System update UX**: Consolidated `UpdateDialog` into `MainLayout`, disabled no-op buttons when no update is available, made Restore Notice always reachable when a version is ignored, fixed minimize/restore across active stages, aligned Docker-mode actions, and surfaced real script failure lines.
+- **Multi-node backend APIs & login rate limiting**: Fixed `POST /api/containers/schedule` Worker forwarding (`/api/containers/run`), label constraints, and port protocol parsing; implemented cross-node aggregation in `GET /api/containers/all`; raised login rate limit to 15/min with exact `Retry-After` feedback.
+- **CI & release pipeline**: Added GitHub Actions CI checks, consolidated router SSE headers and typed JSON response helpers, and sped up multi-arch Docker release builds by packaging pre-compiled binaries with BuildKit GHA caching.
+
 ## v2.3.10 (2026-12-19)
 
 ### Fixes and improvements
