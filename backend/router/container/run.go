@@ -9,28 +9,39 @@ import (
 	"sync"
 
 	"github.com/docker/docker/api/types/container"
-	"github.com/docker/go-connections/nat"
 	"github.com/gin-gonic/gin"
 
+	containermodel "rabbit-panel/model/container"
 	dockerrepo "rabbit-panel/repository/docker"
 	"rabbit-panel/router/respond"
 	"rabbit-panel/router/stream"
+	containers "rabbit-panel/service/container"
 )
+
+func parseRunPorts(mappings []containermodel.PortMapping) ([]containers.PublishedPort, error) {
+	ports := make([]containers.PublishedPort, 0, len(mappings))
+	for _, mapping := range mappings {
+		port, err := containers.ParsePublishedPort(mapping.Host, mapping.Container)
+		if err != nil {
+			return nil, err
+		}
+		ports = append(ports, port)
+	}
+	return ports, nil
+}
 
 func (r *handlers) handleContainerRun(c *gin.Context) {
 	var reqBody struct {
-		Image   string `json:"image"`
-		Name    string `json:"name"`
-		Restart string `json:"restart"`
-		Network string `json:"network"`
-		Ports   []struct {
-			Host      string `json:"host"`
-			Container string `json:"container"`
-		} `json:"ports"`
-		Env []struct {
+		Image   string                       `json:"image"`
+		Name    string                       `json:"name"`
+		Restart string                       `json:"restart"`
+		Network string                       `json:"network"`
+		Ports   []containermodel.PortMapping `json:"ports"`
+		Env     []struct {
 			Key   string `json:"key"`
 			Value string `json:"value"`
 		} `json:"env"`
+		Labels  map[string]string `json:"labels"`
 		Volumes []struct {
 			Host      string `json:"host"`
 			Container string `json:"container"`
@@ -46,11 +57,16 @@ func (r *handlers) handleContainerRun(c *gin.Context) {
 		respond.Error(c, http.StatusBadRequest, "镜像名称不能为空")
 		return
 	}
+	ports, err := parseRunPorts(reqBody.Ports)
+	if err != nil {
+		respond.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	ctx := c.Request.Context()
 
 	// Pull image if needed
-	_, _, err := r.app.DockerRepo.ImageInspectWithRaw(ctx, reqBody.Image)
+	_, _, err = r.app.DockerRepo.ImageInspectWithRaw(ctx, reqBody.Image)
 	if err != nil {
 		err := dockerrepo.PullImage(ctx, r.app.DockerRepo, dockerrepo.PullRequest{
 			Name:    reqBody.Image,
@@ -64,6 +80,12 @@ func (r *handlers) handleContainerRun(c *gin.Context) {
 
 	// Build container config
 	containerConfig := &container.Config{Image: reqBody.Image}
+	if len(reqBody.Labels) > 0 {
+		containerConfig.Labels = make(map[string]string, len(reqBody.Labels))
+		for key, value := range reqBody.Labels {
+			containerConfig.Labels[key] = value
+		}
+	}
 	for _, env := range reqBody.Env {
 		if env.Key != "" {
 			containerConfig.Env = append(containerConfig.Env, fmt.Sprintf("%s=%s", env.Key, env.Value))
@@ -71,19 +93,7 @@ func (r *handlers) handleContainerRun(c *gin.Context) {
 	}
 
 	hostConfig := &container.HostConfig{}
-	if len(reqBody.Ports) > 0 {
-		portBindings := make(map[nat.Port][]nat.PortBinding)
-		exposedPorts := make(map[nat.Port]struct{})
-		for _, p := range reqBody.Ports {
-			if p.Host != "" && p.Container != "" {
-				cPort := nat.Port(p.Container + "/tcp")
-				exposedPorts[cPort] = struct{}{}
-				portBindings[cPort] = []nat.PortBinding{{HostIP: "0.0.0.0", HostPort: p.Host}}
-			}
-		}
-		containerConfig.ExposedPorts = exposedPorts
-		hostConfig.PortBindings = portBindings
-	}
+	containers.ApplyPublishedPorts(containerConfig, hostConfig, ports)
 	for _, v := range reqBody.Volumes {
 		if v.Host != "" && v.Container != "" {
 			hostConfig.Binds = append(hostConfig.Binds, fmt.Sprintf("%s:%s", v.Host, v.Container))
@@ -114,15 +124,12 @@ func (r *handlers) handleContainerRun(c *gin.Context) {
 
 func (r *handlers) handleContainerRunStream(c *gin.Context) {
 	var reqBody struct {
-		Image   string `json:"image"`
-		Name    string `json:"name"`
-		Restart string `json:"restart"`
-		Network string `json:"network"`
-		Ports   []struct {
-			Host      string `json:"host"`
-			Container string `json:"container"`
-		} `json:"ports"`
-		Env []struct {
+		Image   string                       `json:"image"`
+		Name    string                       `json:"name"`
+		Restart string                       `json:"restart"`
+		Network string                       `json:"network"`
+		Ports   []containermodel.PortMapping `json:"ports"`
+		Env     []struct {
 			Key   string `json:"key"`
 			Value string `json:"value"`
 		} `json:"env"`
@@ -139,6 +146,11 @@ func (r *handlers) handleContainerRunStream(c *gin.Context) {
 
 	if reqBody.Image == "" {
 		respond.Error(c, http.StatusBadRequest, "镜像名称不能为空")
+		return
+	}
+	ports, err := parseRunPorts(reqBody.Ports)
+	if err != nil {
+		respond.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -167,7 +179,7 @@ func (r *handlers) handleContainerRunStream(c *gin.Context) {
 
 	// Check image
 	sendLog("检查本地镜像...")
-	_, _, err := r.app.DockerRepo.ImageInspectWithRaw(ctx, reqBody.Image)
+	_, _, err = r.app.DockerRepo.ImageInspectWithRaw(ctx, reqBody.Image)
 	if err != nil {
 		sendLog(fmt.Sprintf("镜像 %s 不存在，开始拉取...", reqBody.Image))
 		pullErr := dockerrepo.PullImage(ctx, r.app.DockerRepo, dockerrepo.PullRequest{
@@ -192,19 +204,7 @@ func (r *handlers) handleContainerRunStream(c *gin.Context) {
 		}
 	}
 	hostConfig := &container.HostConfig{}
-	if len(reqBody.Ports) > 0 {
-		portBindings := make(map[nat.Port][]nat.PortBinding)
-		exposedPorts := make(map[nat.Port]struct{})
-		for _, p := range reqBody.Ports {
-			if p.Host != "" && p.Container != "" {
-				cPort := nat.Port(p.Container + "/tcp")
-				exposedPorts[cPort] = struct{}{}
-				portBindings[cPort] = []nat.PortBinding{{HostIP: "0.0.0.0", HostPort: p.Host}}
-			}
-		}
-		containerConfig.ExposedPorts = exposedPorts
-		hostConfig.PortBindings = portBindings
-	}
+	containers.ApplyPublishedPorts(containerConfig, hostConfig, ports)
 	for _, v := range reqBody.Volumes {
 		if v.Host != "" && v.Container != "" {
 			hostConfig.Binds = append(hostConfig.Binds, fmt.Sprintf("%s:%s", v.Host, v.Container))

@@ -38,6 +38,17 @@ func validPort(s string) bool {
 	return err == nil && n > 0
 }
 
+func parseContainerPort(target string) (nat.Port, error) {
+	num, protocol, ok := strings.Cut(target, "/")
+	if !ok {
+		protocol = "tcp"
+	}
+	if !validPort(num) || (protocol != "tcp" && protocol != "udp" && protocol != "sctp") {
+		return "", errors.New("端口或协议无效")
+	}
+	return nat.NewPort(protocol, num)
+}
+
 func applyPorts(c *container.Config, h *container.HostConfig, ports []model.PortMapping) error {
 	c.ExposedPorts = maps.Clone(c.ExposedPorts)
 	if c.ExposedPorts == nil {
@@ -48,17 +59,9 @@ func applyPorts(c *container.Config, h *container.HostConfig, ports []model.Port
 	}
 	h.PortBindings = nat.PortMap{}
 	for _, p := range ports {
-		num, protocol, ok := strings.Cut(p.Container, "/")
-		if !ok {
-			protocol = "tcp"
-		}
-		if !validPort(num) || p.Host != "" && !validPort(p.Host) || p.HostIP != "" && net.ParseIP(p.HostIP) == nil ||
-			(protocol != "tcp" && protocol != "udp" && protocol != "sctp") {
+		port, err := parseContainerPort(p.Container)
+		if err != nil || p.Host != "" && !validPort(p.Host) || p.HostIP != "" && net.ParseIP(p.HostIP) == nil {
 			return errors.New("端口、协议或主机 IP 无效")
-		}
-		port, err := nat.NewPort(protocol, num)
-		if err != nil {
-			return err
 		}
 		binding := nat.PortBinding{HostIP: p.HostIP, HostPort: p.Host}
 		if slices.Contains(h.PortBindings[port], binding) {

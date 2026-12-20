@@ -237,19 +237,33 @@ func (s *Service) RemoveNode(nodeID string) {
 
 // SelectBestNode 选择最佳节点（CPU 和内存负载最低，返回副本）
 func (s *Service) SelectBestNode() (*model.NodeInfo, error) {
+	return s.SelectBestNodeWithConstraints(nil)
+}
+
+// SelectBestNodeWithConstraints selects the least-loaded online node matching all labels.
+func (s *Service) SelectBestNodeWithConstraints(constraints map[string]string) (*model.NodeInfo, error) {
 	s.ensureLocalNode()
 	s.refreshNodeStatus()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var best *model.NodeInfo
-	minLoad := 100.0
 	for _, n := range s.nodes {
 		if n.Status != model.NodeStatusOnline {
 			continue
 		}
+		matched := true
+		for key, value := range constraints {
+			if n.Labels == nil || n.Labels[key] != value {
+				matched = false
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
 		load := (n.CPU + n.Memory) / 2
-		if load < minLoad {
-			minLoad = load
+		if best == nil || load < (best.CPU+best.Memory)/2 ||
+			(load == (best.CPU+best.Memory)/2 && (n.ID < best.ID || n.ID == best.ID && n.Name < best.Name)) {
 			best = n
 		}
 	}
@@ -335,7 +349,11 @@ func (s *Service) refreshNodeStatus() {
 	}
 }
 
-var ErrNoAvailableNodes = &NodeError{"no available nodes"}
+var (
+	ErrNodeNotFound     = &NodeError{"node not found"}
+	ErrNodeOffline      = &NodeError{"node is offline"}
+	ErrNoAvailableNodes = &NodeError{"no available nodes"}
+)
 
 type NodeError struct {
 	msg string
