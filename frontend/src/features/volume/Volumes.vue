@@ -115,6 +115,7 @@ async function confirmPrune() {
 async function handlePrune(scope: VolumePruneRequest) {
   const target = pruneTarget.value
   if (!target || target.id !== nodes.currentNodeId || volumeStore.pruning) return
+  const workerName = nodes.isMasterNode ? null : target.name
   try {
     const result = await volumeStore.pruneVolumes(scope)
     if (!result || target !== pruneTarget.value) return
@@ -126,7 +127,7 @@ async function handlePrune(scope: VolumePruneRequest) {
     const size = formatBytes(result.spaceReclaimed)
     toast.success(t('volumes.pruneSuccess', { count, size }))
   } catch (error) {
-    reportPruneError(error, target.name)
+    reportPruneError(error, workerName)
   } finally {
     if (target === pruneTarget.value) pruneTarget.value = null
   }
@@ -219,25 +220,25 @@ onMounted(() => {
             >
               {{ t('common.createdAt') }}
             </SortableTableHead>
-            <TableHead class="text-center">Usage</TableHead>
+            <TableHead class="text-center">{{ t('common.usage') }}</TableHead>
             <TableHead class="text-right">{{ t('common.actions') }}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           <TableRow v-if="volumeStore.paginatedVolumes.length === 0">
             <TableCell colspan="7" class="h-24 text-center text-muted-foreground">
-              {{ t('common.none') }}
+              <span v-if="!volumeStore.loading">{{ t('common.none') }}</span>
             </TableCell>
           </TableRow>
           <TableRow v-for="row in volumeStore.paginatedVolumes" :key="row.name">
             <TableCell>
-              <span class="font-mono text-xs font-medium">{{ row.name }}</span>
+              <span class="block max-w-[190px] xl:max-w-[240px] truncate font-mono text-xs font-medium" :title="row.name">{{ row.name }}</span>
             </TableCell>
             <TableCell>
               <Badge variant="secondary">{{ row.driver }}</Badge>
             </TableCell>
             <TableCell class="max-[1199px]:hidden">
-              <span class="font-mono text-xs text-muted-foreground break-all">{{ row.mountpoint }}</span>
+              <span class="block max-w-[200px] xl:max-w-[260px] truncate font-mono text-xs text-muted-foreground" :title="row.mountpoint">{{ row.mountpoint }}</span>
             </TableCell>
             <TableCell class="max-[991px]:hidden">
               <Tooltip v-if="row.containers && row.containers.length > 0">
@@ -261,12 +262,12 @@ onMounted(() => {
               <Tooltip v-if="row.containers && row.containers.length > 0">
                 <TooltipTrigger as-child>
                   <span>
-                    <Badge variant="success">In Use</Badge>
+                    <Badge variant="success">{{ t('common.inUse') }}</Badge>
                   </span>
                 </TooltipTrigger>
                 <TooltipContent>{{ row.containers.join(', ') }}</TooltipContent>
               </Tooltip>
-              <Badge v-else variant="info">Unused</Badge>
+              <Badge v-else variant="info">{{ t('common.unused') }}</Badge>
             </TableCell>
             <TableCell class="text-right">
               <Button

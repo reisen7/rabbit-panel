@@ -1,11 +1,25 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import i18n, { LANGUAGE_KEY } from '@/locales'
 import { useI18n } from '@/composables/useI18n'
+import zhCN from '@/locales/zh-CN'
+import enUS from '@/locales/en-US'
+
+function messageKeys(messages: Record<string, unknown>): string[] {
+  return Object.entries(messages).flatMap(([key, value]) =>
+    value && typeof value === 'object'
+      ? messageKeys(value as Record<string, unknown>).map(child => `${key}.${child}`)
+      : [key],
+  ).sort()
+}
 
 describe('Unified i18n composable (F1)', () => {
   beforeEach(() => {
     localStorage.clear()
     i18n.global.locale.value = 'zh-CN'
+  })
+
+  it('defines the same message keys in Chinese and English', () => {
+    expect(messageKeys(zhCN)).toEqual(messageKeys(enUS))
   })
 
   it('syncs vue-i18n global locale when setLanguage or toggleLanguage is called', () => {

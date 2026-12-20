@@ -20,6 +20,10 @@ export default {
     none: '无',
     actions: '操作',
     status: '状态',
+    usage: '使用情况',
+    inUse: '使用中',
+    inUseCount: '使用中（{count}）',
+    unused: '未使用',
     name: '名称',
     size: '大小',
     time: '时间',
@@ -430,6 +434,7 @@ export default {
   network: {
     title: '网络管理',
     list: '网络列表',
+    systemNetwork: '系统',
     create: '创建网络',
     remove: '删除网络',
     driver: '驱动',
@@ -526,6 +531,8 @@ export default {
   node: {
     pruneUnsupported: '节点 {node} 不支持清理，请先更新该节点。',
     pruneFailed: '节点 {node} 清理失败：{error}',
+    pruneMasterUnsupported: '主节点暂不支持清理，请先更新主节点。',
+    pruneMasterFailed: '主节点清理失败：{error}',
     pruneUnknownError: '未知错误',
     title: '节点管理',
     list: '节点列表',
@@ -697,6 +704,7 @@ export default {
     addRegistry: '添加地址',
     registryPlaceholder: '例如：192.168.1.100:5000',
     registrySelectPlaceholder: '选择仓库地址',
+    noRegistries: '暂无可选仓库，请先到仓库管理添加。',
 
     ipv6: 'IPv6 支持',
     ipv6Help: '启用 Docker 的 IPv6 网络支持',

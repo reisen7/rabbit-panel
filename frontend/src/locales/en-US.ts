@@ -20,6 +20,10 @@ export default {
     none: 'None',
     actions: 'Actions',
     status: 'Status',
+    usage: 'Usage',
+    inUse: 'In Use',
+    inUseCount: 'In Use ({count})',
+    unused: 'Unused',
     name: 'Name',
     size: 'Size',
     time: 'Time',
@@ -430,6 +434,7 @@ export default {
   network: {
     title: 'Network Management',
     list: 'Network List',
+    systemNetwork: 'System',
     create: 'Create Network',
     remove: 'Remove Network',
     driver: 'Driver',
@@ -526,6 +531,8 @@ export default {
   node: {
     pruneUnsupported: 'Node {node} does not support pruning. Update that node first.',
     pruneFailed: 'Pruning failed on node {node}: {error}',
+    pruneMasterUnsupported: 'The Master node does not support pruning. Update it first.',
+    pruneMasterFailed: 'Failed to prune on Master node: {error}',
     pruneUnknownError: 'Unknown error',
     title: 'Node Management',
     list: 'Node List',
@@ -697,6 +704,7 @@ export default {
     addRegistry: 'Add address',
     registryPlaceholder: 'e.g., 192.168.1.100:5000',
     registrySelectPlaceholder: 'Select a registry address',
+    noRegistries: 'No registries available. Add one in Registry Management.',
 
     ipv6: 'IPv6 Support',
     ipv6Help: 'Enable IPv6 networking for Docker',

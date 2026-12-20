@@ -176,7 +176,7 @@ function handleOpenConfig() {
       </DropdownMenu>
 
       <!-- Normal mode: compact segmented icon buttons -->
-      <div v-else class="inline-flex items-center rounded-md border bg-background shadow-2xs divide-x">
+      <div v-else class="inline-flex items-center rounded-md border bg-background shadow-2xs divide-x max-[1439px]:[&_button]:size-8">
         <Tooltip>
           <TooltipTrigger as-child>
             <span>

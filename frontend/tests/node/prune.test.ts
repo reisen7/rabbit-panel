@@ -1,4 +1,4 @@
-import { AxiosError, type AxiosResponse } from 'axios'
+import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, expect, it, vi } from 'vitest'
 import { useContainerStore } from '@/features/container/store'
@@ -7,6 +7,7 @@ import { useNetworkStore } from '@/features/network/store'
 import { reportPruneError } from '@/features/node/pruneError'
 import { setTargetNodeId } from '@/features/node/targetNode'
 import { useI18n } from '@/composables/useI18n'
+import i18n from '@/locales'
 import request from '@/utils/request'
 
 const showError = vi.hoisted(() => vi.fn())
@@ -17,6 +18,7 @@ const originalAdapter = request.defaults.adapter
 afterEach(() => {
   request.defaults.adapter = originalAdapter
   setTargetNodeId('')
+  i18n.global.locale.value = 'zh-CN'
   showError.mockClear()
 })
 
@@ -63,4 +65,20 @@ it.each([
   await b
   expect(store.pruning).toBe(false)
   expect(showError).toHaveBeenLastCalledWith(useI18n().t('node.pruneUnsupported', { node: 'Worker B' }))
+})
+
+it.each([
+  ['zh-CN', '主节点清理失败：daemon unavailable', '主节点暂不支持清理，请先更新主节点。'],
+  ['en-US', 'Failed to prune on Master node: daemon unavailable', 'The Master node does not support pruning. Update it first.'],
+] as const)('reports Master pruning failures without a redundant node label in %s', (locale, failed, unsupported) => {
+  i18n.global.locale.value = locale
+  const target = null
+  const config = { headers: new AxiosHeaders() }
+  reportPruneError(new AxiosError('Service Unavailable', undefined, config, undefined, {
+    status: 503, statusText: 'Service Unavailable', data: { error: 'daemon unavailable' }, headers: {}, config,
+  }), target)
+  reportPruneError(new AxiosError('Not Found', undefined, config, undefined, {
+    status: 404, statusText: 'Not Found', data: '', headers: {}, config,
+  }), target)
+  expect(showError.mock.calls).toEqual([[failed], [unsupported]])
 })

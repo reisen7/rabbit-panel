@@ -132,7 +132,7 @@ async function confirmPruneNetworks() {
     }
     toast.success(t('network.pruneSuccess', { count: result.networksDeleted.length }))
   } catch (error) {
-    reportPruneError(error, nodeName)
+    reportPruneError(error, node ? nodeName : null)
   }
 }
 
@@ -237,14 +237,14 @@ onMounted(() => {
             >
               {{ t('network.containers') }}
             </SortableTableHead>
-            <TableHead class="text-center">Usage</TableHead>
+            <TableHead class="text-center">{{ t('common.usage') }}</TableHead>
             <TableHead class="text-right">{{ t('common.actions') }}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           <TableRow v-if="networkStore.paginatedNetworks.length === 0">
             <TableCell colspan="8" class="h-24 text-center text-muted-foreground">
-              {{ t('common.none') }}
+              <span v-if="!networkStore.loading">{{ t('common.none') }}</span>
             </TableCell>
           </TableRow>
           <TableRow v-for="row in networkStore.paginatedNetworks" :key="row.id">
@@ -254,7 +254,7 @@ onMounted(() => {
             <TableCell>
               <span class="font-medium">{{ row.name }}</span>
               <Badge v-if="networkStore.isProtectedNetwork(row.name)" variant="info" class="ml-2">
-                System
+                {{ t('network.systemNetwork') }}
               </Badge>
             </TableCell>
             <TableCell>
@@ -280,12 +280,12 @@ onMounted(() => {
               <Tooltip v-if="row.containers && row.containers.length > 0">
                 <TooltipTrigger as-child>
                   <span>
-                    <Badge variant="success">In Use</Badge>
+                    <Badge variant="success">{{ t('common.inUse') }}</Badge>
                   </span>
                 </TooltipTrigger>
                 <TooltipContent>{{ row.containers.join(', ') }}</TooltipContent>
               </Tooltip>
-              <Badge v-else variant="info">Unused</Badge>
+              <Badge v-else variant="info">{{ t('common.unused') }}</Badge>
             </TableCell>
             <TableCell class="text-right">
               <div class="inline-flex items-center gap-1">

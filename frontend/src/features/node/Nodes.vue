@@ -232,9 +232,9 @@ onMounted(() => {
             <TableHead class="max-[767px]:hidden">{{ t('node.address') }}</TableHead>
             <TableHead class="max-[767px]:hidden">{{ t('node.mode') }}</TableHead>
             <TableHead>{{ t('common.status') }}</TableHead>
-            <TableHead class="max-[991px]:hidden min-w-[260px]">{{ t('node.resourceUsage') }}</TableHead>
+            <TableHead class="max-[991px]:hidden min-w-44 2xl:min-w-[260px]">{{ t('node.resourceUsage') }}</TableHead>
             <TableHead class="text-center">{{ t('node.containers') }}</TableHead>
-            <TableHead class="max-[1199px]:hidden">{{ t('node.lastHeartbeat') }}</TableHead>
+            <TableHead class="hidden min-[1440px]:table-cell">{{ t('node.lastHeartbeat') }}</TableHead>
             <TableHead class="text-center">{{ t('common.actions') }}</TableHead>
           </TableRow>
         </TableHeader>
@@ -246,10 +246,14 @@ onMounted(() => {
           </TableRow>
           <TableRow v-for="row in nodesStore.filteredNodes" :key="row.id">
             <TableCell class="max-[991px]:hidden">
-              <span class="font-mono text-xs text-muted-foreground break-all" :title="row.id">{{ row.id }}</span>
+              <span class="block w-max max-w-24 2xl:max-w-36 truncate font-mono text-xs text-muted-foreground" :title="row.id">{{ row.id }}</span>
             </TableCell>
-            <TableCell class="font-medium">{{ row.name }}</TableCell>
-            <TableCell class="max-[767px]:hidden font-mono text-xs text-muted-foreground">{{ row.address }}</TableCell>
+            <TableCell>
+              <span class="block w-max max-w-28 2xl:max-w-44 truncate font-medium" :title="row.name">{{ row.name }}</span>
+            </TableCell>
+            <TableCell class="max-[767px]:hidden">
+              <span class="block w-max max-w-32 2xl:max-w-48 truncate font-mono text-xs text-muted-foreground" :title="row.address">{{ row.address }}</span>
+            </TableCell>
             <TableCell class="max-[767px]:hidden">
               <Badge :variant="row.mode === 'master' ? 'default' : 'secondary'">
                 {{ row.mode === 'master' ? t('node.master') : t('node.worker') }}
@@ -282,7 +286,7 @@ onMounted(() => {
             <TableCell class="text-center">
               <Badge variant="success">{{ row.containers }}</Badge>
             </TableCell>
-            <TableCell class="max-[1199px]:hidden text-xs text-muted-foreground tabular-nums">
+            <TableCell class="hidden min-[1440px]:table-cell text-xs text-muted-foreground tabular-nums">
               {{ formatLastSeen(row.last_seen) }}
             </TableCell>
             <TableCell class="text-center">

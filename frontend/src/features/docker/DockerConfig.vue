@@ -346,6 +346,9 @@ onUnmounted(() => {
                   <SelectValue :placeholder="t('dockerConfig.registrySelectPlaceholder')" />
                 </SelectTrigger>
                 <SelectContent>
+                  <p v-if="registryOptions.length === 0" class="px-2 py-1.5 text-center text-xs text-muted-foreground">
+                    {{ t('dockerConfig.noRegistries') }}
+                  </p>
                   <SelectItem
                     v-for="option in registryOptions"
                     :key="option.value"
@@ -361,6 +364,7 @@ onUnmounted(() => {
                 variant="ghost"
                 size="icon-sm"
                 class="text-destructive shrink-0"
+                :aria-label="t('common.delete')"
                 @click="removeInsecureRegistry(index)"
               >
                 <Trash2 class="size-4" />
@@ -488,7 +492,7 @@ onUnmounted(() => {
       </Card>
 
       <!-- Action Buttons -->
-      <div class="flex flex-wrap justify-end gap-3 pt-1">
+      <div class="flex flex-wrap justify-end gap-3 pt-1 sm:pr-16">
         <Button size="lg" :disabled="isWorkerNode || dockerConfigStore.saving" @click="handleSave">
           <Loader2 v-if="dockerConfigStore.saving" class="animate-spin" />
           <Check v-else />

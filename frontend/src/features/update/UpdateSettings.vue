@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { computed, onMounted } from 'vue'
 import { ExternalLink, Loader2, RefreshCw } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
@@ -12,6 +12,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 const { t } = useI18n()
 const toast = useToast()
 const updateStore = useUpdateStore()
+const imageReference = computed(() => {
+  const info = updateStore.info
+  return info ? `${info.image}:${info.image_tag}` : ''
+})
 
 function formatTime(value?: string): string {
   if (!value) return '-'
@@ -92,7 +96,7 @@ onMounted(() => {
           </div>
           <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1">
             <span class="text-xs text-muted-foreground block">{{ t('update.imageInfo') }}</span>
-            <strong class="text-sm font-semibold font-mono break-all">{{ updateStore.info.image }}:{{ updateStore.info.image_tag }}</strong>
+            <strong class="block truncate text-sm font-semibold font-mono" :title="imageReference">{{ imageReference }}</strong>
           </div>
           <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1">
             <span class="text-xs text-muted-foreground block">{{ t('update.lastCheckTime') }}</span>

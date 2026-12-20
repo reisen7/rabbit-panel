@@ -235,7 +235,7 @@ async function confirmPruneContainers() {
       size: formatBytes(result.spaceReclaimed),
     }))
   } catch (error) {
-    reportPruneError(error, nodeName)
+    reportPruneError(error, node ? nodeName : null)
   }
 }
 
@@ -429,7 +429,7 @@ onMounted(async () => {
               prop="created"
               :sort-field="containerStore.sortField"
               :sort-order="containerStore.sortOrder"
-              class="max-[1199px]:hidden"
+              class="hidden min-[1440px]:table-cell"
               @sort="handleSortChange"
             >
               {{ t('common.time') }}
@@ -440,22 +440,22 @@ onMounted(async () => {
         <TableBody>
           <TableRow v-if="containerStore.paginatedContainers.length === 0">
             <TableCell colspan="9" class="h-24 text-center text-muted-foreground">
-              {{ t('common.none') }}
+              <span v-if="!containerStore.loading">{{ t('common.none') }}</span>
             </TableCell>
           </TableRow>
           <TableRow v-for="row in containerStore.paginatedContainers" :key="row.id">
             <TableCell class="max-[991px]:hidden">
-              <span class="inline-block truncate align-bottom font-mono text-xs max-w-[110px] text-muted-foreground">
+              <span class="inline-block truncate align-bottom font-mono text-xs max-w-[88px] 2xl:max-w-[110px] text-muted-foreground" :title="row.id">
                 {{ row.id }}
               </span>
             </TableCell>
             <TableCell>
-              <span class="inline-block truncate align-bottom font-medium max-w-[160px]">
+              <span class="inline-block truncate align-bottom font-medium max-w-[120px] 2xl:max-w-[160px]" :title="row.name">
                 {{ row.name }}
               </span>
             </TableCell>
             <TableCell class="max-[767px]:hidden">
-              <span class="inline-block truncate align-bottom font-mono text-xs max-w-[240px]">
+              <span class="inline-block truncate align-bottom font-mono text-xs max-w-[136px] 2xl:max-w-[240px]" :title="row.image">
                 {{ row.image }}
               </span>
             </TableCell>
@@ -465,7 +465,7 @@ onMounted(async () => {
               </Badge>
             </TableCell>
             <TableCell class="max-[991px]:hidden">
-              <span class="inline-block truncate align-bottom font-mono text-xs max-w-[190px]">
+              <span class="inline-block truncate align-bottom font-mono text-xs max-w-20 2xl:max-w-[190px]" :title="row.ports">
                 {{ row.ports || '-' }}
               </span>
             </TableCell>
@@ -480,19 +480,19 @@ onMounted(async () => {
             <TableCell class="max-[1199px]:hidden tabular-nums text-xs">
               <template v-if="row.state === 'running'">
                 <span v-if="loadingStats[row.id]" class="text-muted-foreground">...</span>
-                <template v-else-if="hasMemoryStats(row.id)">
-                  <span>{{ formatMemory(containerStats[row.id]!.memory_usage) }}</span>
-                  <span v-if="containerStats[row.id]!.has_memory_limit" class="text-muted-foreground">
+                <div v-else-if="hasMemoryStats(row.id)" class="max-[1439px]:max-w-24 max-[1439px]:whitespace-normal">
+                  <span class="inline-block whitespace-nowrap">{{ formatMemory(containerStats[row.id]!.memory_usage) }}</span>
+                  <span v-if="containerStats[row.id]!.has_memory_limit" class="inline-block text-muted-foreground whitespace-nowrap">
                     / {{ formatMemory(containerStats[row.id]!.memory_limit) }}
                   </span>
-                  <span v-else class="text-muted-foreground"> / 无限制</span>
-                </template>
+                  <span v-else class="inline-block text-muted-foreground whitespace-nowrap"> / {{ t('config.unlimited') }}</span>
+                </div>
                 <span v-else class="text-muted-foreground">-</span>
               </template>
               <span v-else class="text-muted-foreground">-</span>
             </TableCell>
-            <TableCell class="max-[1199px]:hidden text-xs text-muted-foreground">
-              <span class="inline-block truncate align-bottom max-w-[160px]">{{ row.created }}</span>
+            <TableCell class="hidden min-[1440px]:table-cell text-xs text-muted-foreground">
+              <span class="inline-block truncate align-bottom max-w-[160px]" :title="row.created">{{ row.created }}</span>
             </TableCell>
             <TableCell class="text-center">
               <ContainerActions

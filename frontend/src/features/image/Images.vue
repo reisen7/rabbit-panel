@@ -147,7 +147,7 @@ async function handlePrune(scope: ImagePruneRequest) {
     }
     toast.success(t('image.pruneSuccess', { count, size: formatBytes(result.spaceReclaimed) }))
   } catch (error) {
-    reportPruneError(error, target.name)
+    reportPruneError(error, target.id ? target.name : null)
   } finally {
     if (target === pruneTarget.value) pruneTarget.value = null
   }
@@ -256,14 +256,14 @@ onMounted(() => {
             >
               {{ t('image.created') }}
             </SortableTableHead>
-            <TableHead class="text-center">Usage</TableHead>
+            <TableHead class="text-center">{{ t('common.usage') }}</TableHead>
             <TableHead class="text-right">{{ t('common.actions') }}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           <TableRow v-if="imageStore.paginatedImages.length === 0">
             <TableCell colspan="7" class="h-24 text-center text-muted-foreground">
-              {{ t('common.none') }}
+              <span v-if="!imageStore.loading">{{ t('common.none') }}</span>
             </TableCell>
           </TableRow>
           <TableRow v-for="row in imageStore.paginatedImages" :key="row.id">
@@ -280,12 +280,12 @@ onMounted(() => {
               <Tooltip v-if="row.used_by && row.used_by.length > 0">
                 <TooltipTrigger as-child>
                   <span>
-                    <Badge variant="success">In Use ({{ row.used_by_count }})</Badge>
+                    <Badge variant="success">{{ t('common.inUseCount', { count: row.used_by_count }) }}</Badge>
                   </span>
                 </TooltipTrigger>
                 <TooltipContent>{{ row.used_by.join(', ') }}</TooltipContent>
               </Tooltip>
-              <Badge v-else variant="info">Unused</Badge>
+              <Badge v-else variant="info">{{ t('common.unused') }}</Badge>
             </TableCell>
             <TableCell class="text-right">
               <div class="flex justify-end gap-1">
