@@ -282,7 +282,7 @@ async function handleExecute() {
       (data) => {
         output.value.push({
           type: data.type || 'log',
-          message: data.message || data.container_id || '',
+          message: data.message || data.container_id || data.id || '',
         })
       },
       (error) => {

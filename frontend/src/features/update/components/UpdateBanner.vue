@@ -22,8 +22,7 @@ const description = computed(() => {
 })
 
 async function handleIgnore() {
-  await updateStore.ignoreVersion()
-  toast.success(t('update.ignoreSuccess'))
+  if (await updateStore.ignoreVersion()) toast.success(t('update.ignoreSuccess'))
 }
 </script>
 
@@ -44,7 +43,7 @@ async function handleIgnore() {
           </Button>
           <Button
             size="sm"
-            :disabled="!updateStore.info.has_update || !updateStore.info.can_update || updateStore.running"
+            :disabled="!updateStore.canRunUpdate"
             @click="emit('open-dialog')"
           >
             <Loader2 v-if="updateStore.running" class="animate-spin" />
@@ -53,13 +52,13 @@ async function handleIgnore() {
           <Button variant="outline" size="sm" @click="emit('open-dialog')">
             {{ t('update.details') }}
           </Button>
-          <Button variant="ghost" size="sm" @click="handleIgnore">
+          <Button variant="ghost" size="sm" :disabled="!updateStore.canDismissNotice" @click="handleIgnore">
             {{ t('update.ignoreVersion') }}
           </Button>
         </div>
       </div>
     </AlertDescription>
-    <Button variant="plain"
+    <Button v-if="updateStore.canDismissNotice" variant="plain"
       type="button"
       class="absolute top-3 right-3 rounded-xs p-1 opacity-70 hover:opacity-100 transition-opacity"
       :aria-label="t('common.close')"

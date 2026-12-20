@@ -36,8 +36,8 @@ if command -v docker >/dev/null 2>&1; then
   echo "docker compose up -d"
   docker compose -f "$COMPOSE_FILE" up -d
 else
-  echo "using docker:cli helper container"
-  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PROJECT_DIR":"$PROJECT_DIR" -w "$PROJECT_DIR" docker:cli sh -c 'docker compose -f "$1" pull && docker compose -f "$1" up -d' _ "$COMPOSE_FILE"
+  echo "Docker CLI is unavailable; install Docker with the Compose plugin before updating." >&2
+  exit 1
 fi
 echo "docker update completed"
 `, shellQuote(s.updateLogPath()), time.Now().Format(time.RFC3339), shellQuote(deploy.HostProjectDir), shellQuote(deploy.ComposeFile))
@@ -231,8 +231,12 @@ echo "update apply completed"
 
 func (s *Service) watchProcess(cmd *exec.Cmd) {
 	if err := cmd.Wait(); err != nil {
+		message := lastUpdateLogError(s.updateLogPath())
+		if message == "" {
+			message = err.Error()
+		}
 		s.stateMu.Lock()
-		s.updateStatusLocked("failed", err.Error())
+		s.updateStatusLocked("failed", message)
 		s.clearRuntimeUpdateState()
 		s.stateMu.Unlock()
 		return
@@ -242,6 +246,20 @@ func (s *Service) watchProcess(cmd *exec.Cmd) {
 	_ = os.Remove(s.updateLogPath())
 	s.clearRuntimeUpdateState()
 	s.stateMu.Unlock()
+}
+
+func lastUpdateLogError(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(string(data), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" {
+			return line
+		}
+	}
+	return ""
 }
 
 func shellQuote(value string) string {

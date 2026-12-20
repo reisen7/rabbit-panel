@@ -84,8 +84,7 @@ async function handleApplyUpdate() {
 }
 
 async function handleIgnore() {
-  await updateStore.ignoreVersion()
-  toast.success(t('update.ignoreSuccess'))
+  if (await updateStore.ignoreVersion()) toast.success(t('update.ignoreSuccess'))
 }
 
 async function handleClearIgnore() {
@@ -168,6 +167,9 @@ function restore() {
             <Alert v-if="updateStore.info.ignored" variant="info">
               <Info class="size-4" />
               <AlertTitle>{{ t('update.ignoredNotice') }}</AlertTitle>
+              <AlertDescription>
+                <Button variant="ghost" size="sm" @click="handleClearIgnore">{{ t('update.clearIgnore') }}</Button>
+              </AlertDescription>
             </Alert>
 
             <div
@@ -177,13 +179,10 @@ function restore() {
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <strong class="text-sm font-semibold">{{ t('update.updateProgress') }}</strong>
                 <div class="flex flex-wrap items-center gap-1">
-                  <Button variant="ghost" size="sm" :disabled="!updateStore.info?.ignored" @click="handleClearIgnore">
-                    {{ t('update.clearIgnore') }}
-                  </Button>
                   <Button variant="ghost" size="sm" :disabled="!updateStore.info?.last_update_status" @click="handleClearState">
                     {{ t('update.clearState') }}
                   </Button>
-                  <Button variant="ghost" size="sm" @click="minimize">
+                  <Button v-if="updateStore.canMinimize" variant="ghost" size="sm" @click="minimize">
                     {{ t('update.minimize') }}
                   </Button>
                   <Button variant="ghost" size="sm" @click="updateStore.fetchTaskStatus()">
@@ -228,13 +227,14 @@ function restore() {
             {{ t('update.checkNow') }}
           </Button>
           <Button
-            :disabled="!updateStore.info?.has_update || !updateStore.info?.can_update || updateStore.taskStatus?.status === 'running' || updateStore.taskStatus?.status === 'downloaded' || updateStore.taskStatus?.status === 'applying' || updateStore.running"
+            :disabled="!updateStore.canRunUpdate"
             @click="handleRunUpdate"
           >
             <Loader2 v-if="updateStore.running" class="animate-spin" />
-            {{ t('update.downloadNow') }}
+            {{ t(updateStore.info?.deploy_mode === 'docker' ? 'update.updateNow' : 'update.downloadNow') }}
           </Button>
           <Button
+            v-if="updateStore.info?.deploy_mode === 'binary'"
             variant="secondary"
             :disabled="updateStore.taskStatus?.status !== 'downloaded' || updateStore.running"
             @click="handleApplyUpdate"
@@ -242,8 +242,8 @@ function restore() {
             <Loader2 v-if="updateStore.running" class="animate-spin" />
             {{ t('update.applyNow') }}
           </Button>
-          <Button variant="outline" @click="handleRemindLater">{{ t('update.remindLater') }}</Button>
-          <Button variant="outline" :disabled="!updateStore.info?.latest_version" @click="handleIgnore">
+          <Button variant="outline" :disabled="!updateStore.canDismissNotice" @click="handleRemindLater">{{ t('update.remindLater') }}</Button>
+          <Button variant="outline" :disabled="!updateStore.canDismissNotice" @click="handleIgnore">
             {{ t('update.ignoreVersion') }}
           </Button>
           <Button v-if="updateStore.info?.release_url" variant="outline" @click="openRelease">
@@ -254,20 +254,22 @@ function restore() {
     </Dialog>
 
     <transition name="fade">
-      <div
-        v-if="updateStore.minimized && updateStore.taskStatus && updateStore.taskStatus.status === 'running' && updateStore.taskStatus.stage === 'downloading'"
-        class="fixed right-6 bottom-6 z-50 w-80 rounded-xl border bg-popover text-popover-foreground p-4 shadow-lg cursor-pointer"
+      <Button
+        variant="plain"
+        v-if="updateStore.minimized && updateStore.canMinimize && updateStore.taskStatus"
+        type="button"
+        class="fixed right-6 bottom-6 z-50 w-80 rounded-xl border bg-popover text-popover-foreground p-4 text-left shadow-lg cursor-pointer"
         @click="restore"
       >
         <div class="flex items-center justify-between text-sm mb-2">
-          <strong>{{ t('update.updatingNow') }}</strong>
+          <strong>{{ t('update.viewProgress') }}</strong>
           <span class="tabular-nums text-muted-foreground">
             {{ updateStore.taskStatus.progress_known ? `${updateStore.taskStatus.progress}%` : '...' }}
           </span>
         </div>
         <Progress :model-value="displayProgress" class="h-1.5" :indicator-class="progressIndicatorClass" />
-        <div class="mt-2 text-xs text-muted-foreground">{{ updateStore.taskStatus.stage }}</div>
-      </div>
+        <div class="mt-2 text-xs text-muted-foreground">{{ [updateStore.taskStatus.stage, updateStore.taskStatus.status].filter(Boolean).join(' · ') }}</div>
+      </Button>
     </transition>
   </div>
 </template>

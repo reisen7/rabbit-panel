@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"rabbit-panel/router/respond"
 	updates "rabbit-panel/service/update"
 )
 
@@ -28,7 +29,7 @@ func (r *handlers) handleUpdateCheck(c *gin.Context) {
 	force := c.Query("force")
 	result, err := r.service.Check(c.Request.Context(), force == "1" || force == "true")
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, result)
@@ -40,10 +41,10 @@ func (r *handlers) handleUpdateRun(c *gin.Context) {
 	defer cancel()
 
 	if err := r.service.PrepareUpdate(ctx); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "update package downloaded"})
+	c.JSON(http.StatusOK, gin.H{"message": "update started"})
 }
 
 func (r *handlers) handleUpdateIgnore(c *gin.Context) {
@@ -51,12 +52,12 @@ func (r *handlers) handleUpdateIgnore(c *gin.Context) {
 		Version string `json:"version"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil || reqBody.Version == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid version"})
+		respond.Error(c, http.StatusBadRequest, "invalid version")
 		return
 	}
 
 	if err := r.service.IgnoreVersion(reqBody.Version); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "ignored version saved"})
@@ -65,7 +66,7 @@ func (r *handlers) handleUpdateIgnore(c *gin.Context) {
 func (r *handlers) handleUpdateStatus(c *gin.Context) {
 	status, err := r.service.GetTaskStatus()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, status)
@@ -74,7 +75,7 @@ func (r *handlers) handleUpdateStatus(c *gin.Context) {
 func (r *handlers) handleUpdateApply(c *gin.Context) {
 	log.Printf("apply update requested by %s", c.GetString("username"))
 	if err := r.service.ApplyPreparedUpdate(); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "update apply started"})
@@ -82,7 +83,7 @@ func (r *handlers) handleUpdateApply(c *gin.Context) {
 
 func (r *handlers) handleUpdateClearIgnore(c *gin.Context) {
 	if err := r.service.ClearIgnoredVersion(); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "ignored version cleared"})
@@ -90,7 +91,7 @@ func (r *handlers) handleUpdateClearIgnore(c *gin.Context) {
 
 func (r *handlers) handleUpdateClearState(c *gin.Context) {
 	if err := r.service.ClearUpdateState(); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "update state cleared"})

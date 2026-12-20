@@ -1,18 +1,17 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted } from 'vue'
 import { ExternalLink, Loader2, RefreshCw } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useUpdateStore } from './store'
 import UpdateBanner from './components/UpdateBanner.vue'
-import UpdateDialog from './components/UpdateDialog.vue'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 
 const { t } = useI18n()
 const toast = useToast()
 const updateStore = useUpdateStore()
-const showDialog = ref(false)
 
 function formatTime(value?: string): string {
   if (!value) return '-'
@@ -21,6 +20,7 @@ function formatTime(value?: string): string {
 }
 
 async function handleRunUpdate() {
+  updateStore.openDialog()
   try {
     const message = await updateStore.runUpdate()
     toast.success(message)
@@ -30,8 +30,16 @@ async function handleRunUpdate() {
 }
 
 async function handleIgnore() {
-  await updateStore.ignoreVersion()
-  toast.success(t('update.ignoreSuccess'))
+  if (await updateStore.ignoreVersion()) toast.success(t('update.ignoreSuccess'))
+}
+
+function handleRemindLater() {
+  if (updateStore.remindLater()) toast.success(t('update.remindLaterSuccess'))
+}
+
+async function handleClearIgnore() {
+  await updateStore.clearIgnoredVersion()
+  toast.success(t('update.clearIgnoreSuccess'))
 }
 
 function openRelease() {
@@ -49,7 +57,7 @@ onMounted(() => {
 
 <template>
   <div class="space-y-5">
-    <UpdateBanner @open-dialog="showDialog = true" />
+    <UpdateBanner @open-dialog="updateStore.openDialog" />
 
     <Card>
       <CardHeader class="flex flex-row items-center justify-between space-y-0">
@@ -96,16 +104,26 @@ onMounted(() => {
           </div>
         </div>
 
+        <Alert v-if="updateStore.info?.ignored" variant="info">
+          <AlertDescription>
+            {{ t('update.ignoredNotice') }}
+            <Button variant="ghost" size="sm" @click="handleClearIgnore">{{ t('update.clearIgnore') }}</Button>
+          </AlertDescription>
+        </Alert>
+
         <div class="flex flex-wrap gap-2.5">
           <Button
-            :disabled="!updateStore.info?.can_update || updateStore.running"
+            :disabled="!updateStore.canRunUpdate"
             @click="handleRunUpdate"
           >
             <Loader2 v-if="updateStore.running" class="animate-spin" />
             {{ t('update.updateNow') }}
           </Button>
-          <Button variant="outline" @click="updateStore.remindLater()">{{ t('update.remindLater') }}</Button>
-          <Button variant="outline" @click="handleIgnore">{{ t('update.ignoreVersion') }}</Button>
+          <Button v-if="updateStore.hasTaskDetails" variant="outline" @click="updateStore.openDialog">
+            {{ t('update.viewProgress') }}
+          </Button>
+          <Button variant="outline" :disabled="!updateStore.canDismissNotice" @click="handleRemindLater">{{ t('update.remindLater') }}</Button>
+          <Button variant="outline" :disabled="!updateStore.canDismissNotice" @click="handleIgnore">{{ t('update.ignoreVersion') }}</Button>
           <Button v-if="updateStore.info?.release_url" variant="outline" @click="openRelease">
             <ExternalLink />
             {{ t('update.viewRelease') }}
@@ -123,6 +141,5 @@ onMounted(() => {
       </CardContent>
     </Card>
 
-    <UpdateDialog v-model="showDialog" />
   </div>
 </template>

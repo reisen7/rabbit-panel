@@ -1,7 +1,7 @@
 import { isGatewayInterruption } from '@/utils/gateway'
 import { isAxiosError } from 'axios'
 import request, { handleUnauthorized } from '@/utils/request'
-import { targetNodeHeaders, withTargetNode, getTargetNodeId } from '@/features/node/targetNode'
+import { targetNodeHeaders, getTargetNodeId } from '@/features/node/targetNode'
 import { consumeSSEStream } from '@/utils/sse'
 import type { ImageInfo, ImagePruneRequest, ImagePruneResult } from './types'
 
@@ -129,21 +129,6 @@ export const imageApi = {
     return succeeded ? 'success' : 'unknown'
   },
 
-  /**
-   * Build an image using EventSource (alternative SSE method)
-   * @param imageName Image name
-   * @param tag Image tag
-   * @param dockerfile Dockerfile content
-   * @returns EventSource for streaming build logs
-   */
-  buildEventSource(imageName: string, tag: string, dockerfile: string): EventSource {
-    const params = new URLSearchParams({
-      image_name: imageName,
-      tag,
-      dockerfile,
-    })
-    return new EventSource(withTargetNode(`/api/images/build?${params.toString()}`))
-  },
 }
 
 export default imageApi

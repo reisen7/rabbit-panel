@@ -62,6 +62,9 @@ export const useNodesStore = defineStore('nodes', () => {
 
   const totalNodes = computed(() => nodes.value.length)
 
+  // True when requests target the local node directly (not proxied to a remote Worker).
+  const isMasterNode = computed(() => !getTargetNodeId())
+
   const onlineCount = computed(() => onlineNodes.value.length)
 
   const offlineCount = computed(() => offlineNodes.value.length)
@@ -225,6 +228,7 @@ export const useNodesStore = defineStore('nodes', () => {
     onlineNodes,
     offlineNodes,
     totalNodes,
+    isMasterNode,
     onlineCount,
     offlineCount,
     // Actions

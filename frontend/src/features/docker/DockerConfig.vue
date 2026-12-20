@@ -16,12 +16,15 @@ import {
   Trash2,
 } from 'lucide-vue-next'
 import { useDockerConfigStore } from './store'
-import { useRegistryStore } from '@/features/registry/store'
+import { registryApi } from '@/features/registry/api'
+import type { RegistryInfo } from '@/features/registry/types'
+import { setTargetNodeId } from '@/features/node/targetNode'
+import { useNodesStore } from '@/features/node/store'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
 import type { DockerConfig } from './types'
-import { Alert, AlertTitle } from '@/components/ui/alert'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -40,7 +43,9 @@ const { t } = useI18n()
 const toast = useToast()
 const { confirm } = useConfirm()
 const dockerConfigStore = useDockerConfigStore()
-const registryStore = useRegistryStore()
+const nodeStore = useNodesStore()
+const masterRegistries = ref<RegistryInfo[]>([])
+const isWorkerNode = computed(() => !nodeStore.isMasterNode)
 
 const formData = reactive<DockerConfig>({
   registryMirrors: [],
@@ -95,7 +100,7 @@ function registryHost(url: string): string {
 
 const registryOptions = computed(() => {
   const options = new Map<string, string>()
-  for (const registry of registryStore.registries) {
+  for (const registry of masterRegistries.value) {
     const host = registryHost(registry.url || '')
     if (!host || options.has(host)) continue
     options.set(host, registry.name ? `${registry.name}（${host}）` : host)
@@ -127,7 +132,17 @@ async function handleRefresh() {
   await dockerConfigStore.fetchConfig()
 }
 
+function handleBackToMaster() {
+  const master = nodeStore.nodes.find((node) => node.mode === 'master')
+  if (master) {
+    nodeStore.setCurrentNode(master.id)
+    return
+  }
+  setTargetNodeId('')
+}
+
 async function handleSave() {
+  if (isWorkerNode.value) return
   try {
     const configToSave: Partial<DockerConfig> = {
       registryMirrors: formData.registryMirrors.filter((m) => m.trim() !== ''),
@@ -147,6 +162,7 @@ async function handleSave() {
 }
 
 async function confirmRestart() {
+  if (isWorkerNode.value) return
   const ok = await confirm({
     title: t('common.warning'),
     description: t('dockerConfig.restartConfirm'),
@@ -161,6 +177,7 @@ async function confirmRestart() {
 let restartRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
 async function handleRestart() {
+  if (isWorkerNode.value) return
   try {
     restarting.value = true
     await dockerConfigStore.restartDocker()
@@ -179,7 +196,11 @@ async function handleRestart() {
 
 onMounted(() => {
   dockerConfigStore.fetchConfig()
-  registryStore.fetchRegistries()
+  registryApi.list('').then((registries) => {
+    masterRegistries.value = registries
+  }).catch(() => {
+    // Reported by the request interceptor; keep manually entered registries available.
+  })
 })
 
 onUnmounted(() => {
@@ -191,7 +212,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="space-y-5">
+  <div class="space-y-5 pb-16">
     <!-- Header -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <h2 class="text-xl font-semibold tracking-tight">{{ t('dockerConfig.title') }}</h2>
@@ -204,6 +225,13 @@ onUnmounted(() => {
     </div>
 
     <!-- Loading skeleton -->
+    <Alert v-if="isWorkerNode" variant="info">
+      <AlertDescription class="flex items-center justify-between gap-3">
+        <span>{{ t('dockerConfig.masterOnly') }}</span>
+        <Button size="sm" variant="outline" @click="handleBackToMaster">{{ t('dockerConfig.backToMaster') }}</Button>
+      </AlertDescription>
+    </Alert>
+
     <div v-if="dockerConfigStore.loading && !dockerConfigStore.info" class="space-y-4">
       <Skeleton class="h-44 w-full rounded-xl" />
       <Skeleton class="h-36 w-full rounded-xl" />
@@ -461,7 +489,7 @@ onUnmounted(() => {
 
       <!-- Action Buttons -->
       <div class="flex flex-wrap justify-end gap-3 pt-1">
-        <Button size="lg" :disabled="dockerConfigStore.saving" @click="handleSave">
+        <Button size="lg" :disabled="isWorkerNode || dockerConfigStore.saving" @click="handleSave">
           <Loader2 v-if="dockerConfigStore.saving" class="animate-spin" />
           <Check v-else />
           {{ t('dockerConfig.save') }}
@@ -470,7 +498,7 @@ onUnmounted(() => {
           size="lg"
           variant="outline"
           class="text-amber-600 dark:text-amber-400"
-          :disabled="restarting"
+          :disabled="isWorkerNode || restarting"
           @click="confirmRestart"
         >
           <Loader2 v-if="restarting" class="animate-spin" />

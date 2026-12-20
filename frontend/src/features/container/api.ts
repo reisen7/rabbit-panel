@@ -12,6 +12,8 @@ import type {
 } from './types'
 import type { FileInfo } from '@/types'
 
+type ContainerRunEvent = { type: string; message?: string; container_id?: string; id?: string }
+
 /**
  * Container API service
  * Handles container CRUD operations, logs, terminal, and file management
@@ -56,8 +58,8 @@ export const containerApi = {
    * @returns Created container ID
    */
   async create(data: CreateContainerRequest): Promise<{ container_id: string }> {
-    const response = await request.post<{ container_id: string; status: string }>('/containers/run', data)
-    return { container_id: response.data.container_id }
+    const response = await request.post<{ container_id?: string; id: string }>('/containers/run', data)
+    return { container_id: response.data.container_id || response.data.id }
   },
 
   async createStream(
@@ -88,14 +90,15 @@ export const containerApi = {
       response.body,
       ({ data }) => {
         try {
-          const payload = JSON.parse(data) as { type?: string; message?: string; id?: string }
+          const payload = JSON.parse(data) as Partial<ContainerRunEvent>
           const type = payload.type || 'log'
-          if (type === 'success' && payload.id) {
-            containerId = payload.id
+          const id = payload.container_id || payload.id
+          if (type === 'success' && id) {
+            containerId = id
           }
           onMessage({
             type,
-            message: payload.message || payload.id || '',
+            message: payload.message || id || '',
           })
         } catch {
           // ignore malformed event
@@ -108,17 +111,6 @@ export const containerApi = {
   },
 
   /**
-   * Create container using raw docker run command (SSE stream)
-   * Note: This method is deprecated, use createRawStream instead for POST requests
-   * @param containerId Container ID for logs (kept for API compatibility)
-   * @returns EventSource for streaming output
-   */
-  createRawEventSource(containerId: string): EventSource {
-    const url = `/api/containers/logs?id=${encodeURIComponent(containerId)}`
-    return new EventSource(url)
-  },
-
-  /**
    * Create container with streaming output using fetch
    * @param command Docker run command string
    * @param onMessage Callback for each message
@@ -127,7 +119,7 @@ export const containerApi = {
    */
   async createRawStream(
     command: string,
-    onMessage: (data: { type: string; message?: string; container_id?: string }) => void,
+    onMessage: (data: ContainerRunEvent) => void,
     onError: (error: string) => void,
     onComplete: () => void,
     signal?: AbortSignal
@@ -162,7 +154,7 @@ export const containerApi = {
         response.body,
         ({ data }) => {
           try {
-            const parsed = JSON.parse(data) as { type: string; message?: string; container_id?: string }
+            const parsed = JSON.parse(data) as ContainerRunEvent
             onMessage(parsed)
           } catch {
             // Ignore parse errors

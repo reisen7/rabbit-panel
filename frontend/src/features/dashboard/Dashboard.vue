@@ -7,8 +7,8 @@ import { useSystemStore } from './store'
 import { useContainerStore } from '@/features/container/store'
 import { useTheme } from '@/composables/useTheme'
 import { useI18n } from '@/composables/useI18n'
+import { useUpdateStore } from '@/features/update/store'
 import UpdateBanner from '@/features/update/components/UpdateBanner.vue'
-import UpdateDialog from '@/features/update/components/UpdateDialog.vue'
 import NodeTopologyCard from './components/NodeTopologyCard.vue'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -16,6 +16,7 @@ import { Progress } from '@/components/ui/progress'
 
 const { t } = useI18n()
 const { theme } = useTheme()
+const updateStore = useUpdateStore()
 const systemStore = useSystemStore()
 const containerStore = useContainerStore()
 
@@ -25,7 +26,6 @@ const gaugeChartRef = ref<HTMLElement | null>(null)
 const lineChart = shallowRef<echarts.ECharts | null>(null)
 const pieChart = shallowRef<echarts.ECharts | null>(null)
 const gaugeChart = shallowRef<echarts.ECharts | null>(null)
-const showUpdateDialog = ref(false)
 
 const chartPalette = computed(() => {
   const isDark = theme.value === 'dark'
@@ -275,7 +275,7 @@ watch(theme, () => {
 
 <template>
   <div class="space-y-5">
-    <UpdateBanner @open-dialog="showUpdateDialog = true" />
+    <UpdateBanner @open-dialog="updateStore.openDialog" />
 
     <StatsNotice />
     <!-- KPI Cards -->
@@ -447,5 +447,4 @@ watch(theme, () => {
     </div>
   </div>
 
-  <UpdateDialog v-model="showUpdateDialog" />
 </template>

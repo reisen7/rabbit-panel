@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { updateApi } from './api'
 import type { SystemUpdateInfo, UpdateTaskStatus } from './types'
 
@@ -10,13 +10,39 @@ export const useUpdateStore = defineStore('update', () => {
   const error = ref<string | null>(null)
   const taskStatus = ref<UpdateTaskStatus | null>(null)
   const minimized = ref(false)
+  const dialogOpen = ref(false)
   const bannerDismissedVersion = ref('')
   let pollingTimer: ReturnType<typeof setInterval> | null = null
   let autoHideTimer: ReturnType<typeof setTimeout> | null = null
   let updateInfoInflight: Promise<void> | null = null
 
+  const canMinimize = computed(() => ['running', 'downloaded', 'applying'].includes(taskStatus.value?.status ?? ''))
+  const hasTaskDetails = computed(() => canMinimize.value || taskStatus.value?.status === 'failed')
+  const canRunUpdate = computed(() => !!info.value?.has_update && !!info.value.can_update
+    && !running.value && !canMinimize.value)
+  const canDismissNotice = computed(() => !!info.value?.latest_version && info.value.has_update)
+
+  function scheduleAutoHide(): void {
+    if (autoHideTimer) clearTimeout(autoHideTimer)
+    autoHideTimer = setTimeout(() => {
+      autoHideTimer = null
+      if (dialogOpen.value || taskStatus.value?.status !== 'success') return
+      minimized.value = false
+      taskStatus.value = null
+    }, 4000)
+  }
+
+  watch(dialogOpen, (open) => {
+    if (!open && taskStatus.value?.status === 'success') scheduleAutoHide()
+  })
+
+  function openDialog() {
+    minimized.value = false
+    dialogOpen.value = true
+  }
+
   const shouldShowIndicator = computed(() => {
-    if (taskStatus.value?.status === 'running' || taskStatus.value?.status === 'downloaded' || taskStatus.value?.status === 'failed' || taskStatus.value?.status === 'applying') {
+    if (hasTaskDetails.value) {
       return true
     }
     if (!info.value) return false
@@ -101,11 +127,7 @@ export const useUpdateStore = defineStore('update', () => {
         await loadUpdateInfo()
       }
       if (taskStatus.value.status === 'success') {
-        if (autoHideTimer) clearTimeout(autoHideTimer)
-        autoHideTimer = setTimeout(() => {
-          minimized.value = false
-          taskStatus.value = null
-        }, 4000)
+        scheduleAutoHide()
       }
     }
   }
@@ -137,6 +159,7 @@ export const useUpdateStore = defineStore('update', () => {
   function resetAllState(): void {
     resetTaskState()
     info.value = null
+    dialogOpen.value = false
     error.value = null
     loading.value = false
     running.value = false
@@ -146,13 +169,17 @@ export const useUpdateStore = defineStore('update', () => {
     minimized.value = value
   }
 
-  async function ignoreVersion(): Promise<void> {
-    if (!info.value?.latest_version) return
-    await updateApi.ignoreVersion(info.value.latest_version)
-    bannerDismissedVersion.value = ''
-    info.value.ignored = true
-    info.value.has_update = false
-    info.value.ignored_version = info.value.latest_version
+  async function ignoreVersion(): Promise<boolean> {
+    const version = info.value?.latest_version
+    if (!version || !canDismissNotice.value) return false
+    await updateApi.ignoreVersion(version)
+    if (info.value?.latest_version === version) {
+      bannerDismissedVersion.value = ''
+      info.value.ignored = true
+      info.value.has_update = false
+      info.value.ignored_version = version
+    }
+    return true
   }
 
   async function clearIgnoredVersion(): Promise<void> {
@@ -177,9 +204,11 @@ export const useUpdateStore = defineStore('update', () => {
     }
   }
 
-  function remindLater(): void {
-    if (!info.value?.latest_version) return
-    bannerDismissedVersion.value = info.value.latest_version
+  function remindLater(): boolean {
+    const version = info.value?.latest_version
+    if (!version || !canDismissNotice.value || bannerDismissedVersion.value === version) return false
+    bannerDismissedVersion.value = version
+    return true
   }
 
   return {
@@ -189,6 +218,12 @@ export const useUpdateStore = defineStore('update', () => {
     error,
     taskStatus,
     minimized,
+    dialogOpen,
+    openDialog,
+    canMinimize,
+    hasTaskDetails,
+    canRunUpdate,
+    canDismissNotice,
     shouldShowIndicator,
     shouldShowBanner,
     fetchUpdateInfo,

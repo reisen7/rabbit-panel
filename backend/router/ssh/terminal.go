@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"rabbit-panel/middleware"
 	"rabbit-panel/router/stream"
+	sshservice "rabbit-panel/service/ssh"
 )
 
 // sshConnectMessage 是 WS 建立后客户端发送的第一条 JSON 消息：
@@ -80,6 +82,22 @@ func (r *handlers) handleSshTerminalWS(c *gin.Context) {
 	client, err := r.app.SshService.NewClient(host, port, user, password)
 	if err != nil {
 		conn.WriteMessage(ws.TextMessage, []byte("\r\nError: "+sshFriendlyError(err)+"\r\n"))
+		var mismatch *sshservice.HostKeyMismatchError
+		if errors.As(err, &mismatch) {
+			// Signal the handshake failure separately from untrusted terminal output.
+			reason, _ := json.Marshal(struct {
+				H string `json:"h"`
+				P int    `json:"p"`
+				G string `json:"g,omitempty"`
+			}{H: mismatch.Host, P: mismatch.Port, G: mismatch.Got})
+			if len(reason) > 123 {
+				reason, _ = json.Marshal(struct {
+					H string `json:"h"`
+					P int    `json:"p"`
+				}{H: mismatch.Host, P: mismatch.Port})
+			}
+			conn.WriteControl(ws.CloseMessage, ws.FormatCloseMessage(4409, string(reason)), time.Now().Add(time.Second))
+		}
 		return
 	}
 	defer client.Close()

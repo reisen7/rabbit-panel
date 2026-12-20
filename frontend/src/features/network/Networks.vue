@@ -9,6 +9,7 @@ import { useConfirm } from '@/composables/useConfirm'
 import { getTargetNodeId } from '@/features/node/targetNode'
 import { useNodesStore } from '@/features/node/store'
 import type { NetworkInfo } from './types'
+import { formatNetworkIpam } from './ipam'
 import CreateNetworkDialog from './components/CreateNetworkDialog.vue'
 import NetworkDetailDialog from './components/NetworkDetailDialog.vue'
 import DataPagination from '@/components/common/DataPagination.vue'
@@ -260,7 +261,16 @@ onMounted(() => {
               <Badge variant="secondary">{{ row.driver }}</Badge>
             </TableCell>
             <TableCell class="max-[767px]:hidden text-xs text-muted-foreground">{{ row.scope }}</TableCell>
-            <TableCell class="max-[1199px]:hidden font-mono text-xs text-muted-foreground">{{ row.ipam || '-' }}</TableCell>
+            <TableCell
+              class="max-[1199px]:hidden font-mono text-xs text-muted-foreground"
+              :title="formatNetworkIpam(row)"
+            >
+              <template v-if="row.subnet || row.gateway">
+                <div v-if="row.subnet" class="truncate">{{ row.subnet }}</div>
+                <div v-if="row.gateway" class="truncate text-[11px] text-muted-foreground/80">{{ row.gateway }}</div>
+              </template>
+              <span v-else>{{ row.ipam || '-' }}</span>
+            </TableCell>
             <TableCell class="max-[767px]:hidden text-center">
               <Badge :variant="row.container_count > 0 ? 'success' : 'info'">
                 {{ row.container_count }}

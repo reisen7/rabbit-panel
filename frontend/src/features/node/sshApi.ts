@@ -13,6 +13,13 @@ export interface SshCredential {
   created_at: string
 }
 
+export interface SshKnownHost {
+  host: string
+  port: number
+  key_type: string
+  fingerprint: string
+}
+
 export interface SshCredentialSaveRequest {
   node_id: string
   host: string
@@ -34,6 +41,15 @@ export interface SshConnParams {
  * SSH API — username/password terminal access to managed nodes
  */
 export const sshApi = {
+  async listKnownHosts(): Promise<SshKnownHost[]> {
+    const response = await request.get<SshKnownHost[]>('/ssh/known-hosts')
+    return response.data ?? []
+  },
+
+  async deleteKnownHost(host: string, port: number): Promise<void> {
+    await request.delete('/ssh/known-hosts', { params: { host, port } })
+  },
+
   /**
    * List saved SSH credentials for a node (no passwords)
    */

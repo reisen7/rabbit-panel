@@ -97,7 +97,6 @@ declare module 'vue' {
     SelectValue: typeof import('./components/ui/select/SelectValue.vue')['default']
     Separator: typeof import('./components/ui/separator/Separator.vue')['default']
     SettingsDialog: typeof import('./layouts/components/SettingsDialog.vue')['default']
-    SettingsFloat: typeof import('./layouts/components/SettingsFloat.vue')['default']
     Sheet: typeof import('./components/ui/sheet/Sheet.vue')['default']
     SheetClose: typeof import('./components/ui/sheet/SheetClose.vue')['default']
     SheetContent: typeof import('./components/ui/sheet/SheetContent.vue')['default']

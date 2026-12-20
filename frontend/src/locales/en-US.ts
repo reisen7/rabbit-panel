@@ -574,6 +574,12 @@ export default {
 
   // SSH Terminal
   ssh: {
+    knownHosts: 'Known Hosts',
+    noKnownHosts: 'No saved host fingerprints',
+    resetHostKey: 'Reset Host Key',
+    resetHostKeyAndRetry: 'Reset Host Key and Retry',
+    hostKeyChanged: 'The SSH host key has changed',
+    resetHostKeyConfirm: 'Continue only after verifying the new fingerprint through a separate trusted channel. Resetting removes the saved fingerprint; the next connection trusts the key it receives.',
     title: 'SSH Terminal',
     description: 'Log in to this node via SSH with a username and password',
     host: 'Host',
@@ -669,6 +675,8 @@ export default {
 
   // Docker Config
   dockerConfig: {
+    masterOnly: 'Docker daemon settings apply only to the Master node.',
+    backToMaster: 'Switch to Master',
     title: 'Docker Configuration',
     info: 'Docker Info',
     version: 'Version',
@@ -816,6 +824,8 @@ export default {
   },
 
   update: {
+    viewProgress: 'View Update Details / Progress',
+    remindLaterSuccess: 'Reminder postponed.',
     title: 'Update',
     currentVersion: 'Current Version',
     currentCommit: 'Current Commit',

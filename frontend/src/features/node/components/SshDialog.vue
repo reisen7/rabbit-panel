@@ -7,7 +7,8 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import { toast } from 'vue-sonner'
 import { useI18n } from '@/composables/useI18n'
-import { sshApi, type SshCredential, type SshConnParams } from '../sshApi'
+import { sshApi, type SshCredential, type SshConnParams, type SshKnownHost } from '../sshApi'
+import { SSH_HOST_KEY_MISMATCH_CLOSE_CODE, parseHostKeyMismatchCloseReason, type SshHostKeyMismatch } from '../sshKnownHosts'
 import SshFileExplorer from './SshFileExplorer.vue'
 import type { NodeInfo } from '../types'
 import { Button } from '@/components/ui/button'
@@ -152,14 +153,95 @@ let resizeObserver: ResizeObserver | null = null
 const connectionStatus = ref<ConnectionStatus>('idle')
 const errorMessage = ref('')
 const activeTab = ref<'terminal' | 'files'>('terminal')
+const knownHosts = ref<SshKnownHost[]>([])
+const knownHostsOpen = ref(false)
+const loadingKnownHosts = ref(false)
+const deletingHost = ref(false)
+const terminalMismatch = ref<SshHostKeyMismatch | null>(null)
+const sftpMismatch = ref<SshHostKeyMismatch | null>(null)
+const fileExplorer = ref<InstanceType<typeof SshFileExplorer>>()
+type HostAddress = Pick<SshKnownHost, 'host' | 'port'>
+const resetTarget = ref<{ address: HostAddress; retry?: 'terminal' | 'files'; detail?: string }>()
+const resetConfirmOpen = ref(false)
+
+function normalizeHostAddress(rawHost: string, rawPort: number): HostAddress {
+  let value = rawHost.trim()
+  let normalizedPort = rawPort || 22
+  if (value.startsWith('[')) {
+    const end = value.indexOf(']')
+    if (end > 0) {
+      const suffix = value.slice(end + 1)
+      if (suffix.startsWith(':') && /^\d+$/.test(suffix.slice(1))) normalizedPort = Number(suffix.slice(1))
+      value = value.slice(1, end)
+    }
+  } else {
+    const colon = value.lastIndexOf(':')
+    if (colon > 0 && value.indexOf(':') === colon && /^\d+$/.test(value.slice(colon + 1))) {
+      normalizedPort = Number(value.slice(colon + 1))
+      value = value.slice(0, colon)
+    }
+  }
+  return { host: value, port: normalizedPort }
+}
+
+const currentHostAddress = computed<HostAddress>(() => normalizeHostAddress(
+  selectedCredential.value?.host ?? host.value,
+  selectedCredential.value?.port ?? (port.value || 22),
+))
+
+async function loadKnownHosts() {
+  loadingKnownHosts.value = true
+  try {
+    knownHosts.value = await sshApi.listKnownHosts()
+  } catch {
+    // Reported by the request interceptor.
+  } finally {
+    loadingKnownHosts.value = false
+  }
+}
+
+function toggleKnownHosts() {
+  knownHostsOpen.value = !knownHostsOpen.value
+  if (knownHostsOpen.value) void loadKnownHosts()
+}
+
+function confirmHostReset(address: HostAddress, retry?: 'terminal' | 'files', detail?: string) {
+  resetTarget.value = { address, retry, detail }
+  resetConfirmOpen.value = true
+}
+
+async function resetHostKey() {
+  const target = resetTarget.value
+  if (!target || deletingHost.value) return
+  const payload = lastPayload
+  deletingHost.value = true
+  try {
+    await sshApi.deleteKnownHost(target.address.host, target.address.port)
+    if (props.visible && payload === lastPayload) {
+      if (target.retry === 'terminal') reconnect()
+      if (target.retry === 'files') {
+        sftpMismatch.value = null
+        // Refresh the directory; never replay a failed mutation.
+        await fileExplorer.value?.fetchFiles()
+      }
+    }
+    await loadKnownHosts()
+  } catch {
+    // Reported by the request interceptor.
+  } finally {
+    deletingHost.value = false
+    resetConfirmOpen.value = false
+  }
+}
 
 // SFTP 与终端共用同一套连接参数（凭证ID 或表单明文参数）
 const sftpConn = computed<SshConnParams>(() => {
   const cred = selectedCredential.value
   if (cred) return { credential_id: cred.id }
+  const address = currentHostAddress.value
   return {
-    host: host.value.trim(),
-    port: port.value || 22,
+    host: address.host,
+    port: address.port,
     username: username.value.trim(),
     password: password.value,
   }
@@ -261,6 +343,7 @@ function openSocket(payload: ConnectPayload) {
   disconnect()
   connectionStatus.value = 'connecting'
   errorMessage.value = ''
+  terminalMismatch.value = null
 
   const socket = new WebSocket(sshApi.getTerminalWsUrl())
   ws = socket
@@ -296,6 +379,13 @@ function openSocket(payload: ConnectPayload) {
     if (connectStatusTimer) {
       clearTimeout(connectStatusTimer)
       connectStatusTimer = null
+    }
+    if (event.code === SSH_HOST_KEY_MISMATCH_CLOSE_CODE) {
+      terminalMismatch.value = parseHostKeyMismatchCloseReason(event.reason)
+        ?? { ...currentHostAddress.value, message: t('ssh.hostKeyChanged') }
+      errorMessage.value = t('ssh.hostKeyChanged')
+      connectionStatus.value = 'error'
+      return
     }
     if (connectionStatus.value === 'connected' || connectionStatus.value === 'connecting') {
       connectionStatus.value = 'disconnected'
@@ -373,6 +463,8 @@ function backToForm() {
   // 否则下次重连时 if (!terminal) 跳过初始化，终端挂载在已脱离的旧节点上导致黑屏。
   disposeTerminal()
   view.value = 'form'
+  terminalMismatch.value = null
+  sftpMismatch.value = null
   activeTab.value = 'terminal'
   connectionStatus.value = 'idle'
   errorMessage.value = ''
@@ -383,6 +475,8 @@ function cleanup() {
   disposeTerminal()
   connectionStatus.value = 'idle'
   view.value = 'form'
+  terminalMismatch.value = null
+  sftpMismatch.value = null
   activeTab.value = 'terminal'
   lastPayload = null
 }
@@ -393,6 +487,7 @@ watch(
     if (val) {
       view.value = 'form'
       selectedCredentialId.value = 'none'
+      knownHostsOpen.value = false
       host.value = defaultHost()
       port.value = 22
       username.value = 'root'
@@ -514,6 +609,27 @@ onUnmounted(cleanup)
           </div>
         </div>
 
+        <section class="rounded-md border p-2">
+          <Button variant="ghost" size="sm" :aria-expanded="knownHostsOpen" @click="toggleKnownHosts">
+            {{ t('ssh.knownHosts') }}
+          </Button>
+          <div v-if="knownHostsOpen" class="max-h-40 overflow-y-auto px-2">
+            <Loader2 v-if="loadingKnownHosts" class="size-4 animate-spin" />
+            <p v-else-if="!knownHosts.length" class="text-sm text-muted-foreground">{{ t('ssh.noKnownHosts') }}</p>
+            <ul v-else class="divide-y">
+              <li v-for="entry in knownHosts" :key="JSON.stringify([entry.host, entry.port])" class="flex items-center justify-between gap-2 py-2">
+                <div class="min-w-0 break-all text-xs font-mono">
+                  <p>{{ entry.host }}:{{ entry.port }} · {{ entry.key_type }}</p>
+                  <p class="text-muted-foreground">{{ entry.fingerprint }}</p>
+                </div>
+                <Button variant="outline" size="sm" :disabled="deletingHost" @click="confirmHostReset(entry)">
+                  {{ t('ssh.resetHostKey') }}
+                </Button>
+              </li>
+            </ul>
+          </div>
+        </section>
+
         <DialogFooter>
           <Button variant="outline" @click="dialogVisible = false">{{ t('common.cancel') }}</Button>
           <Button :disabled="!canConnect || connecting" @click="handleConnect">
@@ -587,7 +703,15 @@ onUnmounted(cleanup)
               <p class="text-sm text-zinc-300">{{ statusText }}</p>
               <div class="flex items-center gap-2">
                 <Button
-                  v-if="connectionStatus === 'disconnected' || connectionStatus === 'error'"
+                  v-if="terminalMismatch"
+                  size="sm"
+                  :disabled="deletingHost"
+                  @click="confirmHostReset({ host: terminalMismatch.host, port: terminalMismatch.port }, 'terminal', terminalMismatch.message)"
+                >
+                  {{ t('ssh.resetHostKeyAndRetry') }}
+                </Button>
+                <Button
+                  v-else-if="connectionStatus === 'disconnected' || connectionStatus === 'error'"
                   size="sm"
                   @click="reconnect"
                 >
@@ -608,10 +732,32 @@ onUnmounted(cleanup)
 
         <!-- 文件管理页签：独立 SFTP 会话，终端断开也能用 -->
         <div v-show="activeTab === 'files'" class="h-[520px] p-4 bg-background">
-          <SshFileExplorer :conn="sftpConn" :active="activeTab === 'files'" />
+          <div v-if="sftpMismatch" class="flex items-center justify-between gap-2 pb-2 text-sm" role="alert">
+            <span>{{ t('ssh.hostKeyChanged') }}</span>
+            <Button variant="outline" size="sm" :disabled="deletingHost" @click="confirmHostReset({ host: sftpMismatch.host, port: sftpMismatch.port }, 'files', sftpMismatch.message)">
+              {{ t('ssh.resetHostKeyAndRetry') }}
+            </Button>
+          </div>
+          <SshFileExplorer ref="fileExplorer" :conn="sftpConn" :active="activeTab === 'files'" @host-key-mismatch="sftpMismatch = $event" />
         </div>
       </template>
     </DialogContent>
+
+    <AlertDialog v-model:open="resetConfirmOpen">
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{{ t('ssh.resetHostKey') }} — {{ resetTarget?.address.host }}:{{ resetTarget?.address.port }}</AlertDialogTitle>
+          <AlertDialogDescription class="break-words">
+            {{ t('ssh.resetHostKeyConfirm') }}
+            <span v-if="resetTarget?.detail" class="mt-2 block">{{ resetTarget.detail }}</span>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{{ t('common.cancel') }}</AlertDialogCancel>
+          <AlertDialogAction :disabled="deletingHost" @click="resetHostKey">{{ t('common.confirm') }}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
 
     <!-- 删除凭证确认 -->
     <AlertDialog v-model:open="deleteConfirmOpen">

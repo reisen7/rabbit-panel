@@ -10,8 +10,10 @@ export const registryApi = {
    * Get list of all registries
    * @returns Array of registry info
    */
-  async list(): Promise<RegistryInfo[]> {
-    const response = await request.get<RegistryInfo[]>('/registries')
+  async list(targetNodeId?: string): Promise<RegistryInfo[]> {
+    // An explicit empty header opts out of the selected Worker.
+    const config = targetNodeId === undefined ? undefined : { headers: { 'X-Target-Node': targetNodeId } }
+    const response = await request.get<RegistryInfo[]>('/registries', config)
     return response.data
   },
 

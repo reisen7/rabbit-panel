@@ -97,8 +97,7 @@ const isCollapse = ref(false)
 const drawerVisible = ref(false)
 const showPasswordDialog = ref(false)
 const showSettingsDialog = ref(false)
-const showUpdateDialog = ref(false)
-const isUpdating = computed(() => updateStore.taskStatus?.status === 'running')
+const isUpdating = computed(() => ['running', 'applying'].includes(updateStore.taskStatus?.status ?? ''))
 const updateProgressText = computed(() => {
   if (!isUpdating.value) return ''
   if (!updateStore.taskStatus?.progress_known) return '...'
@@ -176,6 +175,11 @@ function handleOpenSettings() {
   if (isMobile.value) {
     drawerVisible.value = false
   }
+}
+
+function handleOpenUpdate() {
+  if (isMobile.value) drawerVisible.value = false
+  updateStore.openDialog()
 }
 
 function openGitHub() {
@@ -380,7 +384,11 @@ onUnmounted(() => {
             </div>
 
             <div class="flex flex-col gap-1">
-              <Button variant="ghost" size="sm" class="justify-start" @click="showUpdateDialog = true">
+              <Button variant="ghost" size="sm" class="justify-start" @click="handleOpenSettings">
+                <Settings />
+                {{ t('settings.pageSettings') }}
+              </Button>
+              <Button variant="ghost" size="sm" class="justify-start" @click="handleOpenUpdate">
                 <Bell />
                 {{ t('update.title') }}
               </Button>
@@ -454,7 +462,7 @@ onUnmounted(() => {
                     size="icon-sm"
                     class="rounded-full"
                     :class="{ 'ring-2 ring-primary/40 text-primary': isUpdating }"
-                    @click="showUpdateDialog = true"
+                    @click="updateStore.openDialog"
                   >
                     <Bell />
                   </Button>
@@ -514,7 +522,7 @@ onUnmounted(() => {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" class="w-48">
-                <DropdownMenuItem @click="showUpdateDialog = true">
+                <DropdownMenuItem @click="updateStore.openDialog">
                   <Bell />
                   {{ t('update.title') }}
                 </DropdownMenuItem>
@@ -545,7 +553,7 @@ onUnmounted(() => {
 
   <ChangePasswordDialog v-model="showPasswordDialog" />
   <SettingsDialog v-model="showSettingsDialog" />
-  <UpdateDialog v-model="showUpdateDialog" />
+  <UpdateDialog v-model="updateStore.dialogOpen" />
   <AgentChatFloat />
   <ImageSearchFloat />
   <ContainerCreateTaskFloat />

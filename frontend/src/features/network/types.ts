@@ -3,7 +3,9 @@ export interface NetworkInfo {
   name: string
   driver: string
   scope: string
-  ipam: string
+  ipam?: string
+  subnet?: string
+  gateway?: string
   containers: string[]
   container_count: number
   in_use: boolean

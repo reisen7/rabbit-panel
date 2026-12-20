@@ -42,6 +42,8 @@ import {
   TableRow,
 } from '@/components/ui/table'
 
+import { getSftpHostKeyMismatch, type SshHostKeyMismatch } from '../sshKnownHosts'
+
 const MAX_UPLOAD_SIZE = 10 * 1024 * 1024 // 10MB
 
 const props = defineProps<{
@@ -50,6 +52,8 @@ const props = defineProps<{
   /** 页签激活时才拉取数据，切换回来保持状态 */
   active: boolean
 }>()
+
+const emit = defineEmits<{ 'host-key-mismatch': [mismatch: SshHostKeyMismatch] }>()
 
 const { t } = useI18n()
 const toast = useToast()
@@ -79,7 +83,14 @@ const editingFile = ref<{ path: string; name: string; content: string } | null>(
 const editLoading = ref(false)
 const saving = ref(false)
 
+defineExpose({ fetchFiles })
+
 const PROTECTED_PATHS = ['/', '/bin', '/sbin', '/usr', '/lib', '/lib64', '/etc', '/var', '/root', '/home', '/boot', '/dev', '/proc', '/sys']
+
+async function reportHostKeyMismatch(error: unknown) {
+  const mismatch = await getSftpHostKeyMismatch(error)
+  if (mismatch) emit('host-key-mismatch', mismatch)
+}
 
 async function fetchFiles(path = currentPath.value) {
   const version = ++listingVersion
@@ -93,8 +104,8 @@ async function fetchFiles(path = currentPath.value) {
     })
     currentPath.value = path
     loaded.value = true
-  } catch {
-    // The request interceptor reports the SFTP error. Keep the current listing and directory together.
+  } catch (error) {
+    if (version === listingVersion) await reportHostKeyMismatch(error)
   } finally {
     if (version === listingVersion) {
       pathDraft.value = currentPath.value
@@ -134,8 +145,8 @@ async function handleCreateDir() {
     showCreateDirDialog.value = false
     newDirName.value = ''
     fetchFiles()
-  } catch {
-    // Error handled by interceptor
+  } catch (error) {
+    await reportHostKeyMismatch(error)
   } finally {
     creating.value = false
   }
@@ -161,8 +172,8 @@ async function handleRename() {
     toast.success(t('file.renameSuccess'))
     showRenameDialog.value = false
     fetchFiles()
-  } catch {
-    // Error handled by interceptor
+  } catch (error) {
+    await reportHostKeyMismatch(error)
   } finally {
     renaming.value = false
   }
@@ -187,8 +198,8 @@ async function handleDelete(file: FileInfo) {
     await sshApi.sftpDelete(props.conn, file.path)
     toast.success(t('file.deleteSuccess'))
     fetchFiles()
-  } catch {
-    // Error handled by interceptor
+  } catch (error) {
+    await reportHostKeyMismatch(error)
   }
 }
 
@@ -202,8 +213,8 @@ async function handleDownload(file: FileInfo) {
     a.download = file.name
     a.click()
     URL.revokeObjectURL(url)
-  } catch {
-    // Error handled by interceptor
+  } catch (error) {
+    await reportHostKeyMismatch(error)
   } finally {
     downloadingPath.value = null
   }
@@ -214,8 +225,8 @@ async function handleEdit(file: FileInfo) {
   try {
     const content = await sshApi.sftpRead(props.conn, file.path)
     editingFile.value = { path: file.path, name: file.name, content }
-  } catch {
-    // Error handled by interceptor
+  } catch (error) {
+    await reportHostKeyMismatch(error)
   } finally {
     editLoading.value = false
   }
@@ -228,8 +239,8 @@ async function handleSaveEdit() {
   try {
     await sshApi.sftpWrite(props.conn, file.path, file.content)
     toast.success(t('file.saveSuccess'))
-  } catch {
-    // Error handled by interceptor
+  } catch (error) {
+    await reportHostKeyMismatch(error)
   } finally {
     saving.value = false
   }
@@ -256,8 +267,8 @@ async function handleFileSelect(file: File) {
     await sshApi.sftpUpload(props.conn, currentPath.value, file.name, base64)
     toast.success(t('file.uploadSuccess'))
     fetchFiles()
-  } catch {
-    // Error handled by interceptor
+  } catch (error) {
+    await reportHostKeyMismatch(error)
   } finally {
     uploading.value = false
   }

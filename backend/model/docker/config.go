@@ -28,7 +28,7 @@ type DockerConfig struct {
 	RegistryMirrors    []string          `json:"registryMirrors,omitempty"`
 	InsecureRegistries []string          `json:"insecureRegistries,omitempty"`
 	IPv6               bool              `json:"ipv6,omitempty"`
-	Iptables           bool              `json:"iptables,omitempty"`
+	Iptables           *bool             `json:"iptables,omitempty"`
 	LiveRestore        bool              `json:"liveRestore,omitempty"`
 	LogDriver          string            `json:"logDriver,omitempty"`
 	LogOpts            map[string]string `json:"logOpts,omitempty"`
@@ -42,7 +42,7 @@ type DaemonConfig struct {
 	RegistryMirrors    []string          `json:"registry-mirrors,omitempty"`
 	InsecureRegistries []string          `json:"insecure-registries,omitempty"`
 	IPv6               bool              `json:"ipv6,omitempty"`
-	Iptables           bool              `json:"iptables,omitempty"`
+	Iptables           *bool             `json:"iptables,omitempty"`
 	LiveRestore        bool              `json:"live-restore,omitempty"`
 	LogDriver          string            `json:"log-driver,omitempty"`
 	LogOpts            map[string]string `json:"log-opts,omitempty"`

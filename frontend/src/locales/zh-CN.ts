@@ -574,6 +574,12 @@ export default {
 
   // SSH Terminal
   ssh: {
+    knownHosts: '已信任主机指纹',
+    noKnownHosts: '没有已保存的主机指纹',
+    resetHostKey: '重置主机指纹',
+    resetHostKeyAndRetry: '重置该主机指纹并重试',
+    hostKeyChanged: 'SSH 主机密钥已变更',
+    resetHostKeyConfirm: '仅在通过可信渠道独立核实主机的新指纹后继续。重置会删除原指纹，下一次连接将信任收到的密钥。',
     title: 'SSH 终端',
     description: '使用用户名和密码登录到该节点的 SSH',
     host: '主机',
@@ -669,6 +675,8 @@ export default {
 
   // Docker Config
   dockerConfig: {
+    masterOnly: 'Docker 守护进程设置仅对 Master 节点生效。',
+    backToMaster: '切回 Master',
     title: 'Docker 配置管理',
     info: 'Docker 信息',
     version: '版本',
@@ -816,6 +824,8 @@ export default {
   },
 
   update: {
+    viewProgress: '查看更新详情 / 进度',
+    remindLaterSuccess: '已暂缓提醒。',
     title: '更新',
     currentVersion: '当前版本',
     currentCommit: '当前提交',

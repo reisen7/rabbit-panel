@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -11,6 +12,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+
+	"rabbit-panel/router/respond"
+	sshservice "rabbit-panel/service/ssh"
 )
 
 // sshSftpRequest SFTP 请求体：连接参数（凭证ID或明文参数）+ 操作字段
@@ -31,24 +35,45 @@ type sshSftpRequest struct {
 func (r *handlers) openSftp(c *gin.Context) (cl *sftp.Client, conn *ssh.Client, req *sshSftpRequest, ok bool) {
 	var body sshSftpRequest
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "参数不完整"})
+		respond.Error(c, http.StatusBadRequest, "参数不完整")
 		return nil, nil, nil, false
 	}
 	host, port, user, password, err := r.resolveSshConnParams(body.CredentialID, body.Host, body.Port, body.Username, body.Password)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusBadRequest, err.Error())
 		return nil, nil, nil, false
 	}
 	cl, conn, err = r.app.SshService.NewSftpClient(host, port, user, password)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": sshFriendlyError(err)})
+		if writeSftpConnectError(c, err) {
+			return nil, nil, nil, false
+		}
 		return nil, nil, nil, false
 	}
 	return cl, conn, &body, true
 }
 
+// writeSftpConnectError keeps the host-key signal structured so arbitrary
+// remote SFTP error text can never trigger a client-side TOFU reset.
+func writeSftpConnectError(c *gin.Context, err error) bool {
+	var mismatch *sshservice.HostKeyMismatchError
+	if errors.As(err, &mismatch) {
+		c.JSON(http.StatusConflict, gin.H{
+			"error":    sshFriendlyError(err),
+			"code":     "SSH_HOST_KEY_MISMATCH",
+			"host":     mismatch.Host,
+			"port":     mismatch.Port,
+			"expected": mismatch.Expected,
+			"got":      mismatch.Got,
+		})
+		return true
+	}
+	respond.Error(c, http.StatusInternalServerError, sshFriendlyError(err))
+	return false
+}
+
 func sftpErr(c *gin.Context, err error) {
-	c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	respond.Error(c, http.StatusInternalServerError, err.Error())
 }
 
 // handleSshSftpList POST /api/ssh/sftp/list  列目录
@@ -92,7 +117,7 @@ func (r *handlers) handleSshSftpWrite(c *gin.Context) {
 	defer conn.Close()
 	defer cl.Close()
 	if req.Path == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "path 不能为空"})
+		respond.Error(c, http.StatusBadRequest, "path 不能为空")
 		return
 	}
 	if err := r.app.SshService.SftpWrite(cl, req.Path, req.Content); err != nil {
@@ -111,7 +136,7 @@ func (r *handlers) handleSshSftpMkdir(c *gin.Context) {
 	defer conn.Close()
 	defer cl.Close()
 	if req.Path == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "path 不能为空"})
+		respond.Error(c, http.StatusBadRequest, "path 不能为空")
 		return
 	}
 	if err := r.app.SshService.SftpMkdir(cl, req.Path); err != nil {
@@ -130,7 +155,7 @@ func (r *handlers) handleSshSftpDelete(c *gin.Context) {
 	defer conn.Close()
 	defer cl.Close()
 	if req.Path == "" || req.Path == "/" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "path 无效"})
+		respond.Error(c, http.StatusBadRequest, "path 无效")
 		return
 	}
 	if err := r.app.SshService.SftpDelete(cl, req.Path); err != nil {
@@ -149,7 +174,7 @@ func (r *handlers) handleSshSftpRename(c *gin.Context) {
 	defer conn.Close()
 	defer cl.Close()
 	if req.Path == "" || req.NewPath == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "path 与 new_path 不能为空"})
+		respond.Error(c, http.StatusBadRequest, "path 与 new_path 不能为空")
 		return
 	}
 	if err := r.app.SshService.SftpRename(cl, req.Path, req.NewPath); err != nil {
@@ -188,12 +213,12 @@ func (r *handlers) handleSshSftpUpload(c *gin.Context) {
 	defer conn.Close()
 	defer cl.Close()
 	if req.Path == "" || req.Name == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "path 与 name 不能为空"})
+		respond.Error(c, http.StatusBadRequest, "path 与 name 不能为空")
 		return
 	}
 	data, err := base64.StdEncoding.DecodeString(req.Content)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "文件内容解码失败"})
+		respond.Error(c, http.StatusBadRequest, "文件内容解码失败")
 		return
 	}
 	if err := r.app.SshService.SftpUpload(cl, req.Path, req.Name, data); err != nil {
