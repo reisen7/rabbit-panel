@@ -9,13 +9,14 @@ import (
 
 	"rabbit-panel/middleware"
 	authmodel "rabbit-panel/model/auth"
+	"rabbit-panel/router/respond"
 )
 
 func (r *handlers) handleCaptcha(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	captchaID, imgBase64, err := middleware.GetCaptchaManager().Generate()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "生成验证码失败"})
+		respond.Error(c, http.StatusInternalServerError, "生成验证码失败")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -27,14 +28,14 @@ func (r *handlers) handleCaptcha(c *gin.Context) {
 func (r *handlers) handleLogin(c *gin.Context) {
 	var reqBody authmodel.LoginRequest
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 
 	ip := c.ClientIP()
 	client := r.attempts.begin(ip, time.Now())
 	if client == nil {
-		c.JSON(http.StatusTooManyRequests, gin.H{"error": "请求过于频繁，请稍后再试"})
+		respond.Error(c, http.StatusTooManyRequests, "请求过于频繁，请稍后再试")
 		return
 	}
 	defer r.attempts.finish(ip)
@@ -55,7 +56,7 @@ func (r *handlers) handleLogin(c *gin.Context) {
 	}
 	user, err := r.app.SQLiteRepo.GetUser(reqBody.Username)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "登录服务暂不可用"})
+		respond.Error(c, http.StatusInternalServerError, "登录服务暂不可用")
 		return
 	}
 	if user == nil || r.app.SQLiteRepo.VerifyPassword(user.ID, reqBody.Password) != nil {
@@ -69,7 +70,7 @@ func (r *handlers) handleLogin(c *gin.Context) {
 
 	token, err := middleware.GenerateToken(user.Username, user.NeedChangePassword, r.app.JWTSecret)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建登录会话失败"})
+		respond.Error(c, http.StatusInternalServerError, "创建登录会话失败")
 		return
 	}
 	client.failures = 0
@@ -88,20 +89,20 @@ func (r *handlers) handleChangePassword(c *gin.Context) {
 		NewPassword string `json:"new_password"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 
 	username, _ := c.Get("username")
 	usernameStr, ok := username.(string)
 	if !ok || usernameStr == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "未授权"})
+		respond.Error(c, http.StatusUnauthorized, "未授权")
 		return
 	}
 
 	err := r.app.SQLiteRepo.ChangePassword(usernameStr, reqBody.OldPassword, reqBody.NewPassword)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
 

@@ -13,6 +13,7 @@ import (
 
 	model "rabbit-panel/model/docker"
 	dockerrepo "rabbit-panel/repository/docker"
+	"rabbit-panel/router/respond"
 	"rabbit-panel/router/stream"
 )
 
@@ -23,7 +24,7 @@ func (r *handlers) handleImagesList(c *gin.Context) {
 	}
 	images, err := list(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, images)
@@ -36,12 +37,12 @@ func (r *handlers) handleImagesBuild(c *gin.Context) {
 		Dockerfile string `json:"dockerfile"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 
 	if reqBody.ImageName == "" || reqBody.Dockerfile == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "镜像名称和 Dockerfile 不能为空"})
+		respond.Error(c, http.StatusBadRequest, "镜像名称和 Dockerfile 不能为空")
 		return
 	}
 	if reqBody.Tag == "" {
@@ -52,10 +53,7 @@ func (r *handlers) handleImagesBuild(c *gin.Context) {
 	cmd := exec.CommandContext(c.Request.Context(), "docker", "build", "-t", imageTag, "-")
 	cmd.Stdin = strings.NewReader(reqBody.Dockerfile)
 
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Header("X-Accel-Buffering", "no")
+	stream.SetSSEHeaders(c.Writer)
 
 	flusher, ok := c.Writer.(http.Flusher)
 	if !ok {
@@ -87,7 +85,7 @@ func (r *handlers) handleImagesPull(c *gin.Context) {
 		Name string `json:"name"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	err := r.app.ImageService.PullImage(c.Request.Context(), reqBody.Name, r.app.RegistryService.PullOptions(reqBody.Name))
@@ -96,10 +94,10 @@ func (r *handlers) handleImagesPull(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }
 
 func (r *handlers) handleImagesRemove(c *gin.Context) {
@@ -107,16 +105,16 @@ func (r *handlers) handleImagesRemove(c *gin.Context) {
 		ID string `json:"id"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 
 	err := r.app.ImageService.RemoveImage(c.Request.Context(), reqBody.ID, false)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }
 
 func (r *handlers) handleImagesPrune(c *gin.Context) {
@@ -125,12 +123,12 @@ func (r *handlers) handleImagesPrune(c *gin.Context) {
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil || req == nil || decoder.Decode(new(any)) != io.EOF {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "清理范围无效，请刷新页面后重试"})
+		respond.Error(c, http.StatusBadRequest, "清理范围无效，请刷新页面后重试")
 		return
 	}
 	result, err := r.app.ImageService.PruneImages(c.Request.Context(), *req)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, result)

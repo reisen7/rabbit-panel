@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	model "rabbit-panel/model/schedule"
+	response "rabbit-panel/router/respond"
 	"rabbit-panel/service/schedule"
 )
 
@@ -57,10 +58,10 @@ func respond(c *gin.Context, status int, data any, err error) {
 		status = http.StatusConflict
 	default:
 		log.Printf("定时任务 %s: %v", c.FullPath(), err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "定时任务操作失败"})
+		response.Error(c, http.StatusInternalServerError, "定时任务操作失败")
 		return
 	}
-	c.JSON(status, gin.H{"error": err.Error()})
+	response.Error(c, status, err.Error())
 }
 
 func (h handlers) list(c *gin.Context) {

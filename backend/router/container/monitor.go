@@ -12,6 +12,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	model "rabbit-panel/model/container"
+	"rabbit-panel/router/respond"
+	"rabbit-panel/router/stream"
 )
 
 func (r *handlers) handleContainerLogs(c *gin.Context) {
@@ -32,15 +34,12 @@ func (r *handlers) handleContainerLogs(c *gin.Context) {
 
 	reader, err := r.app.ContainerService.GetContainerLogs(ctx, id, tail, follow)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	defer reader.Close()
 
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Header("X-Accel-Buffering", "no")
+	stream.SetSSEHeaders(c.Writer)
 
 	flusher, ok := c.Writer.(http.Flusher)
 	if !ok {
@@ -61,7 +60,7 @@ func (r *handlers) handleContainerLogs(c *gin.Context) {
 func (r *handlers) handleContainerStats(c *gin.Context) {
 	id := c.Query("id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "container id is required"})
+		respond.Error(c, http.StatusBadRequest, "container id is required")
 		return
 	}
 
@@ -70,7 +69,7 @@ func (r *handlers) handleContainerStats(c *gin.Context) {
 
 	containerInfo, err := r.app.DockerRepo.ContainerInspect(ctx, id)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 
@@ -79,14 +78,14 @@ func (r *handlers) handleContainerStats(c *gin.Context) {
 	// stream=true 需等 daemon 推两帧，每次调用要 ~1-2s，容器多时会把页面拖死
 	statsResp, err := r.app.DockerRepo.ContainerStats(ctx, id, false)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	defer statsResp.Body.Close()
 
 	var stats types.StatsJSON
 	if err := json.NewDecoder(statsResp.Body).Decode(&stats); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 

@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	model "rabbit-panel/model/container"
+	"rabbit-panel/router/respond"
 	containers "rabbit-panel/service/container"
 )
 
@@ -20,7 +21,7 @@ func (r *handlers) handleContainersList(c *gin.Context) {
 	}
 	containers, err := list(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, containers)
@@ -32,7 +33,7 @@ func (r *handlers) handleContainerAction(c *gin.Context) {
 		Action      string `json:"action"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 
@@ -57,16 +58,16 @@ func (r *handlers) handleContainerAction(c *gin.Context) {
 		}
 		err = r.app.ContainerService.RemoveContainer(ctx, reqBody.ContainerID, true)
 	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown action"})
+		respond.Error(c, http.StatusBadRequest, "unknown action")
 		return
 	}
 
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }
 
 func (r *handlers) handleContainersPrune(c *gin.Context) {
@@ -74,12 +75,12 @@ func (r *handlers) handleContainersPrune(c *gin.Context) {
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil || req == nil || decoder.Decode(new(any)) != io.EOF {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "清理参数无效，请刷新页面后重试"})
+		respond.Error(c, http.StatusBadRequest, "清理参数无效，请刷新页面后重试")
 		return
 	}
 	result, err := r.app.ContainerService.PruneContainers(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, result)
@@ -90,12 +91,12 @@ func (r *handlers) handleContainerInspect(c *gin.Context) {
 	id := c.Query("id")
 	inspect, err := r.app.TerminalService.GetContainerInspect(c.Request.Context(), id)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	if inspect.ContainerJSONBase == nil || inspect.HostConfig == nil || inspect.Config == nil || inspect.State == nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "容器配置不完整"})
+		respond.Error(c, http.StatusConflict, "容器配置不完整")
 		return
 	}
 	ports := []map[string]string{}
@@ -111,7 +112,7 @@ func (r *handlers) handleContainerInspect(c *gin.Context) {
 
 	volumes, err := containers.ConfigVolumes(inspect)
 	if err != nil {
-		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusConflict, err.Error())
 		return
 	}
 	if inspect.NetworkSettings == nil {
@@ -197,15 +198,15 @@ func (r *handlers) handleContainerUpdate(c *gin.Context) {
 		Restart     string  `json:"restart"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	err := r.app.TerminalService.UpdateContainer(c.Request.Context(), reqBody.ContainerID, reqBody.Memory, reqBody.CPUs, reqBody.Restart)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }
 
 func (r *handlers) handleContainerRename(c *gin.Context) {
@@ -214,15 +215,15 @@ func (r *handlers) handleContainerRename(c *gin.Context) {
 		NewName     string `json:"new_name"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	err := r.app.TerminalService.RenameContainer(c.Request.Context(), reqBody.ContainerID, reqBody.NewName)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }
 
 func (r *handlers) handleContainerConfig(c *gin.Context) {
@@ -230,7 +231,7 @@ func (r *handlers) handleContainerConfig(c *gin.Context) {
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&req) != nil || req.ContainerID == "" || req.Revision == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "配置无效，请刷新后重试"})
+		respond.Error(c, http.StatusBadRequest, "配置无效，请刷新后重试")
 		return
 	}
 	r.saveContainerConfig(c, req, containers.SaveChanges)
@@ -243,7 +244,7 @@ func (r *handlers) handleContainerRecreate(c *gin.Context) {
 		model.ContainerChanges
 	}
 	if err := c.ShouldBindJSON(&legacy); err != nil || legacy.ContainerID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	req := model.ContainerConfigRequest{
@@ -282,7 +283,7 @@ func legacyRecreateChanges(p model.ContainerChanges) model.ContainerChanges {
 func (r *handlers) saveContainerConfig(c *gin.Context, req model.ContainerConfigRequest, mode containers.ConfigSaveMode) {
 	result, err := r.app.ContainerService.SaveConfig(c.Request.Context(), req, mode, r.app.NotifyService.MarkExpectedStop)
 	if err != nil {
-		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusConflict, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, result)

@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"rabbit-panel/repository/sqlite"
+	"rabbit-panel/router/respond"
 )
 
 // handleSshCredentialsList GET /api/ssh/credentials?node_id=
@@ -17,12 +18,12 @@ import (
 func (r *handlers) handleSshCredentialsList(c *gin.Context) {
 	nodeID := c.Query("node_id")
 	if nodeID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "node_id 不能为空"})
+		respond.Error(c, http.StatusBadRequest, "node_id 不能为空")
 		return
 	}
 	list, err := r.app.SshService.ListCredentials(nodeID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if list == nil {
@@ -44,7 +45,7 @@ type sshCredentialCreateRequest struct {
 func (r *handlers) handleSshCredentialCreate(c *gin.Context) {
 	var req sshCredentialCreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "参数不完整"})
+		respond.Error(c, http.StatusBadRequest, "参数不完整")
 		return
 	}
 	if req.Port <= 0 || req.Port > 65535 {
@@ -52,7 +53,7 @@ func (r *handlers) handleSshCredentialCreate(c *gin.Context) {
 	}
 	rec, err := r.app.SshService.SaveCredential(req.NodeID, strings.TrimSpace(req.Host), req.Port, req.Username, req.Password)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, rec)
@@ -62,11 +63,11 @@ func (r *handlers) handleSshCredentialCreate(c *gin.Context) {
 func (r *handlers) handleSshCredentialDelete(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Query("id"), 10, 64)
 	if err != nil || id <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "id 无效"})
+		respond.Error(c, http.StatusBadRequest, "id 无效")
 		return
 	}
 	if err := r.app.SshService.DeleteCredential(id); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "已删除"})
@@ -76,7 +77,7 @@ func (r *handlers) handleSshCredentialDelete(c *gin.Context) {
 func (r *handlers) handleSshKnownHostsList(c *gin.Context) {
 	list, err := r.app.SshService.ListKnownHosts()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if list == nil {
@@ -89,20 +90,20 @@ func (r *handlers) handleSshKnownHostsList(c *gin.Context) {
 func (r *handlers) handleSshKnownHostDelete(c *gin.Context) {
 	host := strings.TrimSpace(c.Query("host"))
 	if host == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "host 不能为空"})
+		respond.Error(c, http.StatusBadRequest, "host 不能为空")
 		return
 	}
 	port := 22
 	if rawPort := strings.TrimSpace(c.Query("port")); rawPort != "" {
 		p, err := strconv.Atoi(rawPort)
 		if err != nil || p <= 0 || p > 65535 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "port 无效"})
+			respond.Error(c, http.StatusBadRequest, "port 无效")
 			return
 		}
 		port = p
 	}
 	if err := r.app.SshService.DeleteKnownHost(host, port); err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusNotFound, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "已重置主机密钥指纹"})

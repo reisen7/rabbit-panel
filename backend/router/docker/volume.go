@@ -8,12 +8,13 @@ import (
 	"github.com/gin-gonic/gin"
 
 	model "rabbit-panel/model/docker"
+	"rabbit-panel/router/respond"
 )
 
 func (r *handlers) handleVolumesList(c *gin.Context) {
 	volumes, err := r.app.VolumeService.ListVolumes(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, volumes)
@@ -27,7 +28,7 @@ func (r *handlers) handleVolumesCreate(c *gin.Context) {
 		Labels     map[string]string `json:"labels"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 
@@ -42,7 +43,7 @@ func (r *handlers) handleVolumesCreate(c *gin.Context) {
 		Labels:     reqBody.Labels,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"name": reqBody.Name, "driver": driver, "status": "success"})
@@ -53,16 +54,16 @@ func (r *handlers) handleVolumesRemove(c *gin.Context) {
 		Name string `json:"name"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 
 	err := r.app.VolumeService.RemoveVolume(c.Request.Context(), reqBody.Name)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }
 
 func (r *handlers) handleVolumesPrune(c *gin.Context) {
@@ -71,12 +72,12 @@ func (r *handlers) handleVolumesPrune(c *gin.Context) {
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil || req == nil || decoder.Decode(new(any)) != io.EOF {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "清理范围无效，请刷新页面后重试"})
+		respond.Error(c, http.StatusBadRequest, "清理范围无效，请刷新页面后重试")
 		return
 	}
 	result, err := r.app.VolumeService.PruneVolumes(c.Request.Context(), *req)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, result)

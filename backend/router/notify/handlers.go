@@ -7,12 +7,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"rabbit-panel/router/respond"
 	"rabbit-panel/service/notify"
 )
 
 func (r *handlers) handleNotifySettings(c *gin.Context) {
 	if r.service == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "通知服务不可用"})
+		respond.Error(c, http.StatusServiceUnavailable, "通知服务不可用")
 		return
 	}
 	if c.Request.Method == http.MethodGet {
@@ -21,12 +22,12 @@ func (r *handlers) handleNotifySettings(c *gin.Context) {
 	}
 	var req notify.NotifyConfig
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	saved, err := r.service.Save(req)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, saved)
@@ -34,24 +35,24 @@ func (r *handlers) handleNotifySettings(c *gin.Context) {
 
 func (r *handlers) handleNotifyTest(c *gin.Context) {
 	if r.service == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "通知服务不可用"})
+		respond.Error(c, http.StatusServiceUnavailable, "通知服务不可用")
 		return
 	}
 	var req notify.TestRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	if err := r.service.TestChannels(c.Request.Context(), req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }
 
 func (r *handlers) handleNotifyHistory(c *gin.Context) {
 	if r.service == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "通知服务不可用"})
+		respond.Error(c, http.StatusServiceUnavailable, "通知服务不可用")
 		return
 	}
 	limit := 50
@@ -62,7 +63,7 @@ func (r *handlers) handleNotifyHistory(c *gin.Context) {
 	}
 	records, err := r.service.History(limit)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, records)
@@ -70,12 +71,12 @@ func (r *handlers) handleNotifyHistory(c *gin.Context) {
 
 func (r *handlers) handleNotifyHistoryClear(c *gin.Context) {
 	if r.service == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "通知服务不可用"})
+		respond.Error(c, http.StatusServiceUnavailable, "通知服务不可用")
 		return
 	}
 	if err := r.service.ClearHistory(); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }

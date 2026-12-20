@@ -19,6 +19,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	model "rabbit-panel/model/container"
+	"rabbit-panel/router/respond"
 )
 
 const (
@@ -30,7 +31,7 @@ func (r *handlers) handleContainerFilesList(c *gin.Context) {
 	id := c.Query("id")
 	path := c.DefaultQuery("path", "/")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "container id is required"})
+		respond.Error(c, http.StatusBadRequest, "container id is required")
 		return
 	}
 
@@ -45,13 +46,13 @@ func (r *handlers) handleContainerFilesList(c *gin.Context) {
 
 	execID, err := r.app.DockerRepo.ContainerExecCreate(ctx, id, execConfig)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	resp, err := r.app.DockerRepo.ContainerExecAttach(ctx, execID.ID, types.ExecStartCheck{})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	defer resp.Close()
@@ -59,7 +60,7 @@ func (r *handlers) handleContainerFilesList(c *gin.Context) {
 	var stdout, stderr bytes.Buffer
 	_, _ = stdcopy.StdCopy(&stdout, &stderr, resp.Reader)
 	if stderr.Len() > 0 && (strings.Contains(stderr.String(), "No such file") || strings.Contains(stderr.String(), "not found")) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "directory not found"})
+		respond.Error(c, http.StatusNotFound, "directory not found")
 		return
 	}
 
@@ -72,7 +73,7 @@ func (r *handlers) handleContainerFileMkdir(c *gin.Context) {
 		Path        string `json:"path"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
@@ -82,22 +83,22 @@ func (r *handlers) handleContainerFileMkdir(c *gin.Context) {
 		Cmd:          []string{"mkdir", "-p", reqBody.Path},
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	resp, err := r.app.DockerRepo.ContainerExecAttach(ctx, execID.ID, types.ExecStartCheck{})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	defer resp.Close()
 	var stderr bytes.Buffer
 	_, _ = stdcopy.StdCopy(io.Discard, &stderr, resp.Reader)
 	if stderr.Len() > 0 {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": strings.TrimSpace(stderr.String())})
+		respond.Error(c, http.StatusInternalServerError, strings.TrimSpace(stderr.String()))
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }
 
 func (r *handlers) handleContainerFileDelete(c *gin.Context) {
@@ -106,13 +107,13 @@ func (r *handlers) handleContainerFileDelete(c *gin.Context) {
 		Path        string `json:"path"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	cleanPath := path.Clean(reqBody.Path)
 	for _, protected := range []string{"/", "/bin", "/sbin", "/usr", "/lib", "/lib64", "/etc", "/var", "/root", "/home"} {
 		if cleanPath == protected {
-			c.JSON(http.StatusForbidden, gin.H{"error": "cannot delete protected path"})
+			respond.Error(c, http.StatusForbidden, "cannot delete protected path")
 			return
 		}
 	}
@@ -123,22 +124,22 @@ func (r *handlers) handleContainerFileDelete(c *gin.Context) {
 		Cmd:          []string{"rm", "-rf", cleanPath},
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	resp, err := r.app.DockerRepo.ContainerExecAttach(ctx, execID.ID, types.ExecStartCheck{})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	defer resp.Close()
 	var stderr bytes.Buffer
 	_, _ = stdcopy.StdCopy(io.Discard, &stderr, resp.Reader)
 	if stderr.Len() > 0 {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": strings.TrimSpace(stderr.String())})
+		respond.Error(c, http.StatusInternalServerError, strings.TrimSpace(stderr.String()))
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }
 
 func (r *handlers) handleContainerFileUpload(c *gin.Context) {
@@ -152,15 +153,15 @@ func (r *handlers) handleContainerFileUpload(c *gin.Context) {
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "上传文件超过体积限制（最大 50MB 请求体）"})
+			respond.Error(c, http.StatusRequestEntityTooLarge, "上传文件超过体积限制（最大 50MB 请求体）")
 			return
 		}
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	fileContent, err := base64.StdEncoding.DecodeString(reqBody.Content)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid base64 content"})
+		respond.Error(c, http.StatusBadRequest, "invalid base64 content")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
@@ -173,36 +174,36 @@ func (r *handlers) handleContainerFileUpload(c *gin.Context) {
 		Size: int64(len(fileContent)),
 	}
 	if err := tw.WriteHeader(hdr); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if _, err := tw.Write(fileContent); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if err := tw.Close(); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if err := r.app.DockerRepo.CopyToContainer(ctx, reqBody.ContainerID, reqBody.Path, &buf, types.CopyToContainerOptions{}); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }
 
 func (r *handlers) handleContainerFileDownload(c *gin.Context) {
 	id := c.Query("id")
 	filePath := c.Query("path")
 	if id == "" || filePath == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing id or path"})
+		respond.Error(c, http.StatusBadRequest, "missing id or path")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
 	defer cancel()
 	reader, stat, err := r.app.DockerRepo.CopyFromContainer(ctx, id, filePath)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	defer reader.Close()
@@ -223,7 +224,7 @@ func (r *handlers) handleContainerFileDownload(c *gin.Context) {
 	tr := tar.NewReader(reader)
 	hdr, err := tr.Next()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.Header("Content-Type", "application/octet-stream")
@@ -244,7 +245,7 @@ func (r *handlers) handleContainerFileRead(c *gin.Context) {
 	id := c.Query("id")
 	filePath := c.Query("path")
 	if id == "" || filePath == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing id or path"})
+		respond.Error(c, http.StatusBadRequest, "missing id or path")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -255,19 +256,19 @@ func (r *handlers) handleContainerFileRead(c *gin.Context) {
 		Cmd:          []string{"head", "-c", "1048576", filePath},
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	resp, err := r.app.DockerRepo.ContainerExecAttach(ctx, execID.ID, types.ExecStartCheck{})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	defer resp.Close()
 	var stdout, stderr bytes.Buffer
 	_, _ = stdcopy.StdCopy(&stdout, &stderr, resp.Reader)
 	if stderr.Len() > 0 && strings.Contains(stderr.String(), "No such file") {
-		c.JSON(http.StatusNotFound, gin.H{"error": "file not found"})
+		respond.Error(c, http.StatusNotFound, "file not found")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"content": stdout.String()})
@@ -283,10 +284,10 @@ func (r *handlers) handleContainerFileWrite(c *gin.Context) {
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "文件内容超过体积限制（最大 10MB）"})
+			respond.Error(c, http.StatusRequestEntityTooLarge, "文件内容超过体积限制（最大 10MB）")
 			return
 		}
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
@@ -301,22 +302,22 @@ func (r *handlers) handleContainerFileWrite(c *gin.Context) {
 		Size: int64(len(reqBody.Content)),
 	}
 	if err := tw.WriteHeader(hdr); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if _, err := tw.Write([]byte(reqBody.Content)); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if err := tw.Close(); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if err := r.app.DockerRepo.CopyToContainer(ctx, reqBody.ContainerID, dirPath, &buf, types.CopyToContainerOptions{}); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }
 
 func parseLsOutput(output string, basePath string) []model.FileInfo {

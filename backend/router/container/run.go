@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	dockerrepo "rabbit-panel/repository/docker"
+	"rabbit-panel/router/respond"
 	"rabbit-panel/router/stream"
 )
 
@@ -37,12 +38,12 @@ func (r *handlers) handleContainerRun(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 
 	if reqBody.Image == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "镜像名称不能为空"})
+		respond.Error(c, http.StatusBadRequest, "镜像名称不能为空")
 		return
 	}
 
@@ -56,7 +57,7 @@ func (r *handlers) handleContainerRun(c *gin.Context) {
 			Options: r.app.RegistryService.PullOptions(reqBody.Image),
 		})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("拉取镜像失败: %v", err)})
+			respond.Error(c, http.StatusInternalServerError, fmt.Sprintf("拉取镜像失败: %v", err))
 			return
 		}
 	}
@@ -97,13 +98,13 @@ func (r *handlers) handleContainerRun(c *gin.Context) {
 
 	resp, err := r.app.DockerRepo.ContainerCreate(ctx, containerConfig, hostConfig, nil, nil, reqBody.Name)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("创建容器失败: %v", err)})
+		respond.Error(c, http.StatusInternalServerError, fmt.Sprintf("创建容器失败: %v", err))
 		return
 	}
 
 	if err := r.app.DockerRepo.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
 		r.app.DockerRepo.ContainerRemove(ctx, resp.ID, container.RemoveOptions{Force: true})
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("启动容器失败: %v", err)})
+		respond.Error(c, http.StatusInternalServerError, fmt.Sprintf("启动容器失败: %v", err))
 		return
 	}
 
@@ -132,19 +133,16 @@ func (r *handlers) handleContainerRunStream(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 
 	if reqBody.Image == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "镜像名称不能为空"})
+		respond.Error(c, http.StatusBadRequest, "镜像名称不能为空")
 		return
 	}
 
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Header("X-Accel-Buffering", "no")
+	stream.SetSSEHeaders(c.Writer)
 
 	flusher, ok := c.Writer.(http.Flusher)
 	if !ok {
@@ -248,13 +246,13 @@ func (r *handlers) handleContainerRunRaw(c *gin.Context) {
 		Command string `json:"command"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 
 	cmd := strings.TrimSpace(reqBody.Command)
 	if cmd == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "命令不能为空"})
+		respond.Error(c, http.StatusBadRequest, "命令不能为空")
 		return
 	}
 
@@ -262,18 +260,15 @@ func (r *handlers) handleContainerRunRaw(c *gin.Context) {
 	// 分词之外的元字符（; | & ` $ 等）只作为普通参数传给 docker，无法形成命令注入。
 	args, err := splitShellWords(cmd)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "命令解析失败: " + err.Error()})
+		respond.Error(c, http.StatusBadRequest, "命令解析失败: "+err.Error())
 		return
 	}
 	if len(args) < 2 || args[0] != "docker" || args[1] != "run" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "只支持 docker run 命令"})
+		respond.Error(c, http.StatusBadRequest, "只支持 docker run 命令")
 		return
 	}
 
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Header("X-Accel-Buffering", "no")
+	stream.SetSSEHeaders(c.Writer)
 
 	flusher, ok := c.Writer.(http.Flusher)
 	if !ok {

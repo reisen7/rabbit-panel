@@ -15,6 +15,7 @@ import (
 	ws "github.com/gorilla/websocket"
 
 	"rabbit-panel/middleware"
+	"rabbit-panel/router/respond"
 	"rabbit-panel/router/stream"
 )
 
@@ -24,12 +25,12 @@ func (r *handlers) handleContainerExec(c *gin.Context) {
 		Command     []string `json:"command"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	output, exitCode, err := r.app.TerminalService.ExecCommand(c.Request.Context(), reqBody.ContainerID, reqBody.Command)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"output": output, "exit_code": exitCode})

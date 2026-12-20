@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	model "rabbit-panel/model/docker"
+	"rabbit-panel/router/respond"
 	daemon "rabbit-panel/service/docker"
 )
 
@@ -18,13 +19,13 @@ func (r *handlers) handleDockerInfo(c *gin.Context) {
 
 	info, err := r.app.DockerRepo.Info(ctx)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	version, err := r.app.DockerRepo.ServerVersion(ctx)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 
@@ -54,7 +55,7 @@ func (r *handlers) handleDockerInfo(c *gin.Context) {
 func (r *handlers) handleDockerConfigGet(c *gin.Context) {
 	dc, err := daemon.LoadDaemonConfig()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, dc.ToPublicConfig())
@@ -63,14 +64,14 @@ func (r *handlers) handleDockerConfigGet(c *gin.Context) {
 func (r *handlers) handleDockerConfigUpdate(c *gin.Context) {
 	var cfg model.DockerConfig
 	if err := c.ShouldBindJSON(&cfg); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 
 	dc := daemon.FromPublicConfig(&cfg)
 	err := daemon.SaveDaemonConfig(dc)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "success", "message": "配置已保存，需要重启 Docker 服务生效"})
@@ -80,7 +81,7 @@ func (r *handlers) handleDockerRestart(c *gin.Context) {
 	// 面板自身常以容器方式部署，容器内既没有 systemd 也没有 sudo，
 	// 重启 Docker 注定失败——如实返回错误而不是永远报告成功。
 	if _, err := os.Stat("/.dockerenv"); err == nil && runtime.GOOS != "windows" {
-		c.JSON(http.StatusConflict, gin.H{"error": "面板运行在容器内，无法从容器内重启宿主机 Docker，请在宿主机上执行 systemctl restart docker"})
+		respond.Error(c, http.StatusConflict, "面板运行在容器内，无法从容器内重启宿主机 Docker，请在宿主机上执行 systemctl restart docker")
 		return
 	}
 	var output []byte
@@ -96,8 +97,8 @@ func (r *handlers) handleDockerRestart(c *gin.Context) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "重启 Docker 失败: " + msg})
+		respond.Error(c, http.StatusInternalServerError, "重启 Docker 失败: "+msg)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }

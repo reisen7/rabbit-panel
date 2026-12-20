@@ -9,6 +9,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	model "rabbit-panel/model/agent"
+	"rabbit-panel/router/respond"
+	"rabbit-panel/router/stream"
 	chat "rabbit-panel/service/agent"
 )
 
@@ -30,7 +32,7 @@ func Register(api *gin.RouterGroup, svc *chat.Service) {
 func (r *handlers) handleAgentChat(c *gin.Context) {
 	var reqBody model.AgentChatRequest
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 
@@ -38,25 +40,22 @@ func (r *handlers) handleAgentChat(c *gin.Context) {
 	// 不污染聊天历史，也不先写入 text/event-stream 头导致前端误判。
 	cfg := r.service.GetConfig()
 	if !cfg.Enabled {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "agent is disabled"})
+		respond.Error(c, http.StatusBadRequest, "agent is disabled")
 		return
 	}
 	if strings.TrimSpace(cfg.APIURL) == "" || strings.TrimSpace(cfg.APIKey) == "" || strings.TrimSpace(cfg.Model) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "agent config is incomplete"})
+		respond.Error(c, http.StatusBadRequest, "agent config is incomplete")
 		return
 	}
 
 	// Save user message
 	_ = r.service.SaveChatMessage("user", reqBody.Message)
 
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Header("X-Accel-Buffering", "no")
+	stream.SetSSEHeaders(c.Writer)
 
 	flusher, ok := c.Writer.(http.Flusher)
 	if !ok {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "streaming not supported"})
+		respond.Error(c, http.StatusInternalServerError, "streaming not supported")
 		return
 	}
 
@@ -78,7 +77,7 @@ func (r *handlers) handleAgentChat(c *gin.Context) {
 
 	if err := r.service.StreamChat(c.Request.Context(), reqBody, sendEvent, true); err != nil {
 		if assistantReply.Len() == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			respond.Error(c, http.StatusBadRequest, err.Error())
 			return
 		}
 		_ = sendEvent(chat.ChatEvent{Type: "chunk", Text: fmt.Sprintf("\n\n**错误**: %s", err.Error())})
@@ -98,14 +97,14 @@ func (r *handlers) handleAgentConfirm(c *gin.Context) {
 		Approve bool   `json:"approve"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil || strings.TrimSpace(reqBody.ID) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	if !r.service.ResolveConfirm(reqBody.ID, reqBody.Approve) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "确认请求不存在或已过期"})
+		respond.Error(c, http.StatusNotFound, "确认请求不存在或已过期")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }
 
 func (r *handlers) handleAgentHistory(c *gin.Context) {
@@ -113,7 +112,7 @@ func (r *handlers) handleAgentHistory(c *gin.Context) {
 	case http.MethodGet:
 		history, err := r.service.GetChatHistory(100)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respond.Error(c, http.StatusInternalServerError, err.Error())
 			return
 		}
 		c.JSON(http.StatusOK, history)
@@ -123,22 +122,22 @@ func (r *handlers) handleAgentHistory(c *gin.Context) {
 			Content string `json:"content"`
 		}
 		if err := c.ShouldBindJSON(&reqBody); err != nil || strings.TrimSpace(reqBody.Role) == "" || strings.TrimSpace(reqBody.Content) == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+			respond.Error(c, http.StatusBadRequest, "请求参数错误")
 			return
 		}
 		if err := r.service.SaveChatMessage(reqBody.Role, reqBody.Content); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respond.Error(c, http.StatusInternalServerError, err.Error())
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"status": "success"})
+		respond.OK(c)
 	case http.MethodDelete:
 		if err := r.service.ClearChatHistory(); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respond.Error(c, http.StatusInternalServerError, err.Error())
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"status": "success"})
+		respond.OK(c)
 	default:
-		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "method not allowed"})
+		respond.Error(c, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -149,17 +148,17 @@ func (r *handlers) handleAgentConfig(c *gin.Context) {
 	} else if c.Request.Method == http.MethodPost {
 		var reqBody chat.Config
 		if err := c.ShouldBindJSON(&reqBody); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+			respond.Error(c, http.StatusBadRequest, "请求参数错误")
 			return
 		}
 		err := r.service.SaveConfig(reqBody)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respond.Error(c, http.StatusInternalServerError, err.Error())
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"status": "success"})
+		respond.OK(c)
 	} else {
-		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "method not allowed"})
+		respond.Error(c, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -170,12 +169,12 @@ func (r *handlers) handleAgentModels(c *gin.Context) {
 		APIKey    string `json:"api_key"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	models, err := r.service.ListModels(c.Request.Context(), req.APIURL, req.APIFormat, req.APIKey)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"models": models})
@@ -184,12 +183,12 @@ func (r *handlers) handleAgentModels(c *gin.Context) {
 func (r *handlers) handleAgentTest(c *gin.Context) {
 	var req chat.Config
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	reply, err := r.service.TestConnection(c.Request.Context(), req)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"reply": reply})

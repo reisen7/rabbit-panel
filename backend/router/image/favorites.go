@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"rabbit-panel/repository/sqlite"
+	"rabbit-panel/router/respond"
 )
 
 // 镜像收藏字段的安全校验。这些字段会拼进用户复制执行的 docker pull 命令，
@@ -93,7 +94,7 @@ func (e errInvalidFavorite) Error() string { return string(e) }
 func (r *handlers) handleImageFavoritesList(c *gin.Context) {
 	list, err := r.app.SQLiteRepo.ListImageFavorites()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if list == nil {
@@ -106,24 +107,24 @@ func (r *handlers) handleImageFavoritesList(c *gin.Context) {
 func (r *handlers) handleImageFavoriteUpsert(c *gin.Context) {
 	var rec sqlite.ImageFavoriteRecord
 	if err := c.ShouldBindJSON(&rec); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	if err := sanitizeImageFavorite(&rec); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	count, err := r.app.SQLiteRepo.CountImageFavorites()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if count >= maxImageFavorites {
 		// 达到上限时只允许更新已存在的 (repository_name, tag)
 		list, err := r.app.SQLiteRepo.ListImageFavorites()
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respond.Error(c, http.StatusInternalServerError, err.Error())
 			return
 		}
 		exists := false
@@ -134,14 +135,14 @@ func (r *handlers) handleImageFavoriteUpsert(c *gin.Context) {
 			}
 		}
 		if !exists {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "收藏数量已达上限（200）"})
+			respond.Error(c, http.StatusBadRequest, "收藏数量已达上限（200）")
 			return
 		}
 	}
 
 	stored, err := r.app.SQLiteRepo.UpsertImageFavorite(&rec)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, stored)
@@ -151,12 +152,12 @@ func (r *handlers) handleImageFavoriteUpsert(c *gin.Context) {
 func (r *handlers) handleImageFavoriteDelete(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Query("id"), 10, 64)
 	if err != nil || id <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "id 无效"})
+		respond.Error(c, http.StatusBadRequest, "id 无效")
 		return
 	}
 	if err := r.app.SQLiteRepo.DeleteImageFavorite(id); err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		respond.Error(c, http.StatusNotFound, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	respond.OK(c)
 }
