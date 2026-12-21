@@ -13,6 +13,7 @@ import type {
 import type { FileInfo } from '@/types'
 
 type ContainerRunEvent = { type: string; message?: string; container_id?: string; id?: string }
+type ContainerFileReadResult = { content: string; truncated?: boolean; binary?: boolean; max_bytes?: number }
 
 /**
  * Container API service
@@ -282,9 +283,11 @@ export const containerApi = {
    * @param path File path
    * @returns File content
    */
-  async fileRead(containerId: string, path: string): Promise<{ content: string }> {
-    const response = await request.get<{ content: string }>('/containers/files/read', {
+  async fileRead(containerId: string, path: string, nodeId: string): Promise<ContainerFileReadResult> {
+    const response = await request.get<ContainerFileReadResult>('/containers/files/read', {
       params: { id: containerId, path },
+      headers: { 'X-Target-Node': nodeId },
+      suppressErrorMessage: true,
     })
     return response.data
   },
@@ -295,8 +298,10 @@ export const containerApi = {
    * @param path File path
    * @param content File content
    */
-  async fileWrite(containerId: string, path: string, content: string): Promise<void> {
-    await request.post('/containers/files/write', { container_id: containerId, path, content })
+  async fileWrite(containerId: string, path: string, content: string, nodeId: string): Promise<void> {
+    await request.post('/containers/files/write', { container_id: containerId, path, content }, {
+      headers: { 'X-Target-Node': nodeId },
+    })
   },
 
   /**

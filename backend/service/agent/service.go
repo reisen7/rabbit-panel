@@ -16,6 +16,7 @@ import (
 	model "rabbit-panel/model/agent"
 	dockerrepo "rabbit-panel/repository/docker"
 	"rabbit-panel/repository/sqlite"
+	containers "rabbit-panel/service/container"
 	"rabbit-panel/service/docker"
 	"rabbit-panel/service/node"
 )
@@ -24,6 +25,7 @@ import (
 type Service struct {
 	sqliteRepo *sqlite.Store
 	dockerRepo dockerrepo.Repository
+	containers *containers.Service
 	registry   *docker.RegistryService
 	nodes      *node.Service
 	nodeSecret string
@@ -64,6 +66,11 @@ func New(sr *sqlite.Store, dr dockerrepo.Repository) *Service {
 // UseRegistry 让拉镜像时使用已保存的仓库账号。
 func (s *Service) UseRegistry(registry *docker.RegistryService) {
 	s.registry = registry
+}
+
+// UseContainers 让智能体与容器管理路由共用容器变更互斥锁。
+func (s *Service) UseContainers(svc *containers.Service) {
+	s.containers = svc
 }
 
 // UseNodes 让智能体识别并操作主节点登记的其他节点。

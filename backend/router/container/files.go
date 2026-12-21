@@ -11,8 +11,10 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/pkg/stdcopy"
@@ -23,6 +25,7 @@ import (
 )
 
 const (
+	maxContainerReadBytes       = 1048576  // 1 MiB 文本编辑预览上限
 	maxContainerUploadBodyBytes = 50 << 20 // 50 MiB JSON 请求体（Base64 解码后约 36 MiB）
 	maxContainerWriteBodyBytes  = 10 << 20 // 10 MiB 文本编辑保存上限
 )
@@ -253,7 +256,7 @@ func (r *handlers) handleContainerFileRead(c *gin.Context) {
 	execID, err := r.app.DockerRepo.ContainerExecCreate(ctx, id, types.ExecConfig{
 		AttachStdout: true,
 		AttachStderr: true,
-		Cmd:          []string{"head", "-c", "1048576", filePath},
+		Cmd:          []string{"head", "-c", strconv.Itoa(maxContainerReadBytes + 1), "--", filePath},
 	})
 	if err != nil {
 		respond.Error(c, http.StatusInternalServerError, err.Error())
@@ -266,12 +269,48 @@ func (r *handlers) handleContainerFileRead(c *gin.Context) {
 	}
 	defer resp.Close()
 	var stdout, stderr bytes.Buffer
-	_, _ = stdcopy.StdCopy(&stdout, &stderr, resp.Reader)
-	if stderr.Len() > 0 && strings.Contains(stderr.String(), "No such file") {
-		respond.Error(c, http.StatusNotFound, "file not found")
+	if _, err := stdcopy.StdCopy(&stdout, &stderr, resp.Reader); err != nil {
+		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"content": stdout.String()})
+	execState, err := r.app.DockerRepo.ContainerExecInspect(ctx, execID.ID)
+	if err != nil {
+		respond.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if execState.Running {
+		respond.Error(c, http.StatusBadGateway, "file read did not finish")
+		return
+	}
+	if execState.ExitCode != 0 {
+		message := strings.TrimSpace(stderr.String())
+		status := http.StatusInternalServerError
+		if execState.ExitCode == 1 && (strings.Contains(message, "No such file") || strings.Contains(message, "not found")) {
+			status = http.StatusNotFound
+		}
+		if message == "" {
+			message = fmt.Sprintf("file read failed (exit code %d)", execState.ExitCode)
+		}
+		respond.Error(c, status, message)
+		return
+	}
+
+	truncated := stdout.Len() > maxContainerReadBytes
+	if truncated {
+		stdout.Truncate(maxContainerReadBytes)
+	}
+	b := stdout.Bytes()
+	binary := !truncated && (bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b))
+	content := ""
+	if !binary {
+		content = stdout.String()
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"content":   content,
+		"truncated": truncated,
+		"binary":    binary,
+		"max_bytes": maxContainerReadBytes,
+	})
 }
 
 func (r *handlers) handleContainerFileWrite(c *gin.Context) {

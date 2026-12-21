@@ -39,10 +39,13 @@ type configPlan struct {
 
 func (s *Service) SaveConfig(ctx context.Context, req model.ContainerConfigRequest, mode ConfigSaveMode, markExpectedStop func(string)) (model.ConfigResult, error) {
 	// Short and full IDs may refer to the same container. Lock before inspect.
-	if !s.configMu.TryLock() {
-		return model.ConfigResult{}, errors.New("另一个容器配置正在保存，请稍后重试")
+	lock := s.configOperationLock()
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	default:
+		return model.ConfigResult{}, errors.New("另一个容器配置保存或清理操作正在进行，请稍后重试")
 	}
-	defer s.configMu.Unlock()
 
 	original, err := s.dockerRepo.ContainerInspect(ctx, req.ContainerID)
 	if err != nil {

@@ -19,7 +19,8 @@ import (
 
 // Service 容器服务
 type Service struct {
-	configMu                    sync.Mutex
+	configLockOnce              sync.Once
+	configLock                  chan struct{}
 	replaceScheduledContainerID func(context.Context, string, string) (int, error)
 	dockerRepo                  dockerrepo.Repository
 	cacheRepo                   cacherepo.Repository
@@ -31,6 +32,11 @@ func New(dr dockerrepo.Repository, cr cacherepo.Repository) *Service {
 		dockerRepo: dr,
 		cacheRepo:  cr,
 	}
+}
+
+func (s *Service) configOperationLock() chan struct{} {
+	s.configLockOnce.Do(func() { s.configLock = make(chan struct{}, 1) })
+	return s.configLock
 }
 
 // SetScheduleMigration wires the node-local scheduler before serving requests.
@@ -122,7 +128,20 @@ func (s *Service) RenameContainer(ctx context.Context, id, newName string) error
 
 // PruneContainers 清理所有已停止容器。
 func (s *Service) PruneContainers(ctx context.Context) (*model.PruneResult, error) {
-	defer s.cacheRepo.InvalidateContainers()
+	// Do not let Docker remove a stopped backup while SaveConfig is recreating a container.
+	lock := s.configOperationLock()
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.cacheRepo != nil {
+		defer s.cacheRepo.InvalidateContainers()
+	}
 	report, err := s.dockerRepo.ContainersPrune(ctx, filters.NewArgs())
 	if err != nil {
 		return nil, err

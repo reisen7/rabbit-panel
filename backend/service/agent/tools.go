@@ -467,12 +467,14 @@ func (s *Service) executeLocalTool(ctx context.Context, name string, cleanArgs [
 		}
 
 	case "prune_containers":
-		cmd := exec.CommandContext(ctx, "docker", "container", "prune", "-f")
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Sprintf("Error: %v\n%s", err, strings.TrimSpace(string(output)))
+		if s.containers == nil {
+			return "Error: 容器清理服务未配置。"
 		}
-		return fmt.Sprintf("✅ 已清理已停止容器。\n```\n%s\n```", strings.TrimSpace(string(output)))
+		result, err := s.containers.PruneContainers(ctx)
+		if err != nil {
+			return fmt.Sprintf("Error: %v", err)
+		}
+		return fmt.Sprintf("✅ 已清理 %d 个已停止容器，释放 %d 字节。", len(result.ContainersDeleted), result.SpaceReclaimed)
 
 	case "prune_images":
 		cmd := exec.CommandContext(ctx, "docker", "image", "prune", "-f")

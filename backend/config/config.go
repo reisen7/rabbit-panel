@@ -237,6 +237,7 @@ func (app *App) initServices() {
 	app.ContainerService.SetScheduleMigration(app.Schedules.ReplaceContainerID)
 	app.Schedules.Start()
 	app.AgentService = agent.New(app.SQLiteRepo, app.DockerRepo)
+	app.AgentService.UseContainers(app.ContainerService)
 	app.AgentService.UseRegistry(app.RegistryService)
 	app.AgentService.UseNodes(app.NodeService, app.NodeSecret)
 	if app.Mode != "worker" {

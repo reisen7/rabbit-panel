@@ -120,6 +120,13 @@ PREPARED_VERSION=%s
 PREPARED_BIN=%s
 EXPECTED_SHA=%s
 SERVICE_NAME=%s
+CURRENT_BIN=%s
+BACKUP_BIN="${CURRENT_BIN}.bak"
+TMP_BIN="${CURRENT_BIN}.new"
+NEW_BIN="$PREPARED_BIN"
+SERVICE_STOPPED=0
+BINARY_REPLACED=0
+SERVICE_START_ATTEMPTED=0
 mkdir -p "$(dirname "$LOG_FILE")"
 : >"$LOG_FILE"
 exec >>"$LOG_FILE" 2>&1
@@ -152,26 +159,60 @@ write_result() {
   status="$1"
   error_message="${2:-}"
   clear_prepared="${3:-false}"
-  {
-    printf 'status=%%s\n' "$status"
-    printf 'last_update_time=%%s\n' "$(now)"
-    printf 'last_error=%%s\n' "$(sanitize "$error_message")"
-    printf 'clear_prepared=%%s\n' "$clear_prepared"
-  } >"$RESULT_FILE"
+  printf 'status=%%s\nlast_update_time=%%s\nlast_error=%%s\nclear_prepared=%%s\n' \
+    "$status" "$(now)" "$(sanitize "$error_message")" "$clear_prepared" >"$RESULT_FILE.tmp" &&
+    mv -f "$RESULT_FILE.tmp" "$RESULT_FILE"
 }
 fail() {
-  message="${1:-update apply failed}"
-  write_result failed "$message" false
-  rm -f "$STATE_FILE"
-  printf '%%s\n' "$message"
+  CURRENT_STAGE="$1"
   exit 1
 }
-trap 'code=$?; if [ "$code" -ne 0 ] && [ ! -f "$RESULT_FILE" ]; then write_result failed "$CURRENT_STAGE" false; rm -f "$STATE_FILE"; printf "%%s\n" "$CURRENT_STAGE"; fi' EXIT
+rollback_service() {
+  echo "rolling back update and restarting service"
+  # Cancel any automatic restart of the replacement before restoring the binary.
+  if [ "$SERVICE_START_ATTEMPTED" -eq 1 ] && ! systemctl stop "$SERVICE_NAME"; then
+    CURRENT_STAGE="$CURRENT_STAGE; stopping replacement service failed"
+  fi
+  # The backup is in the same directory; rename avoids copying data on a full disk.
+  if [ "$BINARY_REPLACED" -eq 0 ]; then
+    restore_status="previous binary untouched"
+  elif [ ! -f "$BACKUP_BIN" ]; then
+    restore_status="backup missing"
+  elif mv -f "$BACKUP_BIN" "$CURRENT_BIN"; then
+    restore_status="previous binary restored"
+  else
+    restore_status="previous binary restore failed"
+  fi
+
+  systemctl reset-failed "$SERVICE_NAME" || true
+  if systemctl start "$SERVICE_NAME"; then
+    SERVICE_STOPPED=0
+    restart_status="rollback restart succeeded"
+  else
+    restart_status="rollback restart failed"
+  fi
+  CURRENT_STAGE="$CURRENT_STAGE; $restore_status; $restart_status"
+}
+on_exit() {
+  set +e
+  code="$1"
+  trap - EXIT
+  if [ "$code" -ne 0 ]; then
+    if [ "$SERVICE_STOPPED" -eq 1 ]; then
+      rollback_service
+    fi
+    rm -f "$TMP_BIN" || echo "could not remove staged binary"
+    write_result failed "$CURRENT_STAGE" false || echo "could not record update failure"
+    rm -f "$STATE_FILE" || echo "could not remove update state"
+    printf '%%s\n' "$CURRENT_STAGE"
+  fi
+  exit "$code"
+}
+trap 'on_exit "$?"' EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
 printf '[%%s] applying downloaded update\n' %s
-CURRENT_BIN=%s
-BACKUP_BIN="${CURRENT_BIN}.bak"
-TMP_BIN="${CURRENT_BIN}.new"
-NEW_BIN="$PREPARED_BIN"
 if [ ! -f "$NEW_BIN" ] || [ -L "$NEW_BIN" ]; then
   fail "prepared binary not found or invalid: $NEW_BIN"
 fi
@@ -186,36 +227,40 @@ printf 'current binary: %%s\n' "$CURRENT_BIN"
 printf 'prepared binary: %%s\n' "$NEW_BIN"
 CURRENT_STAGE="creating backup"
 printf 'creating backup: %%s\n' "$BACKUP_BIN"
-cp "$CURRENT_BIN" "$BACKUP_BIN"
+cp -p "$CURRENT_BIN" "$BACKUP_BIN"
 echo "backup created"
+CURRENT_STAGE="copying replacement binary"
+cp "$NEW_BIN" "$TMP_BIN"
+CURRENT_STAGE="preserving replacement binary ownership"
+chown --reference="$CURRENT_BIN" "$TMP_BIN"
+CURRENT_STAGE="making replacement binary executable"
+chmod --reference="$CURRENT_BIN" "$TMP_BIN" 2>/dev/null || chmod +x "$TMP_BIN"
 CURRENT_STAGE="stopping service: $SERVICE_NAME"
 write_state applying stopping 100
 printf 'stopping service: %%s\n' "$SERVICE_NAME"
 systemctl stop "$SERVICE_NAME"
+SERVICE_STOPPED=1
 echo "service stopped"
 CURRENT_STAGE="replacing binary"
-echo "preparing replacement binary"
-cp "$NEW_BIN" "$TMP_BIN"
-chmod +x "$TMP_BIN"
 mv -f "$TMP_BIN" "$CURRENT_BIN"
+BINARY_REPLACED=1
 echo "binary replaced"
-CURRENT_STAGE="starting service: $SERVICE_NAME"
+CURRENT_STAGE="recording restart state"
 write_state applying restarting 100
+CURRENT_STAGE="starting service: $SERVICE_NAME"
 printf 'starting service: %%s\n' "$SERVICE_NAME"
 systemctl reset-failed "$SERVICE_NAME" || true
-if ! systemctl start "$SERVICE_NAME"; then
-  echo "service start failed, rolling back"
-  cp "$BACKUP_BIN" "$CURRENT_BIN"
-  chmod +x "$CURRENT_BIN"
-  systemctl reset-failed "$SERVICE_NAME" || true
-  systemctl start "$SERVICE_NAME" || true
-  fail "service start failed after replacement, rollback attempted"
-fi
-echo "service started"
-CURRENT_STAGE="completed"
+SERVICE_START_ATTEMPTED=1
+systemctl start "$SERVICE_NAME"
+CURRENT_STAGE="verifying service is active: $SERVICE_NAME"
+sleep "${RABBIT_UPDATE_VERIFY_DELAY:-1}"
+systemctl is-active --quiet "$SERVICE_NAME"
+CURRENT_STAGE="recording update success"
 write_result success "" true
-rm -f "$STATE_FILE" "$NEW_BIN" "$LOG_FILE"
-echo "update apply completed"
+SERVICE_STOPPED=0
+echo "service started" || true
+rm -f "$STATE_FILE" "$NEW_BIN" "$LOG_FILE" || echo "could not clean up update files" || true
+echo "update apply completed" || true
 `,
 		shellQuote(s.updateLogPath()),
 		shellQuote(s.updateStatePath()),
@@ -224,8 +269,8 @@ echo "update apply completed"
 		shellQuote(preparedPath),
 		shellQuote(expectedSHA),
 		shellQuote(serviceName),
-		shellQuote(time.Now().Format(time.RFC3339)),
 		shellQuote(execPath),
+		shellQuote(time.Now().Format(time.RFC3339)),
 	)
 }
 
@@ -293,7 +338,11 @@ func startDetachedUpdateScript(scriptPath string) error {
 	}
 
 	unitName := fmt.Sprintf("rabbit-panel-updater-%d", time.Now().UnixNano())
-	cmd := exec.Command("systemd-run", "--unit", unitName, "/bin/sh", scriptPath)
+	args := []string{"--unit", unitName}
+	if delay := os.Getenv("RABBIT_UPDATE_VERIFY_DELAY"); delay != "" {
+		args = append(args, "--setenv=RABBIT_UPDATE_VERIFY_DELAY="+delay)
+	}
+	cmd := exec.Command("systemd-run", append(args, "/bin/sh", scriptPath)...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		message := strings.TrimSpace(string(output))
