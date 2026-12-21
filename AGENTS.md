@@ -1,56 +1,57 @@
 # Rabbit Panel · Code as Docs
 
-Rabbit Panel 使用 Go/Gin 管理 Docker，Vue 3 + TypeScript 前端嵌入单个可执行文件。支持独立运行和 Master/Worker 多节点部署。
+Rabbit Panel manages Docker with Go/Gin and embeds its Vue 3 + TypeScript frontend into a single binary. It supports standalone deployments and Master/Worker multi-node clusters.
 
-## 如何修改代码
+## How to Modify Code
 
-- 从业务入口追到实际实现和测试。把相同原因变更的代码和测试放在一起，不维护平行的项目说明、索引或知识库。
-- 目录表达业务边界。router 根目录负责路由组和中间件，service 根目录仅保留构建兼容项。业务实现、路由注册和测试放进对应的二级包，相关的小功能可共用一个包；包内文件名省去重复前缀，各层不必一一对应。
-- 名称说明意图：函数用动词和业务对象，判断用 Is / Has / Can / Needs / Should，数量标明单位。保留 ctx、err 等惯用短名；避免含义不明的布尔参数。
-- 主流程按业务顺序编排，先处理异常，再走正常路径。将复杂条件命名为业务判断，分开决策、外部操作和失败恢复。避免为每行代码创建包装函数。
-- 用具体类型区分外部输入、内部状态与输出，明确缺省、空集合、false 和零值的语义。规则尽量只实现一次；跨语言必须重复的规则用同一组测试输入校验。
-- 前端页面、组件、API、状态和类型按业务放在 `src/features/<业务>/`，测试按相同业务分组。跨业务共用的组件和类型留在共享目录。
-- Vue 组件负责展示和交互。可独立验证的转换、判断和校验写成纯函数；不要把领域逻辑放进通用工具集合。
-- 保留失败步骤及原始错误，区分操作失败、恢复失败和清理告警。注释就近解释原因、兼容约束和容易误改的例外，不复述语句。
-- 以“场景 + 预期行为”命名测试，覆盖正常、边界与失败路径。先锁定现有行为，再重构；行为变更单独评审。
+- Trace from the business entry point to the actual implementation and tests. Keep code and tests that change for the same reason together; do not maintain parallel project docs, indexes, or knowledge bases.
+- Directories express business boundaries. The `router` root handles route groups and middleware; the `service` root keeps only build-compatibility shims. Place business logic, route registration, and tests in their corresponding subpackages; closely related small features may share a package. Omit redundant prefixes from filenames inside a package; layers do not need a 1:1 file mapping.
+- Names communicate intent: use verbs plus business nouns for functions, `Is` / `Has` / `Can` / `Needs` / `Should` for predicates, and include units on quantities. Keep idiomatic short names such as `ctx` and `err`; avoid opaque boolean parameters.
+- Structure main flows in business order: handle errors and edge cases first, then follow the happy path. Name complex conditions as business predicates, and separate decision logic, external side effects, and failure recovery. Avoid creating wrapper functions for single lines of code.
+- Use concrete types to separate external input, internal state, and output, making defaults, empty collections, `false`, and zero values explicit. Implement each rule once where possible; when a rule must be duplicated across languages, validate both sides with the same test inputs.
+- Organize frontend pages, components, APIs, stores, and types by domain under `src/features/<domain>/`, and mirror that grouping in tests. Keep cross-domain components and types in shared directories.
+- Vue components handle presentation and interaction. Extract independently verifiable transformations, predicates, and validations into pure functions; do not dump domain logic into generic utility bags.
+- Preserve the failing step and original error, distinguishing operation failures, recovery failures, and cleanup warnings. Place comments next to the code to explain rationale, compatibility constraints, or fragile exceptions—never restate code.
+- Name tests as `<scenario> + <expected behavior>`, covering happy paths, boundaries, and failure paths. Lock existing behavior before refactoring; review behavior changes separately.
 
-## 审查提示
+## Review Guidelines
 
-Go 业务文件约 200–400 行、Vue 组件约 200–350 行、函数约 15–50 行、主流程约 40 行以内。超过三层嵌套或四个参数时检查职责。仅作提示，不为凑行数拆文件；声明、模板与测试数据按可读性判断。
+Aim for ~200–400 lines per Go business file, ~200–350 lines per Vue component, ~15–50 lines per function, and ~40 lines for main flows. Check responsibilities when nesting exceeds 3 levels or parameters exceed 4. These are guidelines, not hard limits—do not split files solely to hit line counts; judge declarations, templates, and test fixtures by readability.
 
-## 必须保留的约束
+## Non-Negotiable Invariants
 
-- 通过 App 注入服务和仓库，测试使用可替换的仓库接口。容器管理依赖 Docker socket。
-- 保留 `//go:embed all:.dist`，否则会丢失下划线开头的 Vite 资源。缺失的 assets 文件返回 404，不回退到 SPA 首页。
-- HTTPS 保持 HTTP/1.1，容器终端依赖 gorilla/websocket 升级。改动终端协议需联合验证 xterm.js。保留自签和外部证书的区分。
-- 跨节点请求使用 NewNodeHTTPClient，反向代理复用 NodeTransport。保留节点认证、目标路由和 TLS 策略。Worker 的 JWT_SECRET 与 NODE_SECRET 须与 Master 一致，保持节点时钟同步。
+- Inject services and repositories through `App`, and keep repository interfaces replaceable for tests. Container management depends on the Docker socket.
+- Preserve `//go:embed all:.dist` so Vite assets starting with underscores are not lost. Missing files under `assets/` must return 404 rather than falling back to the SPA index page.
+- Keep HTTPS on HTTP/1.1 because container terminals rely on `gorilla/websocket` upgrades. Changes to the terminal protocol must be verified end-to-end with `xterm.js`. Preserve the distinction between self-signed and external certificates.
+- Use `NewNodeHTTPClient` for cross-node requests and reuse `NodeTransport` in the reverse proxy. Preserve node authentication, target routing, and TLS policies. Worker `JWT_SECRET` and `NODE_SECRET` must match Master, and node clocks must stay synchronized.
 
-## 开发与验证
+## Development & Verification
 
-- `frontend/`：`npm ci`（首次安装），`npm run dev`（端口 3000）。默认代理到 HTTP 3958；HTTPS 后端用 `RABBIT_DEV_BACKEND=https://localhost:3958`。
-- `backend/`：先确保存在 .dist（在 frontend 执行 `npm run build`），再用 `go run main.go`。按需设置 `TLS_ENABLED=true` 或 `RABBIT_UPDATE_CHECK_DISABLED=true`。
-- 后端验证：`go test ./...`、`go vet ./...`。前端验证：`npm run test`、`npm run build`。先跑受影响测试，再跑相关全量检查；报告实际结果和未验证项。
-- 根目录：`./rabbit.sh build`，跨平台用 `./rabbit.sh build all`。已构建前端时可加 `--skip-frontend`。
+- `frontend/`: `npm ci` (first install), `npm run dev` (port 3000). Proxies to HTTP 3958 by default; set `RABBIT_DEV_BACKEND=https://localhost:3958` for an HTTPS backend.
+- `backend/`: ensure `.dist` exists first (run `npm run build` in `frontend/`), then run `go run main.go`. Set `TLS_ENABLED=true` or `RABBIT_UPDATE_CHECK_DISABLED=true` as needed.
+- Backend checks: `go test ./...`, `go vet ./...`. Frontend checks: `npm run test`, `npm run build`. Run targeted affected tests first, then the relevant full checks; report actual results and anything left unverified.
+- Repo root: `./rabbit.sh build` (`./rabbit.sh build all` for cross-platform builds). Pass `--skip-frontend` if the frontend is already built.
 
-## 子代理分工约定
+## Subagent Division of Labor
 
-- **规划器 / 劳工头与一审**：复杂功能设计、高风险改动开工前的只读施工规划，以及代码一审，自动委派给 `codex/gpt-6.3-astra`（`reasoningEffort: high`）。
-- **一线施工与前端实机验收**：按施工方案编码实现、批量重构、审查整改以及前端 UI / 交互浏览器实机验收，自动委派给 `pi/deepseek/deepseek-flash`（`thinking: max`；备选 `opencode/deepseek-v4.1-flash-free`，`variant: max`）。
-- **防死循环熔断与指导接管**：
-  - 施工代理遇到同一编译/测试失败或竞态问题连续修 2 次未解决，或发现与现有架构/协议约束冲突时，必须立即停工上抛（汇报已完成项、原始报错、已排除思路与具体卡点），禁止继续盲改或删改测试凑通过。
-  - 遇卡点或一审返工未清时，主代理将现场与报错交给 `codex/gpt-6.3-astra`（`reasoningEffort: high`）做只读根因诊断并出具精确指导方案，再交回施工代理落地。
-  - 同一卡点经 1 次指导仍未攻克时触发熔断，直接由 `codex/gpt-6.3-astra`（`reasoningEffort: high`）亲自接管写完该难点。
-- **主代理统筹与二审**：主代理负责编排流转、在一审之后做第二轮代码复核、核对全量验证结果并汇报；极小的审查修复（几行以内）可由主代理直接完成，除非用户明确指定委托。
-- **模型不可用原则**：若指定模型不可用或配额耗尽，先说明情况，不要静默切换或回退到其他模型。
+- **Planner / Foreman & First-Pass Reviewer**: Automatically delegate complex feature design, read-only implementation plans before high-risk changes, and first-pass code reviews to `codex/gpt-6.3-astra` (`reasoningEffort: high`).
+- **Implementation & Live Frontend QA**: Automatically delegate coding from plans, batch refactoring, review-finding fixes, and live browser UI/interaction acceptance testing to `pi/deepseek/deepseek-flash` (`thinking: max`; fallback `opencode/deepseek-v4.1-flash-free`, `variant: max`).
+- **Anti-Loop Circuit Breaker & Escalation**:
+  - If an implementation agent fails to resolve the same compile/test error or race after 2 consecutive attempts, or hits a conflict with existing architectural/protocol invariants, it must stop immediately and escalate (reporting completed items, raw errors, ruled-out approaches, and the exact blocker)—never keep guessing or weaken/delete tests to force a pass.
+  - On escalation or unresolved first-pass rework, the coordinator hands the context and errors to `codex/gpt-6.3-astra` (`reasoningEffort: high`) for read-only root-cause diagnosis and an exact file-by-file fix guide, then passes that guide back to the implementation agent.
+  - If the same blocker remains unresolved after 1 guided attempt, trigger the circuit breaker and let `codex/gpt-6.3-astra` (`reasoningEffort: high`) take over and implement that specific hard part directly.
+- **Coordinator & Second-Pass Review**: The coordinator orchestrates the workflow, performs a second-pass review after the first-pass review, verifies full test results, and reports back. Tiny review fixes (a few lines) may be applied directly by the coordinator unless the user explicitly asks to delegate.
+- **Model Availability Rule**: If a designated model is unavailable or out of quota, inform the user first; never silently switch or fall back to another model.
 
-## Bug 与 Issue 流程
+## Bug & Issue Workflow
 
-- 发现 Bug 或待修复问题时，先在 GitHub 仓库创建对应的 Issue（记录现象、复现步骤与根因），再开展修复。
-- 修复提交信息中注明 `Fixes #<编号>`（或 `Closes #<编号>`），推送/合入默认分支后自动关联并关闭对应 Issue。
-- 若当前环境未安装或未登录 `gh` CLI（无权创建 Issue），先向用户说明，不要静默跳过。
+- When a bug or fixable defect is discovered, create a corresponding GitHub Issue first (documenting symptoms, reproduction steps, and root cause) before starting the fix.
+- Reference `Fixes #<number>` (or `Closes #<number>`) in the fix commit message so pushing/merging to the default branch automatically links and closes the issue.
+- If `gh` CLI is not installed or authenticated (no permission to create issues), notify the user instead of silently skipping.
 
-## 发版与更新日志流程
+## Release & Changelog Workflow
 
-- 发版必须先征得用户明确同意并确认版本号，禁止未经确认擅自打标或触发发布。
-- **先补更新日志再打标**：每次发布新版本前，先在 `.doc/CHANGELOG.md` 顶部补充该版本的更新日志（格式 `## vX.Y.Z (YYYY-MM-DD)`，与发布说明自动同步脚本保持一致），提交并推送到 `main`，再基于包含更新日志的提交打 annotated tag（`git tag -a vX.Y.Z -m "Release vX.Y.Z"`）并推送触发 `release.yml`。
-- 在线文档（`docs/`）的更新日志入口直接外链至 GitHub Releases，不再在 `docs/` 下重复维护双语更新日志页面。
+- Releases require explicit user approval and version confirmation; never tag or trigger a release without confirmation.
+- **English-Only Documentation Rule**: Both `.doc/CHANGELOG.md` and `AGENTS.md` (as well as GitHub Release notes) must be written in English. `README.md` defaults to English with a matching Chinese `README.zh-CN.md`.
+- **Update Changelog Before Tagging**: Before every release, add the new version entry at the top of `.doc/CHANGELOG.md` in English using the heading format `## vX.Y.Z (YYYY-MM-DD)` (required by the release-note extraction scripts), commit and push it to `main`, and only then create an annotated tag (`git tag -a vX.Y.Z -m "Release vX.Y.Z"`) on that commit and push the tag to trigger `release.yml`.
+- Online docs (`docs/`) link directly to GitHub Releases for the changelog; do not maintain duplicate changelog pages under `docs/`.

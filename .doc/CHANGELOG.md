@@ -1,433 +1,414 @@
-# 更新日志
+# Changelog
 
 ## v2.3.12 (2026-12-21)
 
-### 新功能
+### New Features
 
-- **全节点容器总览与告警直达定位**：容器页新增「当前节点 / 全节点总览」切换（基于 `GET /api/containers/all?with_meta=1`），支持按节点、状态、镜像与关键词实时筛选，明确标注离线、Docker 异常或查询失败节点，表格行操作、日志、终端、配置、文件与可见页统计均精准路由至该行所属节点；通知推送历史支持一键直达定位容器或直接打开日志，并自动清理一次性路由参数。
-- **容器重建健康检查与稳定观察期**：重建运行中容器时，优先依据新容器生效的 Docker `HEALTHCHECK` 等待进入 `healthy` 状态（默认 60 秒、可配 1–120 秒），无健康检查时按可配置稳定观察期（默认 3 秒、可配 1–60 秒）持续巡检；遇到退出、重启、`unhealthy` 或超时立即触发回滚，同时在重建期间锁定原容器备份与替换容器防止误删误启，更换镜像时自动清理旧镜像继承的健康检查并兼容旧版 Worker。
+- **All-Nodes Container Overview & Direct Alert Jump**: Added a Current Node / All Nodes view toggle on `/containers` backed by `GET /api/containers/all?with_meta=1`, supporting real-time filtering by node, status, image, and keyword, explicit banners for offline, Docker-unhealthy, or query-failed nodes, and per-row target-node routing for all container actions, logs, terminal, config, files, and visible-page stats. Alert history records now provide one-click jump actions to locate the target container or open its logs directly while cleaning up one-shot query parameters.
+- **Healthcheck-Aware Container Recreation & Stability Window**: Recreating a running container now waits for the replacement's effective Docker `HEALTHCHECK` to become `healthy` (default 60s, configurable 1–120s) or observes a configurable stability window (default 3s, configurable 1–60s) when no healthcheck is defined. Container exit, restart, `unhealthy` status, or timeout triggers immediate rollback; original/backup and replacement containers are protected from concurrent actions and scheduled tasks during recreation, inherited old-image healthchecks are cleared when switching images, and older Workers remain compatible.
 
-### 修复与改进
+### Fixes & Improvements
 
-- **数据安全与停服防护**：容器文件编辑器对超过 1 MiB 或二进制/非 UTF-8 文件改为只读预览禁止截断覆写，并消除切换文件时的读取串写竞态；容器清理（含 AI 智能体清理）与容器重建改为互斥执行防止误删回滚备份；二进制在线更新在停服前完成临时文件准备与校验，停服后任意步骤失败均自动回滚拉起旧服务，同时补齐并发应用互斥、跨进程排他锁与超龄状态回收。
-- **后端可靠性与多节点调度**：SFTP 编辑/上传改用同目录临时文件原子写入并校验 `Close()` 错误；Compose 读、写、修订、执行及 AI 工具统一兼容 `.yml`/`.yaml` 并采用原子写入；微信消息在整批处理完成后提交游标并持久化去重 ID；Master 告警接收解耦为分渠道有界异步投递队列避免被 Worker 8 秒超时截断；节点健康区分通信在线与 Docker 可用性，异常节点不参与自动调度且保留最近有效指标，`/api/containers/all` 消除重复查本机 Docker。
-- **前端交互与页面体验**：修复五张资源列表搜索框滞后一拍、容器创建前置校验（HTTP 400）无提示、移动端并发操作误报成功、最小化创建任务恢复错节点、SSH 切换节点残留旧凭证/取消后建连、退出登录断网误报成功、节点/微信二维码轮询泄漏以及容器统计全量拉取与切节点串查；同时修复 `1280×800` 下表格横向溢出、`/docker-config` 按钮被悬浮按钮遮挡、空下拉与加载占位文案，以及存在历史失败更新状态时忽略版本后横幅/红点无法消除的问题。
+- **Data Safety & Downtime Protection**: Made container files over 1 MiB or binary/non-UTF-8 read-only in the editor to prevent silent truncation, and eliminated cross-file read/write races; serialized container prune (including AI Agent prune) against container recreation so rollback backups cannot be removed; staged binary self-updates before stopping the service with automatic rollback and restart on any post-stop failure, along with active-task guards, cross-process locking, and stale-state recovery.
+- **Backend Reliability & Multi-Node Scheduling**: Switched SFTP edit/upload to atomic same-directory temp writes with `Close()` error checks; unified `.yml`/`.yaml` path resolution and atomic writes across Compose read/save/revision/exec and AI Agent tools; deferred WeChat sync cursor commits until batch completion with persisted message-ID deduplication; decoupled Master alert delivery into per-channel bounded async queues so slow channels do not collide with Worker 8s timeouts; separated node heartbeat reachability from Docker health so unhealthy nodes are excluded from scheduling while preserving last valid metrics, and avoided querying local Docker twice in `/api/containers/all`.
+- **Frontend UX, Polling & Layout**: Fixed one-beat search input lag across five resource pages, surfaced HTTP 400 container creation validation errors, fixed mobile concurrent action feedback and minimized-task node targeting, fixed SSH credential bleed and cancelled-connect WebSockets, surfaced offline logout failures, plugged node and WeChat QR polling leaks, and scoped container stats to the visible page with node-switch cancellation. Also fixed 1280×800 table horizontal overflows, `/docker-config` floating-button overlap, empty dropdown/loading placeholders, and stuck ignored-version banners after a prior failed update.
 
 ## v2.3.11 (2026-12-20)
 
-### 新功能
+### New Features
 
-- **通用 Webhook 通知渠道**：在现有 Showdoc 基础上新增通用 Webhook 通知，支持自定义 HTTP 方法、密钥请求头脱敏保存/移除、JSON 模板及通用/企业微信/钉钉/飞书预设、双渠道独立测试与逐渠道推送历史，并在拨号阶段拦截环回、元数据与默认私网地址防 SSRF。
-- **镜像、容器与网络按节点清理（Prune）**：镜像、容器、网络页面均补齐预览估算与一键清理能力，强制绕过列表缓存刷新候选，隔离各节点忙碌态与报错来源，旧版 Worker 给出明确升级提示；容器列表同步补齐 `dead` 状态标签与筛选。
-- **定时任务重建自动跟随**：通过面板重建容器成功后，同一节点下绑定该容器的定时任务与巡检会自动原子迁移到新容器 ID 并立即唤醒调度器（重建失败或回滚时不迁移）。
-- **SSH 主机指纹管理**：SSH 弹窗新增已信任主机指纹（Known Hosts）查看与确认重置面板；终端通过专用关闭码 `4409`、SFTP 通过结构化错误码 `SSH_HOST_KEY_MISMATCH` 识别主机密钥变更，防止远端错误文本伪造重置提示。
+- **Generic Webhook Notification Channel**: Added a generic Webhook alert channel alongside Showdoc with custom HTTP methods, masked secret header storage/removal, JSON payload templates with Generic / WeCom / DingTalk / Feishu presets, independent channel testing, per-channel delivery history, and dial-time SSRF protection blocking loopback, metadata, and default private networks.
+- **Node-Scoped Resource Pruning**: Added previewed prune workflows for images, containers, and networks with cache-bypassed refresh, per-node busy and error isolation, clear upgrade guidance on older Workers, and `dead` container status labeling and filtering.
+- **Automatic Schedule Migration on Container Recreation**: After a container is successfully recreated via the panel, scheduled tasks and checks bound to that container on the same node atomically migrate to the new container ID and immediately wake the scheduler (skipped on failure or rollback).
+- **SSH Known-Hosts Management**: Added a collapsible Known Hosts panel in the SSH dialog to view and reset pinned host fingerprints; terminals use WebSocket close code `4409` and SFTP uses structured error code `SSH_HOST_KEY_MISMATCH` so remote error text cannot spoof reset prompts.
 
-### 修复与改进
+### Fixes & Improvements
 
-- **Docker 守护进程配置**：修复 `iptables` 关闭后无法保存并弹回开启、`cgroupfs` 未写入 `exec-opts` 的问题；保存 `daemon.json` 时保留用户自定义未知字段与额外 `exec-opts`；切到 Worker 节点时明确提示配置仅作用于主节点并提供一键切回主节点，仓库下拉始终读取主节点。
-- **网络、容器与移动端体验**：修复网络列表 `IPAM` 列始终显示 `-` 与英文宽屏横向溢出的问题；修复 `Docker Run` 弹窗成功日志缺失新容器 ID；补齐移动端抽屉「页面设置」入口，并修正更新弹窗层级、深链 `/schedules?notify=1` 与重复错误提示。
-- **系统更新交互**：统一由主布局挂载单个更新弹窗，修复无更新时按钮可误点、`恢复提醒` 入口不可达、最小化浮窗丢失、Docker 模式按钮错位及脚本缺 Docker CLI 时的报错展示。
-- **多节点后端接口与登录限流**：修通 `POST /api/containers/schedule` 转发至 `/api/containers/run`、约束筛选与端口协议解析；补齐 `GET /api/containers/all` 跨节点并发聚合；登录限流放宽至 15 次/分钟并透出精确 `Retry-After` 等待秒数。
-- **工程与发版构建**：新增 GitHub Actions CI 检查流水线，收敛后端路由层 SSE 响应头与统一 JSON 返回助手，发布流水线复用预编译多架构二进制并启用 BuildKit 缓存显著缩短镜像构建耗时。
+- **Docker Daemon Configuration**: Fixed `iptables: false` and `cgroupfs` persistence, preserved unmanaged `daemon.json` keys and extra `exec-opts` on save, guarded Worker views with a Master-only notice and quick switch-back action, and ensured Insecure Registries always load from Master.
+- **Networks, Containers & Mobile Experience**: Fixed the empty `IPAM` column and English table overflow on `/networks`, restored new container ID logging in `Docker Run`, added Page Settings to the mobile drawer, and fixed confirm-dialog stacking, `/schedules?notify=1` deep links, and duplicate error toasts.
+- **System Update UX**: Mounted a single `UpdateDialog` in `MainLayout`, disabled no-op buttons when no update is available, made Restore Notice reachable when a version is ignored, fixed minimize/restore across active stages, aligned Docker-mode actions, and surfaced real script failure details when Docker CLI is missing.
+- **Multi-Node Backend APIs & Login Rate Limiting**: Fixed `POST /api/containers/schedule` forwarding to `/api/containers/run`, constraint filtering, and port/protocol parsing; implemented concurrent cross-node aggregation in `GET /api/containers/all`; raised login rate limit to 15/min with exact `Retry-After` seconds.
+- **CI & Release Build Optimization**: Added GitHub Actions CI checks, consolidated router SSE headers and typed JSON response helpers, and sped up multi-arch Docker release builds by reusing pre-compiled binaries with BuildKit GHA caching.
 
 ## v2.3.10 (2026-12-19)
 
-### 修复与改进
+### Fixes & Improvements
 
-- **CPU 监控采样**：为瞬时 CPU 使用率采样增加 1 秒最小间隔和最小时间片阈值，消除多接口并发轮询时因极短时间窗口落入单个 tick 导致的假 100% 飙升。
-- **Windows 系统监控**：Windows CPU 使用率改用瞬时差值采样（与 Linux 行为一致），内存与磁盘使用率统一保留一位小数。
-- **发布流程**：当 GitHub Release 说明为空或仅有对比链接时，推送更新日志后自动补写对应版本的发布说明。
+- **CPU Monitoring Sampling**: Added a 1-second minimum sampling interval and minimum CPU-time delta threshold to instantaneous CPU sampling, eliminating false 100% spikes when concurrent polling fell inside a single tick.
+- **Windows System Metrics**: Switched Windows CPU usage to instantaneous delta sampling to match Linux behavior, and rounded memory and disk usage percentages to one decimal place.
+- **Release Workflow**: Automatically backfills GitHub Release notes from `.doc/CHANGELOG.md` when a release body is blank or contains only a comparison link.
 
 ## v2.3.9 (2026-12-17)
 
-### 新功能
+### New Features
 
-- **容器配置编辑**：可调整镜像、端口映射、挂载和环境变量。保存前可预览变更，确认哪些能在线生效、哪些需要重建。新容器启动失败时，面板会尝试恢复原容器。
-- **定时任务与批量巡检**：可定时启动、停止或重启容器。在「定时任务 → 通知管理 → 定时巡检」中可多选容器，批量创建状态检查并查看执行记录。异常和恢复通知仍由实时告警规则控制。
-- **SSH 文件管理**：路径栏支持复制、粘贴和直接编辑，按回车跳转，也可以一键返回上级目录。
+- **Container Configuration Editor**: Edit images, port mappings, mounts, and environment variables. Preview changes beforehand to see which apply live and which require container recreation. If the replacement fails to start, the panel attempts to restore the original container.
+- **Scheduled Tasks & Batch Checks**: Schedule container starts, stops, and restarts. Multi-select containers under "Schedules → Notifications → Scheduled Checks" to create batch status checks and view run history, while real-time alert rules continue controlling failure and recovery notifications.
+- **SSH File Manager**: Copy, paste, or edit paths directly in the address bar and press Enter to navigate, plus a one-click button to jump to the parent directory.
 
-### 修复与改进
+### Fixes & Improvements
 
-- **SSH 终端**：修复在浏览器终端打开 `vi` 时可能卡死的问题。
-- **多节点监控**：切换节点后，仪表盘和资源列表跟随当前节点，过期的监控数据会明确标记，避免把旧数据误当作实时状态。
-- **Compose**：保存前校验文件版本，避免覆盖他人的修改；保存失败时保留草稿。不同节点的任务独立显示。
-- **镜像与存储卷**：镜像构建或拉取遇到网关超时时提示结果未知；清理前可预览当前节点未使用的卷，并选择是否包含命名卷。
-- **登录**：输入密码即可登录。同一 IP 连续输错 3 次密码后，下次登录需填写图片验证码。
+- **SSH Terminal**: Fixed a freeze that could occur when opening `vi` in the browser terminal.
+- **Multi-Node Monitoring**: Dashboard and resource lists follow the active node, and stale monitoring metrics are clearly marked instead of appearing live.
+- **Compose**: Added file-version checks before saving to prevent overwriting concurrent edits, preserved drafts on save failure, and isolated tasks per node.
+- **Images & Volumes**: Reported gateway timeouts during image build or pull as unknown outcomes; added unused-volume preview per node with an option to include named volumes.
+- **Sign-In**: Password-only login by default; after 3 consecutive wrong passwords from the same IP address, the next attempt requires an image CAPTCHA.
 
-### 使用提示
+### Usage Notes
 
-- 定时任务和巡检绑定容器 ID，重建容器后请重新选择目标。重建前请备份未挂载目录中的重要数据。
+- Scheduled tasks and checks bind to container IDs—reselect targets after container recreation, and back up important data outside mounted volumes before recreating.
 
 ## v2.3.8 (2026-12-15)
 
-### 新功能
+### New Features
 
-- **容器异常实时告警引擎**：补齐「通知绑定」完整闭环，后台持续订阅本机 Master 与所有 Worker 节点的 Docker `events` 事件流（Worker 通过 v2 节点认证上报至 Master `POST /api/nodes/events`），支持非零退出、OOM 内存溢出合并、健康检查失败、5 分钟内频繁重启风暴、恢复通知与冷却时间去重；面板主动停止/重启/删除自动标记预期停止防误报。
-- **告警推送历史**：SQLite 新增 `notify_alerts` 表（自动滚动保留最近 500 条），通知绑定页底部实时展示各节点告警记录、推送状态与错误原因，支持刷新与一键清空。
-- **官方中英双语文档与宣传站**：新增基于 VitePress 的 `docs/` 官网与文档站（亮/暗双主题、本地搜索、一键安装命令切换、9 张实机截图灯箱画廊），随 `main` 自动发布至 GitHub Pages 并与在线更新 `latest.json` 共存。
+- **Real-Time Container Alert Engine**: Completed the notification binding workflow by subscribing to Docker `events` across Master and all Worker nodes (Workers report via v2 node auth to Master `POST /api/nodes/events`), supporting non-zero exits, OOM correlation, healthcheck failures, 5-minute restart storms, recovery notifications, cooldown deduplication, and expected-stop suppression for panel-initiated stops/restarts/removals.
+- **Alert Push History**: Added the SQLite `notify_alerts` table (rolling retention of the latest 500 records), displayed at the bottom of the notification page with node details, delivery status, error messages, refresh, and clear actions.
+- **Bilingual Official Documentation Site**: Added a VitePress-based bilingual website and documentation site under `docs/` (light/dark themes, local search, one-click install command switcher, and 9 lightbox screenshots), auto-deployed to GitHub Pages alongside `latest.json`.
 
-### 安全
+### Security
 
-- **在线更新链加固**：更新临时文件与脚本迁出 `/tmp` 改用私有 `0700` 目录（`./data/update`）；消除 unquoted heredoc 命令注入；下载与应用两阶段强制校验 SHA-256 与非符号链接归属；资产下载强制 HTTPS 与 GitHub 白名单域名并阻断降级跳转；支持可选 Ed25519 离线清单签名校验（`RABBIT_UPDATE_PUBLIC_KEY`）。
-- **AI 智能体权限与边界防护**：将 `run_container`、`compose_up`、`start_container`、`pull_image` 纳入面板二次确认（非交互通道如微信自动拒绝），确认卡片补充目标节点名；拦截宿主机路径挂载、`--privileged`、`--cap-add`、`--network=host`、`--pid`、`--mount` 等逃逸参数；补齐 Compose 工具路径遍历校验并对工具输出做不可信数据边界隔离。
-- **多节点认证与 SSRF 防护**：节点认证升级为绑定 `(method, path, query)` + 单次 Nonce 防重放的 v2 HMAC-SHA256；Master 只读/运维端点严格限制为管理员用户认证，禁止 Worker 伪造 Master ID 或跨节点 ID 注册/上报；拨号期 `DialContext` 阻断环回与云元数据地址（`169.254.169.254` 等）防 SSRF 与 DNS Rebinding。
-- **SSH 主机指纹固定（TOFU）**：替换 `InsecureIgnoreHostKey`，通过 SQLite `ssh_known_hosts` 首次自动固定主机公钥并在变更时拦截防中间人攻击，新增已知主机指纹查询与重置接口。
-- **敏感文件权限收紧**：`registries.json`、`agent.json`、`system_update.json`、`notify.json`、`wechat.json` 统一 `0600` 原子落盘（临时文件 + `fsync` + `rename`），`auth.db` 及 WAL 文件收紧为 `0600`。
+- **Self-Update Chain Hardening**: Moved temporary update files and scripts out of `/tmp` into a private `0700` directory (`./data/update`); eliminated unquoted heredoc command injection; enforced SHA-256 and non-symlink ownership checks during both download and apply; enforced HTTPS and GitHub domain allowlists with no downgrade redirects; added optional Ed25519 offline manifest signature verification (`RABBIT_UPDATE_PUBLIC_KEY`).
+- **AI Agent Permission & Boundary Hardening**: Required panel confirmation for `run_container`, `compose_up`, `start_container`, and `pull_image` (auto-rejected on non-interactive channels like WeChat) and included target node names on confirmation cards; blocked host path mounts, `--privileged`, `--cap-add`, `--network=host`, `--pid`, and `--mount` escape flags; added Compose path-traversal validation and untrusted tool-output boundaries.
+- **Multi-Node Auth & SSRF Defense**: Upgraded node authentication to replay-resistant v2 HMAC-SHA256 bound to `(method, path, query)` plus one-time nonces; restricted Master read/ops endpoints to admin user authentication; prevented Workers from spoofing Master IDs or cross-node IDs; blocked loopback and cloud metadata endpoints (`169.254.169.254`, etc.) in `DialContext` against SSRF and DNS rebinding.
+- **SSH Host Key Pinning (TOFU)**: Replaced `InsecureIgnoreHostKey` with SQLite-backed `ssh_known_hosts` pinning on first connection and blocking on key mismatch against MITM attacks, with APIs to inspect and reset known hosts.
+- **Sensitive File Permissions**: Persisted `registries.json`, `agent.json`, `system_update.json`, `notify.json`, and `wechat.json` atomically (`tmp + fsync + rename`) with `0600` permissions, and tightened `auth.db` and its WAL files to `0600`.
 
-### 性能与可靠性
+### Performance & Reliability
 
-- **优雅关闭与连接复用**：`App` 统一管理 HTTP 服务、Worker 心跳、容器事件监听、微信轮询（确保发出 `notifystop`）、验证码/限流清理协程以及 SQLite/Docker 客户端退出；跨节点 `http.Transport` 改为单例连接池复用；SQLite 开启 `WAL`、`SetMaxOpenConns(1)`、`busy_timeout=5000`、`synchronous=NORMAL`。
-- **低内存流式优化**：容器日志无论 `follow=true/false` 均改用流式逐行输出与 Docker 官方 `stdcopy.StdCopy` 解帧，彻底消除 `tail=all` OOM、`>64KB` 帧错位与 TTY 容器日志乱码；容器文件上传/保存增加请求体体积上限（超限返回 `413`）。
-- **系统监控与多节点降开销**：Linux CPU 改为 `/proc/stat` 两次采样差值（含 `steal`）并统一保留 1 位小数，磁盘占用改用 `syscall.Statfs("/")` 消除 `df` 子进程 fork；Worker 心跳改为每周期单次采集并在 Master 重启返回 `404` 时立即回退重注册；Compose 列表消除 N+1 `ContainerList` 调用；全量路由补齐 `c.Request.Context()` 传播与健康检查超时。
-- **并发崩溃与泄漏修复**：修复 `FileRepository` 并发 map 读写、`NodeService` 读锁下写字段与指针逃逸、`handleContainerRunRaw` 并发写响应与管道等待、`UpdateService` 锁序与单飞竞态、`ImagePull` FD 泄漏与畸形 JSON 死循环、容器 WebSocket 终端双向关闭泄漏。
+- **Graceful Shutdown & Connection Reuse**: Unified shutdown lifecycle in `App` for HTTP servers, Worker heartbeats, container event watchers, WeChat polling (emitting `notifystop`), captcha/rate-limit cleaners, and SQLite/Docker clients; reused a singleton `http.Transport` pool across nodes; enabled SQLite `WAL`, `SetMaxOpenConns(1)`, `busy_timeout=5000`, and `synchronous=NORMAL`.
+- **Low-Memory Streaming**: Streamed container logs line-by-line for both `follow=true` and `follow=false` using Docker's `stdcopy.StdCopy` demuxing, eliminating `tail=all` OOMs, >64 KB frame misalignment, and TTY garbling; added request body size limits (`413`) for container file uploads and saves.
+- **Lower Monitoring & Multi-Node Overhead**: Switched Linux CPU sampling to two-point `/proc/stat` deltas (including `steal`) rounded to 1 decimal place and disk stats to `syscall.Statfs("/")` (no `df` subprocess fork); collected Worker heartbeat stats once per cycle with immediate re-registration on Master `404`; removed N+1 `ContainerList` calls from Compose listing; propagated `c.Request.Context()` and healthcheck timeouts across routes.
+- **Concurrency & Leak Fixes**: Fixed concurrent map access in `FileRepository`, field writes under read lock and pointer escapes in `NodeService`, concurrent response writes and pipe waits in `handleContainerRunRaw`, lock ordering and single-flight races in `UpdateService`, FD leaks and malformed JSON loops in `ImagePull`, and bidirectional WebSocket close leaks in container terminals.
 
-### 修复与体验优化
+### Fixes & UX Improvements
 
-- 修复多节点 Worker 写端点重复鉴权 `401` 与跨节点容器 WebSocket 终端 `403` 问题。
-- 修复容器目录下载仅读取首个 0 字节目录头的问题，改为完整 `.tar` 流式下载。
-- 统一前端 `vue-i18n` 状态与参数插值（修复 8 个组件无法切英文及分页 `共  条` 空占位符）；修复离开仪表盘停摆顶栏监控、SSH 返回重连黑屏与旧 WS 竞态、SSE 跨 chunk 丢事件与卸载取消。
-- 优化 AI 助手真实状态徽章（已连接 / 未启用 / 未配置）与友好引导提示；重构顶栏窄屏/宽屏响应式排版（`1024px`–`1920px+` 零重叠），恢复仪表盘内存/磁盘真实容量与 1 位小数仪表图显示。
+- Fixed duplicate auth `401` errors on Worker write endpoints and `403` errors on cross-node container WebSocket terminals.
+- Fixed container directory downloads returning only the first 0-byte tar header; switched to full streaming `.tar` archives.
+- Unified frontend `vue-i18n` state and parameter interpolation (fixing 8 untranslated components and blank pagination totals); fixed header metrics freezing off the dashboard, SSH reconnect blank screens and stale WebSocket races, and SSE cross-chunk dropped events / unmount cancellation.
+- Improved AI assistant status badges (Connected / Disabled / Unconfigured) with clearer guidance; reworked responsive topbar layout (`1024px`–`1920px+`) with zero overlap, and restored real memory/disk totals with 1-decimal dashboard gauges.
 
-### 升级注意
+### Upgrade Notes
 
-- **Master 与所有 Worker 必须同步升级到 v2.3.8**：节点认证已升级为防重放 v2 请求绑定令牌，新旧版本混用会导致节点心跳与跨节点代理认证失败。
+- **Upgrade Master and all Workers together to v2.3.8**: Node authentication upgraded to replay-resistant v2 request-bound tokens; mixing older and newer versions will break heartbeats and cross-node proxying.
 
 ## v2.3.7 (2026-12-04)
 
-### 安全
+### Security
 
-- **移除固定默认密码 `admin/admin`**：全新部署首次启动时为 `admin` 账户随机生成 16 位初始密码（约 90 bits 熵），打印在启动日志中，并备份到 `./data/secrets.env`（0600）防止错过日志后被锁在门外。首次登录后强制修改密码（沿用既有机制），改密成功后初始密码自动从 `secrets.env` 中移除，不留长期明文凭证。
-- 支持 `ADMIN_PASSWORD` 环境变量自行指定初始密码（至少 8 位），方便自动化部署；指定时不再随机生成、不写入 `secrets.env`、不打印日志。
-- `secrets.env` 中的 `INITIAL_ADMIN_PASSWORD` 是一次性备份而非配置项，启动时不再注入进程环境变量，避免凭证存活期变长及重置 `auth.db` 后新旧密码不一致。
-- Worker 节点不再创建本地管理员账户（面板登录只在 Master 上进行）。
+- **Removed Fixed Default Password `admin/admin`**: Fresh installs now generate a random 16-character initial password (~90 bits of entropy) for `admin`, log it on startup, and back it up to `./data/secrets.env` (`0600`) to avoid lockouts. First login still requires changing the password, after which the initial password is automatically removed from `secrets.env`.
+- Added `ADMIN_PASSWORD` (minimum 8 characters) for automated deployments; when specified, no random password is generated, logged, or written to `secrets.env`.
+- Treated `INITIAL_ADMIN_PASSWORD` in `secrets.env` as a one-time backup rather than an environment variable injected into the process.
+- Worker nodes no longer create local admin accounts (panel authentication happens exclusively on Master).
 
-### 修复
+### Fixes
 
-- 登录验证码字符集修复：`g/h/i/k` 没有字形定义会渲染成无法辨认的椭圆（与 0/O 形状相同），导致验证码难以识别；同时排除像素形状雷同的 `Z/2`、`S/5` 组合。修复后验证码字符均为清晰可辨的字符。
+- Fixed login CAPTCHA glyph rendering where `g/h/i/k` lacked definitions and rendered as unrecognizable ovals like `0/O`, and removed visually ambiguous pairs `Z/2` and `S/5`.
 
-### 升级注意
+### Upgrade Notes
 
-- 已有部署升级后行为完全不变（仅在 users 表为空的全新安装时生效）；建议尚未改密的老用户尽快修改密码。
+- Existing deployments are unaffected (only applies to fresh installs with an empty `users` table); existing users still on default credentials should change their password promptly.
 
 ## v2.3.6 (2026-11-27)
 
-### 安全
+### Security
 
-- 节点令牌改为带时间戳的 HMAC-SHA256，并用恒定时间比较；令牌 1 小时过期，旧的静态令牌不再被接受。
-- Master 代理请求到节点时剥离用户登录凭证（Authorization / Cookie / token 参数），只附带节点身份；恶意注册的节点拿不到管理员登录态。面板级接口（SSH 凭证、LLM Key、设置、更新）始终只接受用户认证，节点令牌在 Master 上不能做写操作。
-- 节点注册校验自报地址与节点 ID 的格式，并强制注册角色为 worker。AI 助手调用远程节点也改用节点身份，不再自签用户 JWT。
-- AI 助手的停止、重启、删除、清理类操作改为必须在面板里点击确认才会执行，5 分钟未确认自动拒绝；微信等无法确认的渠道直接拒绝并提示去面板操作。
-- 修复 Compose 项目名路径穿越，校验失败统一返回 400；`run/raw` 不再经过 `sh -c`，改为自带分词后直接执行 docker。
-- 前端聊天渲染增加 XSS 消毒；登录态改为 Cookie（SameSite=Lax），不再存放在 localStorage。
-- 登录限流改为按真实客户端 IP 计数（部署在反向代理后通过 `TRUSTED_PROXIES` 配置可信代理），验证码接口同样限流。
-- 修改密码必须校验旧密码（含首次强制改密），新密码至少 8 位。
+- Upgraded node tokens to timestamped HMAC-SHA256 with constant-time comparison and 1-hour expiration; static tokens are no longer accepted.
+- Stripped user credentials (`Authorization`, `Cookie`, `token` query) when Master proxies requests to Workers, forwarding only node identity; panel-level endpoints (SSH credentials, LLM keys, settings, updates) require user auth and reject node tokens for writes on Master.
+- Validated self-reported Worker addresses and node IDs on registration, enforcing the `worker` role; switched AI Agent remote node calls to node identity instead of self-signed user JWTs.
+- Required in-panel confirmation for AI Agent stop, restart, remove, and prune actions (auto-denied after 5 minutes); non-interactive channels like WeChat reject them and direct users to the panel.
+- Fixed Compose project name path traversal (returning HTTP 400); removed `sh -c` from `run/raw` in favor of direct tokenization and `docker` execution.
+- Added XSS sanitization for frontend chat rendering; migrated auth tokens from `localStorage` to `SameSite=Lax` cookies.
+- Applied login rate limiting by real client IP (`TRUSTED_PROXIES` behind reverse proxies) and added rate limiting to the CAPTCHA endpoint.
+- Required old-password verification on password changes (including first-login forced changes), with a minimum length of 8 characters.
 
-### 新功能
+### New Features
 
-- 右下角新增「镜像搜索」悬浮窗：基于毫秒镜像（1ms.run）搜索镜像，结果在切换页面或刷新后保留；可复制 `docker pull` 命令，支持毫秒镜像 / 官方源切换、自定义标签、一键拉取到当前节点。
-- 镜像收藏：收藏的镜像连同标签保存在面板数据库，可随时复制命令或直接拉取。
-- 「常用软件」：内置 MySQL、MariaDB、PostgreSQL、MongoDB、RabbitMQ、Nginx、Adminer、phpMyAdmin、Whoami、Gitea、Grafana、Uptime Kuma、Nextcloud、Vaultwarden、Jellyfin 共 15 个，一键预填创建容器对话框；需要密码的条目自动生成随机密码。
-- 镜像管理每行新增「运行」按钮，复用创建容器对话框并预填该镜像。
+- Added a bottom-right **Image Search** floating panel powered by `1ms.run` with persistent search results, `docker pull` copy, mirror/official registry switching, custom tags, and one-click pull to the active node.
+- Added **Image Bookmarks** persisted with tags in the database for quick copy or pull.
+- Added **Common Apps** with 15 built-in templates (MySQL, MariaDB, PostgreSQL, MongoDB, RabbitMQ, Nginx, Adminer, phpMyAdmin, Whoami, Gitea, Grafana, Uptime Kuma, Nextcloud, Vaultwarden, Jellyfin) pre-filling the create-container dialog with auto-generated passwords where needed.
+- Added a **Run** button to each image row to pre-fill the create-container dialog.
 
-### 部署
+### Deployment
 
-- Master / 单机首次启动自动生成 `JWT_SECRET` / `NODE_SECRET` 并保存到 `./data/secrets.env`（0600），之后每次启动沿用，重启不再掉登录态；密钥不再打印到日志。
-- 启动时自动读取 `./data/secrets.env` 中的 `KEY=VALUE` 作为环境变量，无需 `source`；真实环境变量（含 `docker -e`）优先。
-- `docker-compose.worker.yml` 不再强制要求通过 shell 传入密钥，可直接写入挂载数据目录的 `secrets.env`。
-- README 补齐二进制启动、Worker 启动示例与环境变量说明。
+- Automatically generated and persisted `JWT_SECRET` / `NODE_SECRET` to `./data/secrets.env` (`0600`) on first standalone/Master startup so sessions survive restarts without printing secrets to logs.
+- Auto-loaded `KEY=VALUE` entries from `./data/secrets.env` on startup (real environment variables / `docker -e` take precedence).
+- Updated `docker-compose.worker.yml` so secrets can live in the mounted `secrets.env` rather than shell arguments.
+- Expanded README with binary startup, Worker setup examples, and environment variable documentation.
 
-### 修复
+### Fixes
 
-- 重建容器保留原有的启动命令、标签、UDP 端口等配置，失败时自动回滚到原容器。
-- 修复 AI 聊天历史取到最早消息而不是最近消息的问题；SSE 输出改用标准 JSON 编码。
-- 容器文件删除的保护路径校验与实际执行路径保持一致；`docker restart` 失败时正确返回错误。
+- Preserved startup commands, labels, UDP ports, and related settings during container recreation, with automatic rollback on failure.
+- Fixed AI chat history fetching the oldest messages instead of the most recent; switched SSE payloads to standard JSON encoding.
+- Aligned protected-path checks with actual deletion paths for container files; properly returned errors when `docker restart` fails.
 
-### 升级注意
+### Upgrade Notes
 
-- **Master 与所有 Worker 必须同时升级到 v2.3.6**：节点令牌格式已变更，新旧版本之间无法互相认证，只升级一端会导致节点离线、无法操作。
-- Worker 的 `JWT_SECRET` / `NODE_SECRET` 仍须与 Master 完全一致。Master 的密钥可在 `./data/secrets.env`（Docker 部署为挂载数据目录下）查看；如果之前显式设置过密钥，沿用原值即可。
-- 登录态从 localStorage 迁移到 Cookie，升级后需要重新登录一次。
-- 部署在反向代理后的面板，如需按真实客户端 IP 限流，请设置 `TRUSTED_PROXIES`（例如 `127.0.0.1`）。
-- 修改密码现在必须输入旧密码，新密码至少 8 位。
+- **Upgrade Master and all Workers simultaneously to v2.3.6** due to the new node token format.
+- Worker `JWT_SECRET` and `NODE_SECRET` must match Master (check `./data/secrets.env` if auto-generated).
+- Migrating login state from `localStorage` to cookies requires signing in again once after upgrading.
+- Set `TRUSTED_PROXIES` (e.g., `127.0.0.1`) behind a reverse proxy for accurate client-IP rate limiting.
+- Password changes now require the current password and at least 8 characters for the new password.
 
 ## v2.3.5 (2026-11-23)
 
-### 界面
+### UI
 
-- 前端整体由 Element Plus 迁移到 shadcn-vue（Reka UI）+ Tailwind CSS 4，全站深色视觉重设计；登录页改为深色并增加 Docker 主题动画。
-- 新增「页面设置」：字体大小（默认 16px）、侧边栏宽度、主题色。
-- 统一各弹窗右上角关闭按钮；容器操作图标加大。
+- Migrated the entire frontend from Element Plus to `shadcn-vue` (Reka UI) + Tailwind CSS 4 with a dark-first visual redesign and a Docker-themed login animation.
+- Added **Page Settings** for font size (default 16px), sidebar width, and accent theme color.
+- Standardized dialog close buttons and enlarged container action icons.
 
-### 多节点
+### Multi-Node
 
-- 仪表盘新增节点拓扑卡片：紧凑展示各节点在线状态与容器数，支持放大弹窗，点击节点切换监控目标。
-- 镜像管理纳入节点路由：容器、镜像、网络、存储卷、Compose、仓库配置均可按当前节点操作；切换节点后各页面自动重新拉取，无需手动刷新。
-- 节点列表与拓扑支持一键打开 Web SSH 终端（用户名/密码登录，凭证 AES-GCM 加密存储）。
-- SSH 弹窗新增「文件」页签：远程文件浏览、在线编辑、上传、下载、删除、改名、新建目录。
-- SSH 凭证改为按节点+主机+端口+用户名幂等保存，重复保存只更新密码不再新增；修复 Worker 掉线重连产生重复节点的问题。
+- Added a **Node Topology** card to the dashboard showing node online status and container counts with an expanded modal and click-to-switch monitoring target.
+- Extended node routing to image management so containers, images, networks, volumes, Compose, and registries all follow the active node and auto-refresh on switch.
+- Added one-click **Web SSH** terminals from node lists and topology (AES-GCM encrypted credentials).
+- Added a **Files** tab in the SSH dialog for remote browsing, inline editing, upload, download, delete, rename, and folder creation.
+- Made SSH credential saving idempotent per `(node, host, port, username)` and fixed duplicate nodes created when Workers reconnect.
 
-### AI 助手
+### AI Assistant
 
-- 智能体配置新增服务商模板：OpenAI、Anthropic、Gemini、Grok、DeepSeek、GLM，选择后自动填充 API 地址、接口格式与默认模型。
+- Added provider presets (OpenAI, Anthropic, Gemini, Grok, DeepSeek, GLM) that auto-fill API URL, protocol format, and default model.
 
 ### Compose
 
-- 修复项目名解析：compose 文件顶层 `name:` 字段优先于目录名，两者不一致时项目状态、容器列表和停止/重启操作不再失效。
-- 操作输出实时流式展示并自动滚动到最新行；手动上翻暂停跟随，滚回底部自动恢复。
-- 编辑器新增放大弹窗（含保存、上传、未保存关闭确认）。
+- Fixed project name resolution so top-level `name:` in compose files takes precedence over directory names.
+- Added live streaming Compose action output with auto-scroll (pausing on scroll-up and resuming at the bottom).
+- Added an expanded Compose editor dialog with save, upload, and unsaved-changes confirmation.
 
-### 性能
+### Performance
 
-- 容器资源统计改为单帧快照，每次调用由约 1~2 秒降至数百毫秒，运行容器较多时页面不再被统计请求拖慢。
-- 镜像列表两次 Docker 调用并行执行，缩短接口延迟。
-- 各列表页已有数据时后台静默刷新，切换页面不再整页转圈。
+- Switched container stats to single-frame snapshots, cutting latency from ~1–2s to a few hundred milliseconds.
+- Parallelized the two Docker calls behind image listing.
+- Switched populated resource lists to silent background refresh on navigation.
 
-### 修复
+### Fixes
 
-- 修复网络列表容器数始终为 0（Docker 网络列表接口不返回挂载信息，改由容器列表反查）。
-- 修复存储卷页因后端返回 `containers: null` 导致的整页报错。
-- 修复登录态过期后停留在当前页、未跳转登录页的问题。
-- 修复 Windows 二进制部署下系统监控（CPU/内存/磁盘）全为 0：平台采集代码拆分为构建标签实现，Windows 改走 GetSystemTimes / GlobalMemoryStatusEx / GetDiskFreeSpaceEx。
+- Fixed network container counts always showing `0` by cross-referencing containers.
+- Fixed volumes page crashing when the backend returned `containers: null`.
+- Fixed expired sessions staying on the current page instead of redirecting to login.
+- Fixed Windows system metrics (CPU/memory/disk) always reporting `0` by adding platform-specific Windows API collectors (`GetSystemTimes`, `GlobalMemoryStatusEx`, `GetDiskFreeSpaceEx`).
 
-### 部署
+### Deployment
 
-- `JWT_SECRET` / `NODE_SECRET` 在 Master / 单机模式下可不设置：未设置时每次启动随机生成并打印到日志（重启后会话失效），Worker 仍必填且需与 Master 一致。
-- 更新检查增加缓存与国内镜像：`RABBIT_UPDATE_MANIFEST_MIRROR_URL` 默认走 jsDelivr，`RABBIT_UPDATE_DOWNLOAD_PROXY` 可配置 GitHub 下载加速前缀。
-- Docker 示例默认挂载目录调整为 `/opt/rabbit-panel/`。
+- Made `JWT_SECRET` / `NODE_SECRET` optional in standalone/Master mode (randomly generated per startup when unset; still required and matched on Workers).
+- Added update-check caching and mirror support (`RABBIT_UPDATE_MANIFEST_MIRROR_URL` defaulting to jsDelivr, plus `RABBIT_UPDATE_DOWNLOAD_PROXY`).
+- Changed the default Docker example host mount directory to `/opt/rabbit-panel/`.
 
-### 升级注意
+### Upgrade Notes
 
-- 从 v2.3.4 升级后，Master / 单机部署即使不配密钥也能启动（随机值，重启会话失效）；多节点部署仍必须显式设置一致的密钥。
-- 历史 Docker 部署挂载的宿主机目录不是 `/opt/rabbit-panel/` 时，沿用原有挂载路径即可，无需迁移数据。
+- Standalone/Master deployments start without explicit secrets (ephemeral random values); multi-node clusters still require matching secrets.
+- Existing Docker deployments using a host path other than `/opt/rabbit-panel/` can keep their current mount path without migrating data.
 
 ## v2.3.4 (2026-11-07)
 
-### 安全
+### Security
 
-- `JWT_SECRET` 和 `NODE_SECRET` 改为必填。未设置、短于 32 个字符，或仍使用仓库里的示例值时，程序和 Compose 都会拒绝启动。
-- 微信入站只接受扫码绑定的那个账号。其他联系人的消息会被丢弃，不会调用智能体。
+- Made `JWT_SECRET` and `NODE_SECRET` mandatory; startup and Compose reject missing, <32-character, or placeholder example secrets.
+- Restricted inbound WeChat messages strictly to the QR-bound WeChat account; messages from other contacts are dropped without invoking the AI Agent.
 
-### 通知
+### Notifications
 
-- 右上角用户菜单新增「通知绑定」。可保存 Showdoc 推送 Token，选择容器和规则，并发送测试消息。
-- Token 只存在服务端，页面只显示掩码。留空保存会沿用已有 Token。
+- Added **Notification Binding** in the top-right user menu to save Showdoc push tokens, configure container scopes and rules, and send test notifications.
+- Kept tokens server-side only (masked in UI); saving with an empty field preserves the existing token.
 
-### 静态资源
+### Static Assets
 
-- 带哈希的前端文件使用长期缓存，并在传输时压缩，避免每次打开都重新下载。
+- Enabled long-term caching and transfer compression for hashed frontend assets.
 
-### 发布
+### Releases
 
-- 发布包增加 Windows amd64 与 arm64 可执行文件。
+- Added Windows `amd64` and `arm64` binaries to release artifacts.
 
-### 升级注意
+### Upgrade Notes
 
-- 仍在使用示例密钥的部署，升级后会启动失败。请先用 `openssl rand -hex 32` 生成密钥再启动。
+- Deployments still using example secrets will refuse to start after upgrading; generate strong secrets with `openssl rand -hex 32`.
 
 ## v2.3.3 (2026-11-05)
 
-### 访问协议
+### Protocol
 
-- 默认改为 HTTP。需要 HTTPS 时设置 `TLS_ENABLED=true`；未提供证书时仍会自动生成自签证书。
-- 已有安装的环境文件不会被覆盖。文件里已经写了 `TLS_ENABLED=true` 的机器继续走 HTTPS。
+- Switched default protocol back to HTTP; set `TLS_ENABLED=true` to enable HTTPS (still auto-generating self-signed certificates when none are provided).
+- Preserved existing environment files on upgrade so machines with `TLS_ENABLED=true` continue using HTTPS.
 
 ### Windows
 
-- 未设置 `DOCKER_HOST` 时，跟随 Docker CLI 当前 context 连接引擎，避免去连需要管理员权限的 `docker_engine` 管道。
+- Followed the active Docker CLI context when `DOCKER_HOST` is unset instead of connecting to the admin-only `docker_engine` pipe.
 
-### 升级注意
+### Upgrade Notes
 
-- 从 v2.3.2 升级后，没有显式设置 `TLS_ENABLED=true` 的部署会改回 HTTP。Docker Compose 示例默认不再打开 HTTPS。
+- Deployments without explicit `TLS_ENABLED=true` revert to HTTP after upgrading from v2.3.2; Docker Compose examples now default to HTTP.
 
 ## v2.3.2 (2026-10-22)
 
-### 安全：默认启用 HTTPS
+### Security: HTTPS Enabled by Default
 
-面板现在**默认以 HTTPS 启动**，首次启动时若找不到证书会自动生成一张 10 年有效的自签证书（ECDSA P-256）保存到 `./data/certs/`，无需额外反向代理。
+The panel now starts with **HTTPS enabled by default**, generating a 10-year self-signed ECDSA P-256 certificate in `./data/certs/` on first launch when no certificate is supplied.
 
-- 新增 `TLS_ENABLED`（默认 `true`）、`TLS_CERT_FILE`、`TLS_KEY_FILE`、`TLS_SELF_SIGNED`（默认 `true`）、`TLS_HOSTS`
-- 新增 `HTTP_PORT`：额外监听一个 HTTP 端口并 301 跳转到 HTTPS，`/api/health` 直接返回 `OK` 便于负载均衡探测
-- 新增 `TLS_REDIRECT_PORT`：容器端口与对外端口不一致时（如 `-p 8443:3958`）指定跳转目标端口
-- 服务端固定 HTTP/1.1（ALPN 只协商 `http/1.1`），保证容器终端 WebSocket 正常升级
-- 修改 `TLS_HOSTS` 后自签证书会自动重新签发，不再需要手动删除证书目录
-- 自签证书旁新增 `<cert>.hosts` 标记文件（记录证书 SHA-256 指纹与域名/IP 列表）：指纹对不上说明证书已被用户替换，此时按用户证书处理、绝不覆盖
-- 登录 Cookie 在 HTTPS 下自动带 `Secure` 标志（反向代理 `X-Forwarded-Proto: https` 时同样生效）
-- 前端容器终端在 HTTPS 页面下自动使用 `wss://`
+- Added `TLS_ENABLED` (default `true`), `TLS_CERT_FILE`, `TLS_KEY_FILE`, `TLS_SELF_SIGNED` (default `true`), and `TLS_HOSTS`.
+- Added `HTTP_PORT` to listen on an extra HTTP port with 301 redirects to HTTPS while returning `OK` on `/api/health` for load balancers.
+- Added `TLS_REDIRECT_PORT` when external and container ports differ (e.g., `-p 8443:3958`).
+- Pinned ALPN to `http/1.1` so container terminal WebSocket upgrades continue working reliably.
+- Automatically re-issued self-signed certificates when `TLS_HOSTS` changes, using a `<cert>.hosts` fingerprint marker so user-supplied certificates are never overwritten.
+- Automatically marked login cookies `Secure` under HTTPS (including `X-Forwarded-Proto: https` behind reverse proxies) and switched container terminals to `wss://`.
 
-### 多节点
+### Multi-Node
 
-- 新增 `NODE_TLS_INSECURE`、`NODE_CA_FILE`：节点间 HTTPS 互信配置
-- 节点地址支持 `https://` 前缀；Worker 的 `MASTER_URL` 未写协议时按自身 TLS 状态推断
-- 修复 AI 助手跨节点操作固定使用 `http://` 的问题（HTTPS 集群下会全部失败）
+- Added `NODE_TLS_INSECURE` and `NODE_CA_FILE` for inter-node HTTPS trust.
+- Supported `https://` node addresses and inferred Worker `MASTER_URL` scheme from local TLS state when omitted.
+- Fixed AI Agent cross-node calls hardcoding `http://` (which failed on HTTPS clusters).
 
-### 升级注意
+### Upgrade Notes
 
-- **从旧版本升级后默认就是 HTTPS**。如果面板前面有 Nginx / Cloudflare 等做 TLS 终止，或你只想用 HTTP，请显式设置 `TLS_ENABLED=false`。
-- 默认使用自签证书，浏览器首次访问会提示证书不受信任，属正常现象。生产环境建议换成受信任证书（`TLS_SELF_SIGNED=false` + `TLS_CERT_FILE` / `TLS_KEY_FILE`）。
-- 多节点集群使用自签证书时，各节点需设置 `NODE_TLS_INSECURE=true`，或通过 `NODE_CA_FILE` 分发 CA，否则跨节点调用会因证书校验失败。
-- Docker 部署的 healthcheck 已同时兼容 HTTP / HTTPS，无需手动改。
+- **HTTPS is enabled by default after upgrading**; set `TLS_ENABLED=false` if terminating TLS upstream or using plain HTTP.
+- Browsers will warn on the initial self-signed certificate; use trusted certificates (`TLS_SELF_SIGNED=false` + `TLS_CERT_FILE` / `TLS_KEY_FILE`) in production.
+- Multi-node clusters using self-signed certificates require `NODE_TLS_INSECURE=true` or a shared `NODE_CA_FILE`.
+- Docker healthchecks support both HTTP and HTTPS automatically.
 
 ## v2.3.1 (2026-10-10)
 
-### AI 助手
-- 接口格式可选 Anthropic、OpenAI Chat Completions、OpenAI Responses
-- 填写 API URL、格式和 API Key 后可以加载模型列表
-- 新增思考开关和思考强度：低、中、高、极高
-- 保存配置前可以测试当前连接
-- 智能体配置与微信连接改为左右排列
-- 询问有哪些容器而模型没有调用工具时，面板会直接列出容器
-- 可以识别已登记节点，并按节点查询和操作容器、镜像、网络、存储卷和 Compose
-- 面板选中工作节点后，未指定节点的操作发到该节点；点名节点时使用 `node=名称或 ID`
+### AI Assistant
 
-### 微信
-- 智能体设置页支持通过微信 iLink Bot 扫码绑定
-- 已绑定后显示脱敏 token，可解除绑定后重新扫码
-- 微信通道只在主节点可用，目前接收文字消息
+- Supported Anthropic, OpenAI Chat Completions, and OpenAI Responses API formats.
+- Added model-list loading once API URL, format, and API Key are filled.
+- Added thinking toggle and reasoning effort levels (Low, Medium, High, Max).
+- Added connection testing before saving configuration, and arranged AI Agent and WeChat settings side-by-side.
+- Automatically listed containers when users ask about containers and the model skips tool calling.
+- Added registered-node awareness for querying and managing containers, images, networks, volumes, and Compose (defaulting to the selected Worker or addressing a specific node via `node=<name or ID>`).
+
+### WeChat
+
+- Added WeChat iLink Bot QR code binding on the AI Agent settings page (Master only, masked token display, unbind/re-bind, text messages).
 
 ## v2.3.0 (2026-10-08)
 
-### 多节点
-- Worker 启动后向 Master 注册并定时心跳，节点列表可以显示在线 Worker
-- Master 可在顶部和侧边栏切换节点，容器、网络、存储卷、Compose 和仓库配置都跟随当前节点操作
-- Worker 不再提供管理界面，只保留给 Master 调用的接口
-- Master 节点名称默认显示为 `master`，可用 `NODE_NAME` 覆盖
-- Worker 增加 `NODE_ADDRESS`，填写 Master 能够访问到的地址
+### Multi-Node
+
+- Workers register with Master on startup and send periodic heartbeats so online Workers appear in the node list.
+- Added topbar and sidebar node switchers on Master so containers, networks, volumes, Compose, and registries follow the active node.
+- Removed the web UI on Worker nodes, exposing only Master-facing APIs.
+- Defaulted Master node name to `master` (overridable via `NODE_NAME`) and added `NODE_ADDRESS` for Workers.
 
 ### Compose
-- 新建后尚未启动的项目状态显示为已停止
 
-### 登录
-- 放大登录验证码，并把字符放在图片中间
+- Displayed newly created but unstarted Compose projects as `stopped`.
 
-### 仓库
-- 保存的仓库账号会在拉取对应地址的镜像时自动使用，包括创建容器时的拉镜像
-- 编辑仓库时密码留空会保留原密码，修改地址不再留下旧记录
-- 测试连接会使用已保存的密码，并识别私有仓库的令牌认证
-- Docker 配置里允许 HTTP 的仓库改为从仓库管理中选择地址
+### Sign-In
+
+- Enlarged login CAPTCHA images and centered characters.
+
+### Registries
+
+- Automatically used saved registry credentials when pulling images (including during container creation).
+- Preserved existing passwords when editing registries with a blank password field, avoided orphan records on URL edits, and supported private-registry token auth in connection tests.
+- Changed Docker config insecure registries to select from saved registries.
 
 ## v2.2.5 (2026-08-08)
 
-- 新增 `RABBIT_UPDATE_CHECK_DISABLED` 环境变量，设置为 `true` 时跳过更新检查，不再请求 `MANIFEST_URL`
+- Added `RABBIT_UPDATE_CHECK_DISABLED=true` to disable update checks and skip `MANIFEST_URL` requests.
 
 ## v2.2.4 (2026-05-13)
 
-### 更新系统
-- 重构二进制更新流程，拆分为“下载更新”和“应用更新”两个阶段
-- 更新进度改为真实下载进度，优化状态恢复、失败清理和详细日志输出
-- 新增更新应用接口，支持下载完成后再备份、替换并重启服务
-- 修复 systemd 应用更新、自定义部署路径、残留任务状态和脏文件导致的异常
-- 修复当前已是最新版本时仍可触发更新的问题
+### Update System
 
-### AI 运维助手
-- 恢复 AI 运维助手核心能力，补回容器、镜像、网络、存储卷、Compose 和系统状态工具
-- 修复 API Key 掩码保存逻辑，避免重复保存时覆盖原始密钥
-- 修复历史记录为空、清空无效和会话加载异常的问题
-- 优化助手配置与聊天浮窗交互
+- Refactored binary updates into separate **Download** and **Apply** stages with real download progress, improved state recovery, failure cleanup, and detailed logs.
+- Added the apply-update endpoint to back up, replace, and restart the service after download completes.
+- Fixed systemd apply issues, custom install paths, stale task states, dirty files, and triggering updates when already on the latest version.
 
-### 容器与调度
-- 修复容器列表统计字段异常导致的页面报错和布局错乱
-- 修复容器全量日志、实时日志、终端执行输出、容器详情和资源统计链路
-- 完善容器重建、更新、文件管理和本地调度创建逻辑
-- 创建容器支持右侧任务日志、自动滚动、最小化恢复和取消任务
-- 修复单点模式节点为空、最佳节点缺失以及调度返回空容器的问题
+### AI Operations Assistant
 
-### Compose / 仓库 / 存储卷 / Docker 配置
-- 统一仓库、存储卷、Compose、Docker 配置相关接口风格并补齐缺失能力
-- 修复仓库编辑误新增、删除后数据未刷新等问题
-- 修复 Compose 项目选择、状态查询、文件读取和动作日志输出
-- 修复 Docker 配置页面数据为空的问题，增强接口部分失败时的页面容错
+- Restored core AI Agent tools for containers, images, networks, volumes, Compose, and system status.
+- Fixed masked API key saves overwriting stored keys, empty history/clear bugs, session loading errors, and chat widget UX.
 
-### 网络与资源显示
-- 网络详情新增已连接容器信息
-- 镜像、网络、存储卷的使用状态与引用关系展示进一步完善
+### Containers & Scheduling
+
+- Fixed crashes and layout breaks from abnormal container stats fields.
+- Fixed full/live container logs, terminal output, container inspect details, and stats pipelines.
+- Improved container recreation, updates, file management, and local scheduling; added right-side creation logs with auto-scroll, minimize/restore, and cancellation.
+- Fixed empty standalone node lists, missing best-node selection, and empty scheduled container responses.
+
+### Compose / Registries / Volumes / Docker Config
+
+- Unified API patterns and filled missing capabilities across registries, volumes, Compose, and Docker config.
+- Fixed registry edit creating duplicates, stale lists after deletion, Compose selection/status/file/log issues, empty Docker config pages, and partial-failure resilience.
+
+### Networks & Resource Usage
+
+- Added connected container details to network inspection and improved usage/reference status across images, networks, and volumes.
 
 ## v2.2.0 (2026-05-11)
 
-### 更新系统
-- 新增版本信息注入：`Version`、`Commit`、`BuildTime`
-- 新增更新检查、忽略版本、立即更新接口
-- 更新检查改为读取 `https://reisen7.github.io/rabbit-panel/latest.json`
-- 新增二进制更新逻辑，支持按架构下载、校验 SHA256、备份旧版本并重启服务
-- 新增 Docker `latest` 部署更新流程，固定 tag 仅提示不自动执行
-- 前端新增更新通知、更新弹窗、更新设置页和顶部版本显示
+### Update System
 
-### 发布自动化
-- 新增统一 `release.yml` 发布流水线
-- 支持打 tag 后自动构建前端和 Linux 二进制
-- 支持自动创建或更新 GitHub Release
-- 支持自动生成并上传 `sha256sums.txt`
-- 支持自动构建并推送 Docker 镜像
-- 支持自动生成 `latest.json` 并发布到 GitHub Pages
+- Added build metadata injection (`Version`, `Commit`, `BuildTime`) and update check, ignore-version, and update-now endpoints.
+- Pointed update checks to `https://reisen7.github.io/rabbit-panel/latest.json`.
+- Added binary self-update (per-arch download, SHA-256 verification, backup, and service restart) and Docker `latest` self-update (fixed tags notify without auto-updating).
+- Added frontend update banners, dialogs, settings page, and header version badge.
 
-### 资源使用检测
-- 镜像列表新增“正在使用 / 未使用”状态与引用容器数
-- 网络列表新增使用状态与连接容器数量
-- 存储卷列表新增使用状态与挂载容器数量
+### Release Automation
+
+- Added the unified `release.yml` workflow to build frontend and Linux binaries on tag push, create/update GitHub Releases, generate `sha256sums.txt`, build/push Docker images, and publish `latest.json` to GitHub Pages.
+
+### Resource Usage Detection
+
+- Added In Use / Unused indicators and reference counts to image, network, and volume lists.
 
 ## v2.1.2 (2026-04-07)
-- 默认端口从 `9999` 调整为 `3958`，避免与其他服务冲突
+
+- Changed default listen port from `9999` to `3958` to avoid port conflicts.
 
 ## v2.1.1 (2026-01-19)
-- 扩展 AI 运维助手工具集
-- 新增 `run_container` 能力
-- 修复镜像拉取等待逻辑
-- 优化工具输出格式
+
+- Expanded AI Agent tools with `run_container`, fixed image-pull waiting logic, and improved tool output formatting.
 
 ## v2.1.0 (2026-01-18)
-- 新增 AI 运维助手
-- 支持自然语言交互、多步执行和历史记录持久化
-- 优化聊天浮窗、SSE 解析和系统 Prompt
+
+- Added the AI Operations Assistant with natural-language interaction, multi-step execution, persisted chat history, SSE parsing, and floating chat UI.
 
 ## v2.0.2 (2026-01-15)
-- 修复容器资源显示问题
+
+- Fixed container resource display issues.
 
 ## v2.0.1 (2026-01-13)
-- 优化仪表盘内存和磁盘显示
-- 容器列表新增 CPU 和内存占用列
-- 修复网络、日志和端口显示问题
+
+- Improved dashboard memory and disk display, added CPU/memory columns to container lists, and fixed network, log, and port display issues.
 
 ## v2.0.0 (2025-12-27)
-- 新增存储卷管理
-- 新增仓库管理
-- 新增 Docker 配置管理
+
+- Added volume management, registry management, and Docker configuration management.
 
 ## v1.3.5 (2025-12-25)
-- 修复文件系统问题
-- 优化容器终端显示
-- 新增命令模式创建容器
+
+- Fixed filesystem issues, improved container terminal display, and added command-mode container creation.
 
 ## v1.3.4 (2025-12-23)
-- 支持解析 Docker 命令启动容器
-- 修复创建容器问题
+
+- Added Docker CLI command parsing to launch containers and fixed container creation bugs.
 
 ## v1.3.3 (2025-12-22)
-- 新增内存占用监控
+
+- Added memory usage monitoring.
 
 ## v1.3.2 (2025-12-20)
-- 修复镜像删除问题
+
+- Fixed image deletion issues.
 
 ## v1.3.1 (2025-12-20)
-- 新增网络管理
-- 新增镜像构建
-- 新增 Docker 部署支持
-- 优化错误提示与响应式适配
+
+- Added network management, image building, Docker deployment support, and improved error handling and responsive layout.
 
 ## v1.3.0 (2025-12-18)
-- 新增国际化、终端、文件管理和容器配置管理
-- 优化深色模式和容器重建体验
-- 修复 Docker API 兼容性和内存更新问题
+
+- Added i18n, container terminal, file management, and container configuration management; improved dark mode, container recreation, Docker API compatibility, and memory metrics.
 
 ## v1.2.0 (2025-12-17)
-- 新增深色模式、移动端适配、分页和搜索优化
-- 新增容器创建功能
-- 重构 Compose 管理界面
+
+- Added dark mode, mobile responsiveness, pagination/search improvements, container creation, and a redesigned Compose UI.
 
 ## v1.1.0 (2025-12-16)
-- 支持单文件部署
-- 新增用户登录认证
-- 新增节点通信认证
-- 改进多节点管理能力
+
+- Added single-binary deployment, user login authentication, node authentication, and improved multi-node management.
 
 ## v1.0.0 (2025-11-16)
-- 初始版本发布
-- 支持容器管理、镜像管理、系统监控和多架构编译
+
+- Initial release with container management, image management, system monitoring, and multi-architecture builds.
