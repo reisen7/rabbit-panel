@@ -38,13 +38,11 @@ const nodes = useNodesStore()
 const toast = useToast()
 const { confirm } = useConfirm()
 
-const searchInput = ref('')
 const currentPageValue = ref(volumeStore.currentPage)
 const pageSizeValue = ref(volumeStore.pageSize)
 const showCreateDialog = ref(false)
 const pruneTarget = ref<{ id: string; name: string } | null>(null)
 
-watch(() => volumeStore.searchQuery, (val) => { searchInput.value = val })
 watch(() => volumeStore.currentPage, (val) => { currentPageValue.value = val })
 watch(() => volumeStore.pageSize, (val) => { pageSizeValue.value = val })
 
@@ -52,10 +50,6 @@ function formatDate(dateStr: string): string {
   if (!dateStr) return '-'
   const date = new Date(dateStr)
   return date.toLocaleString()
-}
-
-function handleSearch(value: string) {
-  volumeStore.setSearch(value)
 }
 
 function handleSortChange(prop: string, order: 'ascending' | 'descending') {
@@ -179,10 +173,10 @@ onMounted(() => {
       <div class="relative w-full sm:w-[300px]">
         <Search class="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
         <Input
-          v-model="searchInput"
+          :model-value="volumeStore.searchQuery"
           :placeholder="t('common.search')"
           class="pl-9 bg-background"
-          @input="handleSearch(searchInput)"
+          @update:model-value="(value) => volumeStore.setSearch(String(value ?? ''))"
         />
       </div>
     </div>

@@ -63,6 +63,8 @@ request.interceptors.response.use(
     return response
   },
   (error: AxiosError) => {
+    if (axios.isCancel(error)) return Promise.reject(error)
+
     const status = error.response?.status
     const data = error.response?.data
     const suppressErrorMessage = (error.config as InternalAxiosRequestConfig | undefined)?.suppressErrorMessage

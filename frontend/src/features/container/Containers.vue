@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref, onMounted, watch, computed, onUnmounted, reactive } from 'vue'
+import { ref, onMounted, watch, computed, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { Plus, RefreshCw, Search, Monitor, Trash2, Loader2 } from 'lucide-vue-next'
-import { useContainerStore, type ContainerState, type SortField } from './store'
+import { useContainerStore, type ContainerState, type SortField, type ContainerAction } from './store'
 import { useContainerCreateStore } from './createStore'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
@@ -10,10 +10,8 @@ import { reportPruneError } from '@/features/node/pruneError'
 import { useConfirm } from '@/composables/useConfirm'
 import { getTargetNodeId } from '@/features/node/targetNode'
 import { useNodesStore } from '@/features/node/store'
-import { useNodeRefresh } from '@/features/node/useNodeRefresh'
+import { useVisibleContainerStats } from './useVisibleContainerStats'
 import { formatBytes } from '@/utils/format'
-import { containerApi } from './api'
-import type { ContainerStats } from './types'
 import ContainerActions from './components/ContainerActions.vue'
 import CreateContainerDialog from './components/CreateContainerDialog.vue'
 import DockerRunDialog from './components/DockerRunDialog.vue'
@@ -50,8 +48,7 @@ const nodes = useNodesStore()
 const toast = useToast()
 const { confirm } = useConfirm()
 
-const containerStats = reactive<Record<string, ContainerStats | null>>({})
-const loadingStats = reactive<Record<string, boolean>>({})
+const { containerStats, loadingStats } = useVisibleContainerStats(containerStore)
 
 function formatMemory(bytes: number): string {
   if (bytes === 0) return '-'
@@ -63,44 +60,14 @@ function formatMemory(bytes: number): string {
 }
 
 function hasCpuStats(containerId: string): boolean {
-  const stats = containerStats[containerId]
+  const stats = containerStats.value[containerId]
   return !!stats && typeof stats.cpu_percent === 'number' && Number.isFinite(stats.cpu_percent)
 }
 
 function hasMemoryStats(containerId: string): boolean {
-  const stats = containerStats[containerId]
+  const stats = containerStats.value[containerId]
   return !!stats && typeof stats.memory_usage === 'number' && Number.isFinite(stats.memory_usage)
 }
-
-async function fetchContainerStats(containerId: string) {
-  if (loadingStats[containerId]) return
-  loadingStats[containerId] = true
-  try {
-    const stats = await containerApi.stats(containerId)
-    containerStats[containerId] = stats
-  } catch {
-    containerStats[containerId] = null
-  } finally {
-    loadingStats[containerId] = false
-  }
-}
-
-async function fetchAllRunningStats() {
-  const runningContainers = containerStore.containers.filter((c) => c.state === 'running')
-  const batchSize = 5
-  for (let i = 0; i < runningContainers.length; i += batchSize) {
-    const batch = runningContainers.slice(i, i + batchSize)
-    await Promise.all(batch.map((c) => fetchContainerStats(c.id)))
-  }
-}
-
-watch(
-  () => containerStore.containers,
-  () => {
-    fetchAllRunningStats()
-  },
-  { immediate: true }
-)
 
 const windowWidth = ref(window.innerWidth)
 const isMobile = computed(() => windowWidth.value < 768)
@@ -117,7 +84,6 @@ onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
 })
 
-const searchInput = ref('')
 const statusFilterValue = ref<ContainerState>(containerStore.statusFilter)
 const currentPageValue = ref(containerStore.currentPage)
 const pageSizeValue = ref(containerStore.pageSize)
@@ -134,14 +100,9 @@ const showConfigDialog = ref(false)
 const selectedContainerId = ref('')
 const selectedContainerName = ref('')
 
-watch(() => containerStore.searchQuery, (val) => { searchInput.value = val })
 watch(() => containerStore.statusFilter, (val) => { statusFilterValue.value = val })
 watch(() => containerStore.currentPage, (val) => { currentPageValue.value = val })
 watch(() => containerStore.pageSize, (val) => { pageSizeValue.value = val })
-
-function handleSearch(value: string) {
-  containerStore.setSearch(value)
-}
 
 function handleStatusFilter(value: ContainerState) {
   containerStore.setStatusFilter(value)
@@ -167,10 +128,9 @@ async function handleRefresh() {
   await containerStore.fetchContainers(true)
 }
 
-async function handleContainerAction(id: string, action: 'start' | 'stop' | 'restart' | 'remove') {
+async function handleContainerAction(id: string, action: ContainerAction) {
   try {
-    await containerStore.containerAction(id, action)
-    toast.success(t('common.success'))
+    if (await containerStore.performAction(id, action)) toast.success(t('common.success'))
   } catch {
     // Error is handled by request interceptor
   }
@@ -284,9 +244,8 @@ watch(
   }
 )
 
-useNodeRefresh(() => {
+watch(getTargetNodeId, () => {
   showConfigDialog.value = false
-  return containerStore.fetchContainers()
 })
 
 onMounted(async () => {
@@ -360,10 +319,10 @@ onMounted(async () => {
       <div class="relative w-full sm:w-[300px]">
         <Search class="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
         <Input
-          v-model="searchInput"
+          :model-value="containerStore.searchQuery"
           :placeholder="t('common.search')"
           class="pl-9 bg-background"
-          @input="handleSearch(searchInput)"
+          @update:model-value="(value) => containerStore.setSearch(String(value ?? ''))"
         />
       </div>
 

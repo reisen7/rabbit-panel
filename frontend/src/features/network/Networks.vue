@@ -38,20 +38,14 @@ const nodes = useNodesStore()
 const toast = useToast()
 const { confirm } = useConfirm()
 
-const searchInput = ref('')
 const currentPageValue = ref(networkStore.currentPage)
 const pageSizeValue = ref(networkStore.pageSize)
 const showCreateDialog = ref(false)
 const showDetailDialog = ref(false)
 const selectedNetworkId = ref('')
 
-watch(() => networkStore.searchQuery, (val) => { searchInput.value = val })
 watch(() => networkStore.currentPage, (val) => { currentPageValue.value = val })
 watch(() => networkStore.pageSize, (val) => { pageSizeValue.value = val })
-
-function handleSearch(value: string) {
-  networkStore.setSearch(value)
-}
 
 function handleSortChange(prop: string, order: 'ascending' | 'descending') {
   if (prop && order) {
@@ -179,10 +173,10 @@ onMounted(() => {
       <div class="relative w-full sm:w-[300px]">
         <Search class="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
         <Input
-          v-model="searchInput"
+          :model-value="networkStore.searchQuery"
           :placeholder="t('common.search')"
           class="pl-9 bg-background"
-          @input="handleSearch(searchInput)"
+          @update:model-value="(value) => networkStore.setSearch(String(value ?? ''))"
         />
       </div>
     </div>

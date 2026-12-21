@@ -1,5 +1,5 @@
-import request from '@/utils/request'
-import { handleUnauthorized } from '@/utils/request'
+import request, { getErrorMessage, handleUnauthorized } from '@/utils/request'
+import type { AxiosRequestConfig } from 'axios'
 import { targetNodeHeaders, withTargetNode, getTargetNodeId } from '@/features/node/targetNode'
 import { consumeSSEStream, isAbortError } from '@/utils/sse'
 import type {
@@ -28,9 +28,10 @@ export const containerApi = {
    * Get list of all containers
    * @returns Array of container info
    */
-  async list(refresh?: boolean): Promise<ContainerInfo[]> {
+  async list(refresh?: boolean, nodeId = getTargetNodeId()): Promise<ContainerInfo[]> {
     // 添加时间戳避免浏览器缓存
     const response = await request.get<ContainerInfo[]>('/containers', {
+      headers: { 'X-Target-Node': nodeId },
       params: { _t: Date.now(), ...(refresh ? { refresh: 'true' } : {}) }
     })
     return response.data
@@ -41,8 +42,10 @@ export const containerApi = {
    * @param containerId Container ID
    * @param action Action to perform
    */
-  async action(containerId: string, action: 'start' | 'stop' | 'restart' | 'remove'): Promise<void> {
-    await request.post('/containers/action', { container_id: containerId, action })
+  async action(containerId: string, action: 'start' | 'stop' | 'restart' | 'remove', nodeId = getTargetNodeId()): Promise<void> {
+    await request.post('/containers/action', { container_id: containerId, action }, {
+      headers: { 'X-Target-Node': nodeId },
+    })
   },
 
   async prune(): Promise<ContainerPruneResult> {
@@ -66,13 +69,14 @@ export const containerApi = {
   async createStream(
     data: CreateContainerRequest,
     onMessage: (entry: { type: string; message: string }) => void,
-    signal?: AbortSignal
+    signal: AbortSignal,
+    nodeId: string,
   ): Promise<{ container_id?: string }> {
     const response = await fetch('/api/containers/run/stream', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...targetNodeHeaders(),
+        'X-Target-Node': nodeId,
       },
       body: JSON.stringify(data),
       signal,
@@ -80,10 +84,19 @@ export const containerApi = {
 
     if (response.status === 401) {
       handleUnauthorized()
-      return {}
+      const err = new Error('HTTP 401') as Error & { handled?: boolean }
+      err.handled = true
+      throw err
     }
     if (!response.ok || !response.body) {
-      throw new Error(await response.text() || 'Request failed')
+      const body = await response.text()
+      let details: unknown = body
+      try {
+        details = JSON.parse(body)
+      } catch {
+        // Some proxies return plain text instead of the API error envelope.
+      }
+      throw new Error(getErrorMessage(details) || `HTTP ${response.status}`)
     }
 
     let containerId = ''
@@ -241,8 +254,9 @@ export const containerApi = {
    * @param containerId Container ID
    * @returns Container stats (CPU, memory, network, etc.)
    */
-  async stats(containerId: string): Promise<ContainerStats> {
+  async getStats(containerId: string, config: Pick<AxiosRequestConfig, 'signal' | 'headers'>): Promise<ContainerStats> {
     const response = await request.get<ContainerStats>('/containers/stats', {
+      ...config,
       params: { id: containerId },
     })
     return response.data

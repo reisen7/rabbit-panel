@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue'
 import { AlertTriangle, ArrowLeft, Folder, Loader2, TerminalSquare, Trash2, X, XCircle } from 'lucide-vue-next'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -68,7 +68,10 @@ const { t } = useI18n()
 
 const dialogVisible = computed({
   get: () => props.visible,
-  set: (value) => emit('update:visible', value),
+  set: (value) => {
+    if (!value) invalidateSession()
+    emit('update:visible', value)
+  },
 })
 
 // ---- 连接表单 ----
@@ -84,8 +87,13 @@ const credentials = ref<SshCredential[]>([])
 const selectedCredentialId = ref<string>('none')
 const deleteConfirmOpen = ref(false)
 const deleting = ref(false)
+let sessionSeq = 0
 let lastPayload: ConnectPayload | null = null
 let connectStatusTimer: ReturnType<typeof setTimeout> | null = null
+
+function isCurrentSession(seq: number): boolean {
+  return seq === sessionSeq && props.visible
+}
 
 const selectedCredential = computed(() =>
   credentials.value.find((c) => String(c.id) === selectedCredentialId.value) ?? null
@@ -106,12 +114,12 @@ function defaultHost(): string {
   return h
 }
 
-async function loadCredentials() {
-  if (!props.node) return
+async function loadCredentials(nodeId: string, seq: number) {
   try {
-    credentials.value = await sshApi.listCredentials(props.node.id)
+    const list = await sshApi.listCredentials(nodeId)
+    if (isCurrentSession(seq)) credentials.value = list
   } catch {
-    credentials.value = []
+    // The session started with an empty list; the interceptor reports the error.
   }
 }
 
@@ -129,17 +137,21 @@ function handleCredentialChange(value: unknown) {
 async function handleDeleteCredential() {
   const cred = selectedCredential.value
   if (!cred) return
+  const seq = sessionSeq
   deleting.value = true
   try {
     await sshApi.deleteCredential(cred.id)
+    if (!isCurrentSession(seq)) return
     credentials.value = credentials.value.filter((c) => c.id !== cred.id)
     selectedCredentialId.value = 'none'
     toast.success(t('ssh.credentialDeleted'))
   } catch {
     // request.ts 已弹错
   } finally {
-    deleting.value = false
-    deleteConfirmOpen.value = false
+    if (isCurrentSession(seq)) {
+      deleting.value = false
+      deleteConfirmOpen.value = false
+    }
   }
 }
 
@@ -190,13 +202,16 @@ const currentHostAddress = computed<HostAddress>(() => normalizeHostAddress(
 ))
 
 async function loadKnownHosts() {
+  const seq = sessionSeq
+  if (!isCurrentSession(seq)) return
   loadingKnownHosts.value = true
   try {
-    knownHosts.value = await sshApi.listKnownHosts()
+    const list = await sshApi.listKnownHosts()
+    if (isCurrentSession(seq)) knownHosts.value = list
   } catch {
     // Reported by the request interceptor.
   } finally {
-    loadingKnownHosts.value = false
+    if (isCurrentSession(seq)) loadingKnownHosts.value = false
   }
 }
 
@@ -214,10 +229,12 @@ async function resetHostKey() {
   const target = resetTarget.value
   if (!target || deletingHost.value) return
   const payload = lastPayload
+  const seq = sessionSeq
   deletingHost.value = true
   try {
     await sshApi.deleteKnownHost(target.address.host, target.address.port)
-    if (props.visible && payload === lastPayload) {
+    if (!isCurrentSession(seq)) return
+    if (payload === lastPayload) {
       if (target.retry === 'terminal') reconnect()
       if (target.retry === 'files') {
         sftpMismatch.value = null
@@ -225,12 +242,14 @@ async function resetHostKey() {
         await fileExplorer.value?.fetchFiles()
       }
     }
-    await loadKnownHosts()
+    if (isCurrentSession(seq)) await loadKnownHosts()
   } catch {
     // Reported by the request interceptor.
   } finally {
-    deletingHost.value = false
-    resetConfirmOpen.value = false
+    if (isCurrentSession(seq)) {
+      deletingHost.value = false
+      resetConfirmOpen.value = false
+    }
   }
 }
 
@@ -398,7 +417,9 @@ function openSocket(payload: ConnectPayload) {
 }
 
 async function handleConnect() {
-  if (!canConnect.value || connecting.value) return
+  const seq = sessionSeq
+  if (!isCurrentSession(seq) || view.value !== 'form' || !canConnect.value || connecting.value) return
+  const payload = buildPayload(80, 24)
   connecting.value = true
   try {
     // 需要保存凭证时先落库（不影响本次连接，仍用表单里的密码直连）
@@ -411,6 +432,7 @@ async function handleConnect() {
           username: username.value.trim(),
           password: password.value,
         })
+        if (!isCurrentSession(seq)) return
         const idx = credentials.value.findIndex((c) => c.id === saved.id)
         if (idx >= 0) {
           credentials.value[idx] = saved
@@ -422,16 +444,18 @@ async function handleConnect() {
         // 保存失败不阻断连接，request.ts 已提示
       }
     }
+    if (!isCurrentSession(seq)) return
     view.value = 'terminal'
     await nextTick()
+    if (!isCurrentSession(seq)) return
     if (!terminal) initTerminal()
     fitAddon?.fit()
     const cols = terminal?.cols ?? 80
     const rows = terminal?.rows ?? 24
-    lastPayload = buildPayload(cols, rows)
+    lastPayload = { ...payload, cols, rows }
     openSocket(lastPayload)
   } finally {
-    connecting.value = false
+    if (isCurrentSession(seq)) connecting.value = false
   }
 }
 
@@ -452,9 +476,10 @@ function disconnect() {
 }
 
 function reconnect() {
+  if (view.value !== 'terminal' || !lastPayload) return
   disconnect()
   terminal?.clear()
-  if (lastPayload) openSocket(lastPayload)
+  openSocket(lastPayload)
 }
 
 function backToForm() {
@@ -462,6 +487,7 @@ function backToForm() {
   // view 切回 form 会经 v-if 卸载 terminalRef DOM，必须同步销毁旧终端实例，
   // 否则下次重连时 if (!terminal) 跳过初始化，终端挂载在已脱离的旧节点上导致黑屏。
   disposeTerminal()
+  lastPayload = null
   view.value = 'form'
   terminalMismatch.value = null
   sftpMismatch.value = null
@@ -470,38 +496,39 @@ function backToForm() {
   errorMessage.value = ''
 }
 
-function cleanup() {
-  disconnect()
-  disposeTerminal()
-  connectionStatus.value = 'idle'
-  view.value = 'form'
-  terminalMismatch.value = null
-  sftpMismatch.value = null
-  activeTab.value = 'terminal'
+function invalidateSession() {
+  sessionSeq++
+  backToForm()
   lastPayload = null
+  connecting.value = false
+  credentials.value = []
+  selectedCredentialId.value = 'none'
+  password.value = ''
+  saveCredential.value = false
+  deleteConfirmOpen.value = false
+  deleting.value = false
+  knownHosts.value = []
+  knownHostsOpen.value = false
+  loadingKnownHosts.value = false
+  deletingHost.value = false
+  resetTarget.value = undefined
+  resetConfirmOpen.value = false
 }
 
 watch(
-  () => props.visible,
-  (val) => {
-    if (val) {
-      view.value = 'form'
-      selectedCredentialId.value = 'none'
-      knownHostsOpen.value = false
-      host.value = defaultHost()
-      port.value = 22
-      username.value = 'root'
-      password.value = ''
-      saveCredential.value = false
-      loadCredentials()
-    } else {
-      cleanup()
-    }
+  [() => props.visible, () => props.node?.id],
+  ([visible, nodeId]) => {
+    invalidateSession()
+    if (!visible) return
+    host.value = defaultHost()
+    port.value = 22
+    username.value = 'root'
+    if (nodeId) void loadCredentials(nodeId, sessionSeq)
   },
-  { immediate: true }
+  { immediate: true, flush: 'sync' },
 )
 
-onUnmounted(cleanup)
+onBeforeUnmount(invalidateSession)
 </script>
 
 <template>

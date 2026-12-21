@@ -9,9 +9,9 @@ const { t } = useI18n()
 const router = useRouter()
 const store = useContainerCreateStore()
 
-function handleCardClick() {
-  router.push({ name: 'containers' })
-  store.restore()
+async function handleCardClick() {
+  await router.push({ name: 'containers' })
+  if (router.currentRoute.value.name === 'containers' && store.minimized) store.restore()
 }
 
 function handleClose() {
@@ -19,7 +19,7 @@ function handleClose() {
     store.cancel()
     return
   }
-  store.dismiss()
+  store.reset()
 }
 </script>
 
@@ -41,10 +41,13 @@ function handleClose() {
       <div class="flex items-center justify-between gap-3 mb-1.5 text-sm">
         <strong>{{ t('container.create') }}</strong>
         <span class="text-xs text-muted-foreground">
-          {{ store.isStreaming ? t('container.building') : t('common.refresh') }}
+          {{ store.isStreaming ? t('container.building') : store.status === 'error' ? t('container.createFailed') : '' }}
         </span>
       </div>
-      <div class="text-xs text-muted-foreground truncate font-mono">{{ store.latestLogLine }}</div>
+      <div class="mb-1 text-xs text-muted-foreground">{{ t('container.createTarget', { node: store.targetNodeName }) }}</div>
+      <div class="truncate font-mono text-xs" :class="store.errorMessage ? 'text-destructive' : 'text-muted-foreground'">
+        {{ store.errorMessage || store.latestLogLine }}
+      </div>
     </div>
   </transition>
 </template>

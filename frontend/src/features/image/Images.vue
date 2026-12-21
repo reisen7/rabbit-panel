@@ -13,7 +13,6 @@ import type { ImagePruneRequest } from './types'
 import BuildImageDialog from './components/BuildImageDialog.vue'
 import PruneImageDialog from './components/PruneImageDialog.vue'
 import CreateContainerDialog from '@/features/container/components/CreateContainerDialog.vue'
-import { useContainerCreateStore } from '@/features/container/createStore'
 import { runnableImageRef } from './imageRun'
 import DataPagination from '@/components/common/DataPagination.vue'
 import LoadingOverlay from '@/components/common/LoadingOverlay.vue'
@@ -41,22 +40,15 @@ const nodes = useNodesStore()
 const toast = useToast()
 const { confirm } = useConfirm()
 
-const searchInput = ref('')
 const currentPageValue = ref(imageStore.currentPage)
 const pageSizeValue = ref(imageStore.pageSize)
 const showBuildDialog = ref(false)
 const showRunDialog = ref(false)
 const runImage = ref('')
 const pruneTarget = ref<{ id: string; name: string } | null>(null)
-const containerCreateStore = useContainerCreateStore()
 
-watch(() => imageStore.searchQuery, (val) => { searchInput.value = val })
 watch(() => imageStore.currentPage, (val) => { currentPageValue.value = val })
 watch(() => imageStore.pageSize, (val) => { pageSizeValue.value = val })
-
-function handleSearch(value: string) {
-  imageStore.setSearch(value)
-}
 
 function handleSortChange(prop: string, order: 'ascending' | 'descending') {
   if (prop && order) {
@@ -114,14 +106,6 @@ function handleContainerCreated() {
   imageStore.fetchImages(true)
 }
 
-// 最小化的创建任务恢复时在本页面也要能弹出对话框
-watch(
-  () => containerCreateStore.restorePending,
-  (pending) => {
-    if (pending) showRunDialog.value = true
-  }
-)
-
 async function openPruneDialog() {
   if (imageStore.loading || imageStore.pruning) return
   const id = getTargetNodeId()
@@ -155,15 +139,11 @@ async function handlePrune(scope: ImagePruneRequest) {
 
 watch(getTargetNodeId, () => {
   showBuildDialog.value = false
-  showRunDialog.value = false
   pruneTarget.value = null
   void imageStore.fetchImages()
 })
 
 onMounted(() => {
-  if (containerCreateStore.restorePending) {
-    showRunDialog.value = true
-  }
   imageStore.fetchImages()
 })
 </script>
@@ -199,10 +179,10 @@ onMounted(() => {
       <div class="relative w-full sm:w-[300px]">
         <Search class="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
         <Input
-          v-model="searchInput"
+          :model-value="imageStore.searchQuery"
           :placeholder="t('common.search')"
           class="pl-9 bg-background"
-          @input="handleSearch(searchInput)"
+          @update:model-value="(value) => imageStore.setSearch(String(value ?? ''))"
         />
       </div>
     </div>

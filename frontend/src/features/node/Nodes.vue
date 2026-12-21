@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, watch } from 'vue'
+import { ref, onMounted, onUnmounted, watch } from 'vue'
 import { AlertTriangle, CheckCircle2, Monitor, RefreshCw, Search, TerminalSquare, Trash2, XCircle } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 import { useNodesStore } from './store'
@@ -43,15 +43,9 @@ import {
 const { t } = useI18n()
 const nodesStore = useNodesStore()
 
-const searchInput = ref('')
 const statusFilterValue = ref<'all' | 'online' | 'offline'>('all')
 
-watch(() => nodesStore.searchQuery, (val) => { searchInput.value = val })
 watch(() => nodesStore.statusFilter, (val) => { statusFilterValue.value = val })
-
-function handleSearch(value: string) {
-  nodesStore.setSearch(value)
-}
 
 function handleStatusFilterChange(value: unknown) {
   nodesStore.setStatusFilter(value as 'all' | 'online' | 'offline')
@@ -137,6 +131,8 @@ function formatLastSeen(lastSeen: string): string {
 onMounted(() => {
   nodesStore.startPolling()
 })
+
+onUnmounted(() => nodesStore.stopPolling())
 </script>
 
 <template>
@@ -202,10 +198,10 @@ onMounted(() => {
       <div class="relative w-full sm:w-[300px]">
         <Search class="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
         <Input
-          v-model="searchInput"
+          :model-value="nodesStore.searchQuery"
           :placeholder="t('node.searchPlaceholder')"
           class="pl-9 bg-background"
-          @input="handleSearch(searchInput)"
+          @update:model-value="(value) => nodesStore.setSearch(String(value ?? ''))"
         />
       </div>
 

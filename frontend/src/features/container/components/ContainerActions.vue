@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed } from 'vue'
 import {
   ChevronDown,
   FileText,
@@ -14,7 +14,8 @@ import {
 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useConfirm } from '@/composables/useConfirm'
-import { useContainerStore } from '../store'
+import { useContainerStore, type ContainerAction } from '../store'
+import { getTargetNodeId } from '@/features/node/targetNode'
 import type { ContainerInfo } from '../types'
 import { Button } from '@/components/ui/button'
 import {
@@ -46,30 +47,24 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  action: [id: string, action: 'start' | 'stop' | 'restart' | 'remove']
+  action: [id: string, action: ContainerAction]
   logs: [id: string, name: string]
   terminal: [id: string, name: string]
   files: [id: string, name: string]
   config: [id: string, name: string]
 }>()
 
-const actionLoading = ref<string | null>(null)
+const actionLoading = computed(() => containerStore.getContainerAction(props.container.id))
+const busy = computed(() => actionLoading.value !== undefined)
 
-watch(
-  () => containerStore.actionInProgress,
-  (inProgress) => {
-    if (!inProgress) {
-      actionLoading.value = null
-    }
-  }
-)
-
-function handleAction(action: 'start' | 'stop' | 'restart' | 'remove') {
-  actionLoading.value = action
-  emit('action', props.container.id, action)
+function handleAction(action: ContainerAction) {
+  if (!busy.value) emit('action', props.container.id, action)
 }
 
 async function confirmRemove() {
+  if (busy.value) return
+  const nodeId = getTargetNodeId()
+  const containerId = props.container.id
   const ok = await confirm({
     title: t('common.warning'),
     description: t('container.confirmRemove'),
@@ -77,12 +72,13 @@ async function confirmRemove() {
     cancelText: t('common.cancel'),
     destructive: true,
   })
-  if (ok) {
+  if (ok && nodeId === getTargetNodeId() && containerId === props.container.id) {
     handleAction('remove')
   }
 }
 
 async function handleCommand(command: string) {
+  if (busy.value) return
   if (command === 'remove') {
     await confirmRemove()
     return
@@ -138,37 +134,37 @@ function handleOpenConfig() {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" class="w-44">
-          <DropdownMenuItem v-if="container.state !== 'running'" @click="handleCommand('start')">
+          <DropdownMenuItem v-if="container.state !== 'running'" :disabled="busy" @select="handleCommand('start')">
             <Play />
             {{ t('container.start') }}
           </DropdownMenuItem>
-          <DropdownMenuItem v-if="container.state === 'running'" @click="handleCommand('stop')">
+          <DropdownMenuItem v-if="container.state === 'running'" :disabled="busy" @select="handleCommand('stop')">
             <Square />
             {{ t('container.stop') }}
           </DropdownMenuItem>
-          <DropdownMenuItem @click="handleCommand('restart')">
+          <DropdownMenuItem :disabled="busy" @select="handleCommand('restart')">
             <RotateCw />
             {{ t('container.restart') }}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem @click="handleCommand('logs')">
+          <DropdownMenuItem :disabled="busy" @select="handleCommand('logs')">
             <FileText />
             {{ t('container.logs') }}
           </DropdownMenuItem>
-          <DropdownMenuItem v-if="container.state === 'running'" @click="handleCommand('terminal')">
+          <DropdownMenuItem v-if="container.state === 'running'" :disabled="busy" @select="handleCommand('terminal')">
             <Terminal />
             {{ t('container.terminal') }}
           </DropdownMenuItem>
-          <DropdownMenuItem v-if="container.state === 'running'" @click="handleCommand('files')">
+          <DropdownMenuItem v-if="container.state === 'running'" :disabled="busy" @select="handleCommand('files')">
             <FolderOpen />
             {{ t('container.files') }}
           </DropdownMenuItem>
-          <DropdownMenuItem @click="handleCommand('config')">
+          <DropdownMenuItem :disabled="busy" @select="handleCommand('config')">
             <Settings />
             {{ t('container.config') }}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem class="text-destructive focus:text-destructive" @click="handleCommand('remove')">
+          <DropdownMenuItem class="text-destructive focus:text-destructive" :disabled="busy" @select="handleCommand('remove')">
             <Trash2 />
             {{ t('common.delete') }}
           </DropdownMenuItem>
@@ -184,7 +180,7 @@ function handleOpenConfig() {
                 variant="ghost"
                 size="icon"
                 class="rounded-none rounded-l-md text-emerald-600 dark:text-emerald-400"
-                :disabled="container.state === 'running' || containerStore.actionInProgress"
+                :disabled="container.state === 'running' || busy"
                 @click="handleAction('start')"
               >
                 <Loader2 v-if="actionLoading === 'start'" class="animate-spin" />
@@ -202,7 +198,7 @@ function handleOpenConfig() {
                 variant="ghost"
                 size="icon"
                 class="rounded-none text-amber-600 dark:text-amber-400"
-                :disabled="container.state !== 'running' || containerStore.actionInProgress"
+                :disabled="container.state !== 'running' || busy"
                 @click="handleAction('stop')"
               >
                 <Loader2 v-if="actionLoading === 'stop'" class="animate-spin" />
@@ -220,7 +216,7 @@ function handleOpenConfig() {
                 variant="ghost"
                 size="icon"
                 class="rounded-none"
-                :disabled="containerStore.actionInProgress"
+                :disabled="busy"
                 @click="handleAction('restart')"
               >
                 <Loader2 v-if="actionLoading === 'restart'" class="animate-spin" />
@@ -233,7 +229,7 @@ function handleOpenConfig() {
 
         <Tooltip>
           <TooltipTrigger as-child>
-            <Button variant="ghost" size="icon" class="rounded-none" @click="handleViewLogs">
+            <Button variant="ghost" size="icon" class="rounded-none" :disabled="busy" @click="handleViewLogs">
               <FileText />
             </Button>
           </TooltipTrigger>
@@ -247,7 +243,7 @@ function handleOpenConfig() {
                 variant="ghost"
                 size="icon"
                 class="rounded-none"
-                :disabled="container.state !== 'running'"
+                :disabled="container.state !== 'running' || busy"
                 @click="handleOpenTerminal"
               >
                 <Terminal />
@@ -264,7 +260,7 @@ function handleOpenConfig() {
                 variant="ghost"
                 size="icon"
                 class="rounded-none"
-                :disabled="container.state !== 'running'"
+                :disabled="container.state !== 'running' || busy"
                 @click="handleOpenFiles"
               >
                 <FolderOpen />
@@ -276,7 +272,7 @@ function handleOpenConfig() {
 
         <Tooltip>
           <TooltipTrigger as-child>
-            <Button variant="ghost" size="icon" class="rounded-none" @click="handleOpenConfig">
+            <Button variant="ghost" size="icon" class="rounded-none" :disabled="busy" @click="handleOpenConfig">
               <Settings />
             </Button>
           </TooltipTrigger>
@@ -290,7 +286,7 @@ function handleOpenConfig() {
                 variant="ghost"
                 size="icon"
                 class="rounded-none rounded-r-md text-destructive hover:text-destructive"
-                :disabled="containerStore.actionInProgress"
+                :disabled="busy"
                 @click="confirmRemove"
               >
                 <Loader2 v-if="actionLoading === 'remove'" class="animate-spin" />

@@ -5,6 +5,7 @@ import { containerApi } from './api'
 import type { ContainerInfo, ContainerPruneResult } from './types'
 import { getSavedPageSize, savePageSize } from '@/utils/pagination'
 
+export type ContainerAction = 'start' | 'stop' | 'restart' | 'remove'
 export type ContainerState = 'all' | 'running' | 'exited' | 'paused' | 'created' | 'dead'
 export type SortField = 'id' | 'name' | 'image' | 'state' | 'created'
 export type SortOrder = 'asc' | 'desc'
@@ -17,9 +18,19 @@ const PAGE_SIZE_STORAGE_KEY = 'rabbit-page-size-containers'
 export const useContainerStore = defineStore('containers', () => {
   // State
   const containers = ref<ContainerInfo[]>([])
+  const containersNodeId = ref<string | null>(null)
   const loading = ref(false)
   const error = ref<string | null>(null)
-  const actionInProgress = ref(false) // 防止并发操作
+  const busyActions = ref(new Map<string, ContainerAction>())
+  const actionInProgress = computed(() => busyActions.value.size > 0)
+
+  function actionKey(nodeId: string, containerId: string): string {
+    return JSON.stringify([nodeId, containerId])
+  }
+
+  function getContainerAction(containerId: string): ContainerAction | undefined {
+    return busyActions.value.get(actionKey(getTargetNodeId(), containerId))
+  }
   
   // Search and filter state
   const searchQuery = ref('')
@@ -130,6 +141,7 @@ export const useContainerStore = defineStore('containers', () => {
     nodeGeneration++
     listVersion++
     loading.value = false
+    containersNodeId.value = null
     containers.value = []
     currentPage.value = 1
     error.value = null
@@ -137,11 +149,15 @@ export const useContainerStore = defineStore('containers', () => {
 
   async function fetchContainers(refresh?: boolean): Promise<void> {
     const version = ++listVersion
+    const nodeId = getTargetNodeId()
     try {
       loading.value = true
       error.value = null
-      const data = await containerApi.list(refresh)
-      if (version === listVersion) containers.value = data
+      const data = await containerApi.list(refresh, nodeId)
+      if (version === listVersion && nodeId === getTargetNodeId()) {
+        containers.value = data
+        containersNodeId.value = nodeId
+      }
     } catch (e) {
       if (version !== listVersion) return
       error.value = e instanceof Error ? e.message : 'Failed to fetch containers'
@@ -155,22 +171,18 @@ export const useContainerStore = defineStore('containers', () => {
    * @param id Container ID
    * @param action Action to perform
    */
-  async function containerAction(
-    id: string,
-    action: 'start' | 'stop' | 'restart' | 'remove'
-  ): Promise<void> {
-    // 防止并发操作
-    if (actionInProgress.value) {
-      return
-    }
-    
+  async function performAction(id: string, action: ContainerAction): Promise<boolean> {
+    const nodeId = getTargetNodeId()
+    const key = actionKey(nodeId, id)
+    if (busyActions.value.has(key)) return false
+
+    busyActions.value.set(key, action)
     try {
-      actionInProgress.value = true
-      await containerApi.action(id, action)
-      // Refresh list after action
-      await fetchContainers()
+      await containerApi.action(id, action, nodeId)
+      if (nodeId === getTargetNodeId()) await fetchContainers()
+      return true
     } finally {
-      actionInProgress.value = false
+      busyActions.value.delete(key)
     }
   }
 
@@ -258,6 +270,7 @@ export const useContainerStore = defineStore('containers', () => {
   return {
     // State
     containers,
+    containersNodeId,
     loading,
     error,
     actionInProgress,
@@ -277,7 +290,8 @@ export const useContainerStore = defineStore('containers', () => {
     // Actions
     prepareNodeSwitch,
     fetchContainers,
-    containerAction,
+    performAction,
+    getContainerAction,
     pruneContainers,
     setSearch,
     setStatusFilter,

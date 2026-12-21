@@ -4,6 +4,8 @@ import { authApi } from './api'
 import type { LoginRequest } from './types'
 import { useUpdateStore } from '@/features/update/store'
 
+type LogoutResult = { ok: true } | { ok: false; error: unknown }
+
 /**
  * Authentication store
  *
@@ -38,14 +40,15 @@ export const useAuthStore = defineStore('auth', () => {
    * Logout current user
    * Clears local state and server session
    */
-  async function logout(): Promise<void> {
+  async function logout(): Promise<LogoutResult> {
     try {
       await authApi.logout()
-    } catch {
-      // Ignore logout errors, still clear local state
-    } finally {
-      clearSession()
+    } catch (error) {
+      const status = (error as { response?: { status?: number } })?.response?.status
+      if (status !== 401) return { ok: false, error }
     }
+    clearSession()
+    return { ok: true }
   }
 
   /**

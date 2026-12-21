@@ -23,7 +23,7 @@ export const authApi = {
    * Clears server-side session
    */
   async logout(): Promise<void> {
-    await request.post('/auth/logout')
+    await request.post('/auth/logout', undefined, { suppressErrorMessage: true })
   },
 
   /**

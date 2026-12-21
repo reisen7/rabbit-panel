@@ -154,7 +154,12 @@ async function handleLogout() {
     cancelText: t('common.cancel'),
   })
   if (!ok) return
-  await authStore.logout()
+  const result = await authStore.logout()
+  if (!result.ok) {
+    toast.error(t('auth.logoutFailed'))
+    return
+  }
+  nodesStore.stopPolling(true)
   toast.success(t('auth.logoutSuccess'))
   router.push('/login')
 }
@@ -208,7 +213,8 @@ watch(
     volumeStore.prepareNodeSwitch()
     composeStore.prepareNodeSwitch()
     registryStore.prepareNodeSwitch()
-    containerStore.fetchContainers()
+    // Own the node-switch refresh even when the container page is not mounted.
+    void containerStore.fetchContainers()
     networkStore.fetchNetworks()
     volumeStore.fetchVolumes()
     composeStore.fetchProjects()

@@ -22,6 +22,7 @@ const statusText = computed(() => {
   switch (qr.value?.status) {
     case 'scanned':
       return t('agent.wechat.scanned')
+    case 'confirmed':
     case 'linked':
       return t('agent.wechat.linked')
     case 'expired':
@@ -30,6 +31,8 @@ const statusText = computed(() => {
       return t('agent.wechat.blocked')
     case 'verify':
       return t('agent.wechat.verify')
+    case 'failed':
+    case 'cancelled':
     case 'error':
       return qr.value.message || t('agent.wechat.failed')
     default:

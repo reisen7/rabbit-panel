@@ -2,11 +2,15 @@
 import { ref, reactive, computed, watch, nextTick } from 'vue'
 import { Loader2, Plus, Trash2 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
-import { useContainerCreateStore } from '../createStore'
+import { useContainerCreateStore, type ContainerCreateForm } from '../createStore'
+import { prepareContainerCreate } from '../createForm'
+import { getTargetNodeId } from '@/features/node/targetNode'
+import { useNodesStore } from '@/features/node/store'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -23,6 +27,12 @@ import {
 
 const { t } = useI18n()
 const store = useContainerCreateStore()
+const nodes = useNodesStore()
+const targetChanged = computed(() => store.targetNodeId !== null && store.targetNodeId !== getTargetNodeId())
+const selectedNodeName = computed(() => {
+  const id = getTargetNodeId()
+  return nodes.getNodeById(id || nodes.currentNodeId)?.name || id || t('node.master')
+})
 
 const props = defineProps<{
   visible: boolean
@@ -46,34 +56,9 @@ const dialogVisible = computed({
 })
 
 const logPanelRef = ref<HTMLElement | null>(null)
-const imageError = ref('')
+const validationError = ref('')
 
-interface PortMapping {
-  host: string
-  container: string
-}
-
-interface VolumeMapping {
-  host: string
-  container: string
-}
-
-interface EnvVar {
-  key: string
-  value: string
-}
-
-interface FormData {
-  image: string
-  name: string
-  restart: string
-  network: string
-  ports: PortMapping[]
-  volumes: VolumeMapping[]
-  envs: EnvVar[]
-}
-
-const initialForm = (): FormData => ({
+const initialForm = (): ContainerCreateForm => ({
   image: '',
   name: '',
   restart: 'no',
@@ -83,43 +68,25 @@ const initialForm = (): FormData => ({
   envs: [],
 })
 
-const form = reactive<FormData>(initialForm())
+const form = reactive<ContainerCreateForm>(initialForm())
 
-watch(
-  () => props.visible,
-  (val) => {
-    if (val) {
-      if (store.consumeRestore()) {
-        if (store.lastForm) {
-          Object.assign(form, store.lastForm)
-        }
-        imageError.value = ''
-        return
-      }
-      if (!store.loading && !store.isStreaming) {
-        store.reset()
-        Object.assign(form, initialForm())
-        const prefill = store.consumePrefill()
-        if (prefill) {
-          Object.assign(form, prefill)
-        } else {
-          form.image = props.initialImage ?? ''
-        }
-        imageError.value = ''
-      } else {
-        // 任务进行中打开的对话框不能覆盖表单，丢弃预填避免下次误用
-        store.consumePrefill()
-      }
-    }
+watch(() => props.visible, (visible) => {
+  if (!visible) return
+  validationError.value = ''
+  if (store.minimized) store.restore()
+  if (store.consumeRestore() || store.loading) {
+    if (store.lastForm) Object.assign(form, JSON.parse(JSON.stringify(store.lastForm)))
+    store.consumePrefill()
+    return
   }
-)
+  store.reset()
+  store.bindTargetNode()
+  Object.assign(form, store.consumePrefill() ?? { ...initialForm(), image: props.initialImage ?? '' })
+}, { immediate: true })
 
-watch(
-  () => store.createdSignal,
-  () => {
-    emit('created')
-  }
-)
+watch(() => store.createdSignal, () => {
+  if (store.targetNodeId === getTargetNodeId()) emit('created')
+})
 
 watch(
   () => store.streamLogs,
@@ -174,25 +141,13 @@ function handleClose() {
 }
 
 function handleSubmit() {
-  if (!form.image.trim()) {
-    imageError.value = `${t('container.image')} is required`
+  const result = prepareContainerCreate(form)
+  if ('error' in result) {
+    validationError.value = t('container.' + result.error)
     return
   }
-  imageError.value = ''
-
-  const ports = form.ports.filter((p) => p.host && p.container)
-  const volumes = form.volumes.filter((v) => v.host && v.container)
-  const envs = form.envs.filter((e) => e.key)
-
-  store.start(form, {
-    image: form.image.trim(),
-    name: form.name.trim(),
-    restart: form.restart,
-    network: form.network.trim(),
-    ports,
-    volumes,
-    env: envs,
-  })
+  validationError.value = ''
+  void store.start(form, result.payload)
 }
 </script>
 
@@ -204,6 +159,10 @@ function handleSubmit() {
     >
       <DialogHeader>
         <DialogTitle>{{ t('container.create') }}</DialogTitle>
+        <DialogDescription>{{ t('container.createTarget', { node: store.targetNodeName }) }}</DialogDescription>
+        <p v-if="targetChanged" role="status" class="text-sm text-amber-700 dark:text-amber-400">
+          {{ t('container.createTargetChanged', { current: selectedNodeName, target: store.targetNodeName }) }}
+        </p>
       </DialogHeader>
 
       <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_400px] gap-5 flex-1 min-h-0 overflow-y-auto pr-1">
@@ -217,9 +176,7 @@ function handleSubmit() {
                 id="create-img"
                 v-model="form.image"
                 placeholder="nginx:latest"
-                @input="imageError = ''"
               />
-              <p v-if="imageError" class="text-xs text-destructive">{{ imageError }}</p>
             </div>
 
             <div class="space-y-1.5">
@@ -352,6 +309,7 @@ function handleSubmit() {
         </div>
       </div>
 
+      <p v-if="validationError" role="alert" class="text-sm text-destructive">{{ validationError }}</p>
       <DialogFooter class="gap-2 pt-2">
         <template v-if="store.loading || store.isStreaming">
           <Button variant="outline" @click="handleMinimize">{{ t('update.minimize') }}</Button>
@@ -360,7 +318,7 @@ function handleSubmit() {
         <Button v-else variant="outline" @click="handleClose">{{ t('common.close') }}</Button>
         <Button :disabled="store.loading" @click="handleSubmit">
           <Loader2 v-if="store.loading" class="animate-spin" />
-          {{ t('common.confirm') }}
+          {{ targetChanged ? t('container.createOnNode', { node: store.targetNodeName }) : t('common.confirm') }}
         </Button>
       </DialogFooter>
     </DialogContent>
