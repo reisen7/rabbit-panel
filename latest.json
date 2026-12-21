@@ -1,0 +1,30 @@
+{
+  "version": "v2.3.12",
+  "version_number": "2.3.12",
+  "release_url": "https://github.com/reisen7/rabbit-panel/releases/tag/v2.3.12",
+  "release_name": "v2.3.12",
+  "release_notes": "**Full Changelog**: https://github.com/reisen7/rabbit-panel/compare/v2.3.11...v2.3.12",
+  "published_at": "2026-12-21T15:10:28Z",
+  "docker_image": "reisen7/rabbit-panel",
+  "docker_tag": "latest",
+  "docker_tags": [
+    "v2.3.12",
+    "2.3.12",
+    "latest"
+  ],
+  "assets": {
+    "linux-amd64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.12/rabbit-panel-linux-amd64-v2.3.12",
+    "linux-arm64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.12/rabbit-panel-linux-arm64-v2.3.12",
+    "linux-armv7": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.12/rabbit-panel-linux-armv7-v2.3.12",
+    "windows-amd64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.12/rabbit-panel-windows-amd64-v2.3.12.exe",
+    "windows-arm64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.12/rabbit-panel-windows-arm64-v2.3.12.exe",
+    "sha256sums": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.12/sha256sums.txt"
+  },
+  "sha256": {
+    "linux-amd64": "f2a0717417d0e236d4f6c74106ae9dd66cd1dc24ffafdd29353bc78ad4ccc355",
+    "linux-arm64": "6cce293ec9fac06eb2352e80d565d4fb515be8eb95fbe2e29eab48df137ae9cc",
+    "linux-armv7": "d43de52cc9b4f2940167ed88c25306a34b3a8d7475434edef92cab26a84ad735",
+    "windows-amd64": "80443141996e7144e8fe3a041f1731cc1b78172567f6be57a29f20fed7af0f66",
+    "windows-arm64": "e529e23d33689b499218a9fc25a8b27eaf8f29b39340a4eb609c2bb2a7792197"
+  }
+}
