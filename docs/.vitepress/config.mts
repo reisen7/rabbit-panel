@@ -57,7 +57,7 @@ export default defineConfig({
           { text: '多节点集群', link: '/guide/multi-node' },
           { text: 'AI 与告警', link: '/guide/ai-agent' },
           { text: '环境变量', link: '/reference/env' },
-          { text: '更新日志', link: '/guide/changelog' },
+          { text: '更新日志', link: 'https://github.com/reisen7/rabbit-panel/releases' },
           { text: 'Docker Hub', link: 'https://hub.docker.com/r/reisen7/rabbit-panel' },
         ],
         sidebar: {
@@ -82,7 +82,7 @@ export default defineConfig({
               items: [
                 { text: '环境变量参考', link: '/reference/env' },
                 { text: '常见问题', link: '/guide/faq' },
-                { text: '更新日志', link: '/guide/changelog' },
+                { text: '更新日志', link: 'https://github.com/reisen7/rabbit-panel/releases' },
               ],
             },
           ],
@@ -123,7 +123,7 @@ export default defineConfig({
           { text: 'Multi-Node', link: '/en/guide/multi-node' },
           { text: 'AI & Alerts', link: '/en/guide/ai-agent' },
           { text: 'Env Reference', link: '/en/reference/env' },
-          { text: 'Changelog', link: '/en/guide/changelog' },
+          { text: 'Changelog', link: 'https://github.com/reisen7/rabbit-panel/releases' },
           { text: 'Docker Hub', link: 'https://hub.docker.com/r/reisen7/rabbit-panel' },
         ],
         sidebar: {
@@ -148,7 +148,7 @@ export default defineConfig({
               items: [
                 { text: 'Environment Variables', link: '/en/reference/env' },
                 { text: 'FAQ', link: '/en/guide/faq' },
-                { text: 'Changelog', link: '/en/guide/changelog' },
+                { text: 'Changelog', link: 'https://github.com/reisen7/rabbit-panel/releases' },
               ],
             },
           ],
