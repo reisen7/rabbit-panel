@@ -108,13 +108,13 @@ func (s *Service) workerLoop(ctx context.Context, masterURL, nodeName, advertise
 		addr = WithNodeScheme(addr, scheme)
 
 		// 每周期仅采集一次本地指标，避免 register + heartbeat 双重采集与双倍 HTTP 请求。
-		cpu, mem, disk, containers := s.localStats(ctx)
+		stats := s.localStats(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 
 		if registered {
-			if err := s.heartbeatToMaster(ctx, client, masterURL, cpu, mem, disk, containers); err == nil {
+			if err := s.heartbeatToMaster(ctx, client, masterURL, stats); err == nil {
 				return
 			} else if ctx.Err() != nil {
 				return
@@ -125,7 +125,7 @@ func (s *Service) workerLoop(ctx context.Context, masterURL, nodeName, advertise
 			}
 		}
 
-		if err := s.registerWithMaster(ctx, client, masterURL, nodeName, addr, cpu, mem, disk, containers); err != nil {
+		if err := s.registerWithMaster(ctx, client, masterURL, nodeName, addr, stats); err != nil {
 			if ctx.Err() == nil {
 				log.Printf("Worker 注册失败: %v", err)
 			}
@@ -216,43 +216,52 @@ func masterDialAddr(masterURL string) (string, error) {
 	return host, nil
 }
 
-func (s *Service) registerWithMaster(ctx context.Context, client *http.Client, masterURL, nodeName, addr string, cpu, mem, disk float64, containers int) error {
+func (s *Service) registerWithMaster(ctx context.Context, client *http.Client, masterURL, nodeName, addr string, stats model.Heartbeat) error {
 	node := model.NodeInfo{
-		ID:         s.nodeID,
-		Name:       s.displayName(nodeName),
-		Address:    addr,
-		Mode:       model.ModeWorker,
-		CPU:        cpu,
-		Memory:     mem,
-		Disk:       disk,
-		Containers: containers,
-		Labels:     map[string]string{},
+		ID: s.nodeID, Name: s.displayName(nodeName), Address: addr, Mode: model.ModeWorker,
+		CPU: stats.CPU, Memory: stats.Memory, Disk: stats.Disk, Containers: stats.Containers,
+		DockerHealthy: stats.DockerHealthy, DockerError: stats.DockerError,
+		Labels: map[string]string{},
 	}
 	return s.postMaster(ctx, client, masterURL, "/api/nodes/register", node)
 }
 
-func (s *Service) heartbeatToMaster(ctx context.Context, client *http.Client, masterURL string, cpu, mem, disk float64, containers int) error {
-	body := map[string]interface{}{
-		"node_id":    s.nodeID,
-		"cpu":        cpu,
-		"memory":     mem,
-		"disk":       disk,
-		"containers": containers,
-	}
-	return s.postMaster(ctx, client, masterURL, "/api/nodes/heartbeat", body)
+func (s *Service) heartbeatToMaster(ctx context.Context, client *http.Client, masterURL string, stats model.Heartbeat) error {
+	return s.postMaster(ctx, client, masterURL, "/api/nodes/heartbeat", stats)
 }
 
-func (s *Service) localStats(ctx context.Context) (cpu, memory, disk float64, containers int) {
-	cpu, _ = tool.GetCPUUsage()
-	mem, _ := tool.GetMemoryUsage()
-	diskInfo, _ := tool.GetDiskUsage()
+func (s *Service) localStats(ctx context.Context) model.Heartbeat {
 	listCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	list, err := s.dockerRepo.ContainerList(listCtx, types.ContainerListOptions{All: true})
-	if err == nil {
-		containers = len(list)
+	return s.collectLocalStats(len(list), err)
+}
+
+func (s *Service) collectLocalStats(containers int, dockerErr error) model.Heartbeat {
+	s.localStatsMu.Lock()
+	defer s.localStatsMu.Unlock()
+	stats := s.lastLocalStats
+	stats.NodeID = s.nodeID
+	healthy := dockerErr == nil
+	stats.DockerHealthy = &healthy
+	if !healthy {
+		stats.DockerError = dockerErr.Error()
+	} else {
+		stats.DockerError = ""
+		if cpu, err := tool.GetCPUUsage(); err == nil {
+			stats.CPU = cpu
+		}
+		if mem, err := tool.GetMemoryUsage(); err == nil {
+			stats.Memory = mem.Usage
+		}
+		if disk, err := tool.GetDiskUsage(); err == nil {
+			stats.Disk = disk.Usage
+		}
+		stats.Containers = containers
 	}
-	return cpu, mem.Usage, diskInfo.Usage, containers
+	s.lastLocalStats = stats
+	s.updateLocalNode(stats)
+	return stats
 }
 
 func (s *Service) postMaster(ctx context.Context, client *http.Client, masterURL, path string, body interface{}) error {

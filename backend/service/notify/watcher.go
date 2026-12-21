@@ -92,11 +92,11 @@ func (w *ContainerEventWatcher) Start(parentCtx context.Context) {
 	}
 	ctx, cancel := context.WithCancel(parentCtx)
 	w.cancel = cancel
+	w.wg.Add(2)
 	w.mu.Unlock()
 
 	queue := make(chan ContainerAlertEvent, 64)
 
-	w.wg.Add(2)
 	go func() {
 		defer w.wg.Done()
 		w.dispatchLoop(ctx, queue)
@@ -218,7 +218,9 @@ func (w *ContainerEventWatcher) dispatchLoop(ctx context.Context, queue <-chan C
 			continue
 		}
 		if w.notifySvc != nil {
-			w.notifySvc.HandleEvent(ctx, ev)
+			if err := w.notifySvc.EnqueueEvent(ev); err != nil {
+				log.Printf("[Notify] 本机事件入队失败 (%s %s): %v", ev.ContainerName, ev.Action, err)
+			}
 		}
 	}
 }

@@ -198,6 +198,7 @@ func (s *Service) finishLogin(status qrStatusBody) error {
 	s.store.UserID = status.ILinkUserID
 	s.store.SavedAt = time.Now().Format("2006-01-02 15:04")
 	s.store.Cursor = ""
+	s.store.ProcessedIDs = nil
 	s.store.ContextTokens = map[string]string{}
 	s.store.History = map[string][]model.ChatMessage{}
 	s.sessionExpired = false

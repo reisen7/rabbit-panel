@@ -283,6 +283,9 @@ func (app *App) Close(ctx context.Context) {
 		if app.EventWatcher != nil {
 			app.EventWatcher.Stop(ctx)
 		}
+		if app.NotifyService != nil {
+			app.NotifyService.Close(ctx)
+		}
 		if app.NodeService != nil {
 			app.NodeService.StopWorker(ctx)
 		}

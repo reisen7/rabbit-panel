@@ -56,6 +56,9 @@ func (s *Scheduler) ScheduleContainer(ctx context.Context, req *model.ScheduleRe
 	var targetNode *model.NodeInfo
 
 	if normalized.NodeID != "" {
+		if normalized.NodeID == s.nodeService.LocalNodeID() {
+			s.nodeService.ensureLocalNode()
+		}
 		s.nodeService.refreshNodeStatus()
 		var ok bool
 		targetNode, ok = s.nodeService.GetNode(normalized.NodeID)
@@ -64,6 +67,9 @@ func (s *Scheduler) ScheduleContainer(ctx context.Context, req *model.ScheduleRe
 		}
 		if targetNode.Status != model.NodeStatusOnline {
 			return nil, fmt.Errorf("%w: %s", ErrNodeOffline, normalized.NodeID)
+		}
+		if !targetNode.IsDockerHealthy() {
+			return nil, fmt.Errorf("%w: %s: %s", ErrDockerUnhealthy, targetNode.ID, targetNode.DockerError)
 		}
 	} else {
 		targetNode, err = s.nodeService.SelectBestNodeWithConstraints(normalized.Constraints)

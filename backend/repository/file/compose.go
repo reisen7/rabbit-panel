@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"rabbit-panel/internal/atomicfile"
 )
 
 // ValidateComposeProjectName 校验 compose 项目名，防止路径穿越。
@@ -75,16 +77,16 @@ func (r *Store) CreateComposeProject(name, content string) error {
 		return err
 	}
 
-	ymlPath := filepath.Join(dir, "docker-compose.yml")
-	yamlPath := filepath.Join(dir, "docker-compose.yaml")
-	if _, err := os.Stat(ymlPath); err == nil {
-		return nil
+	filePath, err := ResolveComposeFile(dir)
+	if err != nil {
+		return err
 	}
-	if _, err := os.Stat(yamlPath); err == nil {
+	if _, err := os.Stat(filePath); err == nil {
 		return nil
+	} else if !os.IsNotExist(err) {
+		return err
 	}
-
-	return os.WriteFile(ymlPath, []byte(content), 0644)
+	return atomicfile.Write(filePath, []byte(content), 0644)
 }
 
 // GetComposeFile 获取 Compose 文件内容
@@ -94,10 +96,9 @@ func (r *Store) GetComposeFile(name string) (string, error) {
 	}
 	dir := r.GetComposeProjectDir(name)
 
-	// 尝试 .yml 或 .yaml
-	filePath := filepath.Join(dir, "docker-compose.yml")
-	if _, err := os.Stat(filePath); os.IsNotExist(err) {
-		filePath = filepath.Join(dir, "docker-compose.yaml")
+	filePath, err := ResolveComposeFile(dir)
+	if err != nil {
+		return "", err
 	}
 
 	data, err := os.ReadFile(filePath)
@@ -116,8 +117,17 @@ func (r *Store) SaveComposeFile(name, content string) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	filePath := filepath.Join(dir, "docker-compose.yml")
-	return os.WriteFile(filePath, []byte(content), 0644)
+	filePath, err := ResolveComposeFile(dir)
+	if err != nil {
+		return err
+	}
+	mode := os.FileMode(0644)
+	if info, err := os.Stat(filePath); err == nil {
+		mode = info.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return atomicfile.Write(filePath, []byte(content), mode)
 }
 
 // DeleteComposeProject 删除 Compose 项目
@@ -127,4 +137,22 @@ func (r *Store) DeleteComposeProject(name string) error {
 	}
 	dir := r.GetComposeProjectDir(name)
 	return os.RemoveAll(dir)
+}
+
+// ResolveComposeFile uses the same precedence for reading, writing and execution.
+func ResolveComposeFile(dir string) (string, error) {
+	for _, name := range []string{"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"} {
+		candidate := filepath.Join(dir, name)
+		info, err := os.Stat(candidate)
+		if err == nil {
+			if !info.Mode().IsRegular() {
+				return "", fmt.Errorf("Compose 文件不是普通文件: %s", candidate)
+			}
+			return candidate, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	return filepath.Join(dir, "docker-compose.yml"), nil
 }

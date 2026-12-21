@@ -1,12 +1,15 @@
 package node_test
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -84,6 +87,8 @@ func TestHandleNodeEventAndNotifyHistoryEndpoints(t *testing.T) {
 		t.Fatalf("valid worker event expected 200, got %d: %s", recOK.Code, recOK.Body.String())
 	}
 
+	notifySvc.Close(context.Background()) // drain accepted events before reading history
+
 	// 3. 查询历史应包含该 Worker 节点名与容器名
 	recList := httptest.NewRecorder()
 	engine.ServeHTTP(recList, httptest.NewRequest(http.MethodGet, "/api/settings/notify/history?limit=10", nil))
@@ -108,5 +113,73 @@ func TestHandleNodeEventAndNotifyHistoryEndpoints(t *testing.T) {
 	engine.ServeHTTP(recList2, httptest.NewRequest(http.MethodGet, "/api/settings/notify/history", nil))
 	if strings.TrimSpace(recList2.Body.String()) != "[]" {
 		t.Fatalf("expected empty history after clear, got %s", recList2.Body.String())
+	}
+}
+
+// A blocked channel is deliberately held until the test releases it. The
+// handler must return before that release, even though the HTTP request ends.
+type alertRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f alertRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+func TestNodeEventRespondsBeforeSlowChannelCompletes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Chdir(t.TempDir())
+	svc := alerts.New()
+	if _, err := svc.Save(alerts.NotifyConfig{Enabled: true, Token: "TestToken12345678", AllContainers: true, ExitNonZero: true}); err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	completed := make(chan error, 1)
+	oldTransport := http.DefaultTransport
+	http.DefaultTransport = alertRoundTripper(func(req *http.Request) (*http.Response, error) {
+		close(started)
+		select {
+		case <-release:
+			completed <- req.Context().Err()
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"error_code":0}`)), Header: make(http.Header)}, nil
+		case <-req.Context().Done():
+			completed <- req.Context().Err()
+			return nil, req.Context().Err()
+		}
+	})
+	defer func() { svc.Close(context.Background()); http.DefaultTransport = oldTransport }()
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	ns := nodes.New(&proxyTestDocker{}, cacherepo.New(), model.ModeMaster, "secret", "master:3958", "", "3958")
+	engine := gin.New()
+	node.RegisterWorkerAPI(engine.Group("/api"), &config.App{NodeService: ns, NotifyService: svc})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "/api/nodes/events", strings.NewReader(`{"node_id":"worker:3958","container_name":"app","action":"die","exit_code":1}`)).WithContext(ctx)
+	req.Header.Set("Content-Type", "application/json")
+	done := make(chan int, 1)
+	go func() { rec := httptest.NewRecorder(); engine.ServeHTTP(rec, req); done <- rec.Code }()
+	select {
+	case code := <-done:
+		if code != 200 {
+			t.Fatalf("status=%d", code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("slow channel blocked event endpoint")
+	}
+	cancel()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("delivery did not start after request completion")
+	}
+	close(release)
+	released = true
+	select {
+	case err := <-completed:
+		if err != nil {
+			t.Fatalf("delivery inherited canceled HTTP context: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("delivery did not complete")
 	}
 }

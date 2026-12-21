@@ -19,6 +19,7 @@ type runtimeUpdateState struct {
 	Stage              string
 	Progress           int
 	ProgressKnown      bool
+	StartedAt          string
 	LastUpdateTime     string
 	LastError          string
 	Prepared           bool
@@ -109,7 +110,7 @@ func (s *Service) IgnoreVersion(version string) error {
 
 func (s *Service) hasPendingUpdateTask() bool {
 	state, ok := s.readRuntimeUpdateState()
-	return ok && (state.Status == "downloaded" || updateTaskStillActive(state))
+	return s.binaryDownloadActive || ok && (state.Status == "downloaded" || s.updateTaskStillActiveLocked(state))
 }
 
 func (s *Service) ClearIgnoredVersion() error {
@@ -127,7 +128,7 @@ func (s *Service) ClearUpdateState() error {
 	if err != nil {
 		return err
 	}
-	if state, ok := s.readRuntimeUpdateState(); ok && updateTaskStillActive(state) {
+	if state, ok := s.readRuntimeUpdateState(); s.binaryDownloadActive || ok && s.updateTaskStillActiveLocked(state) {
 		return errors.New("cannot clear update state while an update task is still running")
 	}
 
@@ -182,16 +183,17 @@ func (s *Service) updateStatusLocked(status, errMsg string) {
 	}
 }
 
-func (s *Service) writeRuntimeUpdateState(state runtimeUpdateState) {
+func (s *Service) writeRuntimeUpdateState(state runtimeUpdateState) error {
 	if err := s.ensureUpdateDir(); err != nil {
-		return
+		return err
 	}
 	content := fmt.Sprintf(
-		"status=%s\nstage=%s\nprogress=%d\nprogress_known=%t\nlast_update_time=%s\nlast_error=%s\nprepared=%t\nprepared_version=%s\nprepared_binary_path=%s\nowner_pid=%d\nworker_pid=%d\n",
+		"status=%s\nstage=%s\nprogress=%d\nprogress_known=%t\nstarted_at=%s\nlast_update_time=%s\nlast_error=%s\nprepared=%t\nprepared_version=%s\nprepared_binary_path=%s\nowner_pid=%d\nworker_pid=%d\n",
 		state.Status,
 		state.Stage,
 		state.Progress,
 		state.ProgressKnown,
+		state.StartedAt,
 		state.LastUpdateTime,
 		state.LastError,
 		state.Prepared,
@@ -200,7 +202,7 @@ func (s *Service) writeRuntimeUpdateState(state runtimeUpdateState) {
 		state.OwnerPID,
 		state.WorkerPID,
 	)
-	_ = atomicfile.Write(s.updateStatePath(), []byte(content), 0600)
+	return atomicfile.Write(s.updateStatePath(), []byte(content), 0600)
 }
 
 func (s *Service) readRuntimeUpdateState() (runtimeUpdateState, bool) {
@@ -229,6 +231,8 @@ func (s *Service) readRuntimeUpdateState() (runtimeUpdateState, bool) {
 			state.ProgressKnown = value == "true"
 		case "last_update_time":
 			state.LastUpdateTime = value
+		case "started_at":
+			state.StartedAt = value
 		case "last_error":
 			state.LastError = value
 		case "prepared":

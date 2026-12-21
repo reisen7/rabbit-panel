@@ -1,11 +1,15 @@
 package ssh
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
+	"strings"
 
+	"github.com/google/uuid"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
@@ -96,13 +100,7 @@ func (s *Service) SftpRead(cl *sftp.Client, p string) (string, error) {
 
 // SftpWrite 覆盖写入远端文本文件
 func (s *Service) SftpWrite(cl *sftp.Client, p, content string) error {
-	f, err := cl.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = f.Write([]byte(content))
-	return err
+	return writeSftpTarget(cl, p, strings.NewReader(content))
 }
 
 // SftpMkdir 递归创建远端目录
@@ -157,11 +155,122 @@ func (s *Service) SftpOpen(cl *sftp.Client, p string) (*sftp.File, int64, error)
 
 // SftpUpload 把数据写入远端目录下的文件（覆盖已存在文件）
 func (s *Service) SftpUpload(cl *sftp.Client, dir, name string, data []byte) error {
-	f, err := cl.OpenFile(path.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	return writeSftpTarget(cl, path.Join(dir, name), bytes.NewReader(data))
+}
+
+func writeSftpTarget(cl *sftp.Client, target string, src io.Reader) error {
+	// Direct OpenFile used to follow links. Resolve the final link first so an
+	// atomic rename won't silently replace the link itself with a regular file.
+	for i := 0; i < 40; i++ {
+		info, err := cl.Lstat(target)
+		if os.IsNotExist(err) || (err == nil && info.Mode()&os.ModeSymlink == 0) {
+			return writeSftpAtomic(sftpWriterClient{cl}, target, src)
+		}
+		if err != nil {
+			return err
+		}
+		next, err := cl.ReadLink(target)
+		if err != nil {
+			return err
+		}
+		if !path.IsAbs(next) {
+			next = path.Join(path.Dir(target), next)
+		}
+		target = next
+	}
+	return fmt.Errorf("远端符号链接层数过多: %s", target)
+}
+
+type remoteWriteFile interface {
+	io.WriteCloser
+	Chmod(os.FileMode) error
+}
+
+type remoteFileWriter interface {
+	Stat(string) (os.FileInfo, error)
+	OpenFile(string, int) (remoteWriteFile, error)
+	Remove(string) error
+	Rename(string, string) error
+	PosixRename(string, string) error
+	HasExtension(string) (string, bool)
+}
+
+type sftpWriterClient struct{ *sftp.Client }
+
+func (c sftpWriterClient) OpenFile(name string, flags int) (remoteWriteFile, error) {
+	return c.Client.OpenFile(name, flags)
+}
+
+func writeSftpAtomic(cl remoteFileWriter, target string, src io.Reader) error {
+	info, err := cl.Stat(target)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if info != nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("目标不是普通文件: %s", target)
+	}
+	tmp := path.Join(path.Dir(target), ".rabbit-upload-"+uuid.NewString())
+	f, err := cl.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = f.Write(data)
-	return err
+	defer cl.Remove(tmp)
+	var writeErr error
+	if info != nil {
+		writeErr = f.Chmod(info.Mode().Perm())
+	}
+	if writeErr == nil {
+		_, writeErr = io.Copy(f, src)
+	}
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if _, ok := cl.HasExtension("posix-rename@openssh.com"); ok {
+		err := cl.PosixRename(tmp, target)
+		if !isSftpFxError(err, uint32(sftp.ErrSSHFxOpUnsupported)) {
+			return err
+		}
+	}
+	// Some SFTP v3 servers do not allow overwriting an existing path with
+	// Rename. Keep the old data in a unique sibling backup until installation
+	// succeeds; if restoration fails, report where the old file remains.
+	return replaceSftpCompatible(cl, tmp, target, info != nil)
+}
+
+func isSftpFxError(err error, code uint32) bool {
+	var status *sftp.StatusError
+	return errors.As(err, &status) && uint32(status.FxCode()) == code
+}
+
+func replaceSftpCompatible(cl remoteFileWriter, tmp, target string, existed bool) error {
+	err := cl.Rename(tmp, target)
+	if err == nil || !existed {
+		return err
+	}
+	// Only a definite server rejection may trigger the backup path; a lost
+	// connection leaves the outcome of the first rename ambiguous.
+	if !os.IsExist(err) && !isSftpFxError(err, uint32(sftp.ErrSSHFxFailure)) {
+		return err
+	}
+	if _, statErr := cl.Stat(tmp); statErr != nil {
+		return err
+	}
+	backup := path.Join(path.Dir(target), ".rabbit-backup-"+uuid.NewString())
+	if backupErr := cl.Rename(target, backup); backupErr != nil {
+		return errors.Join(err, fmt.Errorf("备份原文件: %w", backupErr))
+	}
+	if replaceErr := cl.Rename(tmp, target); replaceErr != nil {
+		if restoreErr := cl.Rename(backup, target); restoreErr != nil {
+			return errors.Join(replaceErr, fmt.Errorf("恢复原文件失败，原文件备份在 %s: %w", backup, restoreErr))
+		}
+		return replaceErr
+	}
+	if err := cl.Remove(backup); err != nil {
+		return fmt.Errorf("替换成功，但清理原文件备份 %s 失败: %w", backup, err)
+	}
+	return nil
 }

@@ -12,6 +12,8 @@ import (
 const (
 	dockerUpdateTimeout     = 10 * time.Minute
 	applyWorkerStartupGrace = 30 * time.Second
+	downloadMaxLifetime     = binaryDownloadTimeout + 2*time.Minute
+	applyMaxLifetime        = 15 * time.Minute
 	missingPreparedMessage  = "prepared update package is missing; please download it again"
 )
 
@@ -101,20 +103,16 @@ func (s *Service) reconcileRuntimeUpdateState(settings *Settings) error {
 		return nil
 	}
 
-	deploy := s.DetectDeployConfig()
 	switch state.Status {
 	case "running":
-		if deploy.Mode == "docker" {
-			if timestampOlderThan(state.LastUpdateTime, dockerUpdateTimeout) {
+		if !s.updateTaskStillActiveLocked(state) {
+			if s.DetectDeployConfig().Mode == "docker" {
 				return s.markInterruptedUpdate(settings, "previous docker update task did not complete")
 			}
-			return nil
-		}
-		if !updateTaskStillActive(state) {
 			return s.markInterruptedUpdate(settings, "previous download task was interrupted")
 		}
 	case "applying":
-		if !updateTaskStillActive(state) {
+		if !s.updateTaskStillActiveLocked(state) {
 			return s.markInterruptedUpdate(settings, "previous apply task was interrupted")
 		}
 	case "downloaded":
@@ -145,15 +143,36 @@ func (s *Service) markMissingPreparedUpdate(settings *Settings) error {
 	return s.saveSettings(settings)
 }
 
-func updateTaskStillActive(state runtimeUpdateState) bool {
+func (state runtimeUpdateState) taskStartTime() string {
+	if state.StartedAt != "" {
+		return state.StartedAt
+	}
+	// Existing state files predate the separate task start timestamp.
+	return state.LastUpdateTime
+}
+
+// updateTaskStillActiveLocked requires stateMu to read the in-process activity marker.
+func (s *Service) updateTaskStillActiveLocked(state runtimeUpdateState) bool {
 	switch state.Status {
 	case "running":
-		return state.OwnerPID != 0 && state.OwnerPID == os.Getpid()
+		if s.DetectDeployConfig().Mode == "docker" {
+			return !timestampOlderThan(state.LastUpdateTime, dockerUpdateTimeout)
+		}
+		if timestampOlderThan(state.taskStartTime(), downloadMaxLifetime) {
+			return false
+		}
+		if state.OwnerPID == os.Getpid() {
+			return s.binaryDownloadActive
+		}
+		return processExists(state.OwnerPID)
 	case "applying":
+		if timestampOlderThan(state.taskStartTime(), applyMaxLifetime) {
+			return false
+		}
 		if state.WorkerPID != 0 {
 			return processExists(state.WorkerPID)
 		}
-		return state.OwnerPID != 0 && state.OwnerPID == os.Getpid() && !timestampOlderThan(state.LastUpdateTime, applyWorkerStartupGrace)
+		return (state.OwnerPID == os.Getpid() || processExists(state.OwnerPID)) && !timestampOlderThan(state.taskStartTime(), applyWorkerStartupGrace)
 	default:
 		return false
 	}
@@ -162,6 +181,9 @@ func updateTaskStillActive(state runtimeUpdateState) bool {
 func processExists(pid int) bool {
 	if pid <= 0 {
 		return false
+	}
+	if pid == os.Getpid() {
+		return true
 	}
 	if runtime.GOOS != "linux" {
 		return false

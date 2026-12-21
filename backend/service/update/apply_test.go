@@ -218,3 +218,90 @@ func writeApplyTestFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+func TestBinaryApplyScriptRejectsConcurrentHelperWithoutTouchingArtifacts(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh unavailable")
+	}
+	dir := t.TempDir()
+	writeBinaryApplyFixture(t, dir)
+	systemctl := filepath.Join(dir, "mock-bin", "systemctl")
+	original, err := os.ReadFile(systemctl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeApplyTestFile(t, systemctl, strings.Replace(string(original), "case \"$1:$TEST_FAILURE\" in", `if [ "$1" = stop ]; then
+      : > helper-entered
+      while [ ! -f helper-release ]; do sleep 0.05; done
+    fi
+    case "$1:$TEST_FAILURE" in`, 1))
+	writeApplyTestFile(t, filepath.Join(dir, "update.sh"), (&Service{updateDir: "."}).renderBinaryApplyScript("./current binary", "./prepared binary", "rabbit-panel.service", "v2", ""))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	run := func() *exec.Cmd {
+		cmd := exec.CommandContext(ctx, sh, "-c", `PATH="$PWD/mock-bin:$PATH"; export PATH; exec sh ./update.sh`)
+		cmd.Dir = dir
+		cmd.Env = append(cmd.Environ(), "TEST_FAILURE=", "RABBIT_UPDATE_VERIFY_DELAY=0")
+		return cmd
+	}
+	first := run()
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- first.Wait() }()
+	defer func() {
+		cancel()
+		_ = os.WriteFile(filepath.Join(dir, "helper-release"), nil, 0600)
+	}()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "helper-entered")); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("first helper exited early: %v", err)
+		case <-ctx.Done():
+			t.Fatal("first helper did not enter stop")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	stateBefore, err := os.ReadFile(filepath.Join(dir, "update.state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logBefore, err := os.ReadFile(filepath.Join(dir, "update.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := run().CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "an update task is already running") {
+		t.Fatalf("second helper: %v %s", err, out)
+	}
+	stateAfter, _ := os.ReadFile(filepath.Join(dir, "update.state"))
+	logAfter, _ := os.ReadFile(filepath.Join(dir, "update.log"))
+	if string(stateBefore) != string(stateAfter) || string(logBefore) != string(logAfter) {
+		t.Fatal("competing helper touched active artifacts")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "helper-release"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("first helper failed to exit")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "current binary"))
+	if err != nil || string(data) != "new" {
+		t.Fatalf("installation=%q %v", data, err)
+	}
+	// The first helper released the lock: a fresh script can now install again.
+	writeApplyTestFile(t, filepath.Join(dir, "prepared binary"), "newer")
+	if out, err := run().CombinedOutput(); err != nil {
+		t.Fatalf("lock not released: %v %s", err, out)
+	}
+}

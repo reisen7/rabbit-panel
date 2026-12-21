@@ -241,11 +241,11 @@ func (s *Service) pushWebhook(ctx context.Context, cfg WebhookConfig, ev Contain
 	resp, err := noRedirect.Do(req)
 	if err != nil {
 		// Transport errors include the URL, which may itself carry credentials.
-		return errors.New("Webhook 请求失败，请检查网络、TLS 和目标地址限制")
+		return transientDeliveryError{errors.New("Webhook 请求失败，请检查网络、TLS 和目标地址限制")}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("Webhook 返回 HTTP %d", resp.StatusCode)
+		return deliveryHTTPError(resp.StatusCode, fmt.Errorf("Webhook 返回 HTTP %d", resp.StatusCode))
 	}
 	return nil
 }

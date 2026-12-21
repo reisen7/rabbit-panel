@@ -24,6 +24,7 @@ func TestIgnoreVersion_ClearsOnlyStaleFailedState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := isolatedUpdateService(t, "binary", "v2.3.10")
+			s.binaryDownloadActive = tc.runtimeStatus == "running"
 			settings := Settings{
 				LastUpdateStatus: tc.storedStatus,
 				LastUpdateTime:   time.Now().Format(time.RFC3339),

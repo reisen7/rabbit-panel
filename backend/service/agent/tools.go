@@ -395,39 +395,8 @@ func (s *Service) executeLocalTool(ctx context.Context, name string, cleanArgs [
 			if !entry.IsDir() {
 				continue
 			}
-			status := "unknown"
 			projectDir := filepath.Join("./compose_projects", entry.Name())
-			cmd := exec.CommandContext(ctx, "docker", "compose", "-f", "docker-compose.yml", "ps", "--format", "json")
-			cmd.Dir = projectDir
-			output, err := cmd.Output()
-			if err == nil {
-				lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-				running := 0
-				total := 0
-				for _, line := range lines {
-					if strings.TrimSpace(line) == "" {
-						continue
-					}
-					total++
-					var item struct {
-						State string `json:"State"`
-					}
-					if json.Unmarshal([]byte(line), &item) == nil && item.State == "running" {
-						running++
-					}
-				}
-				switch {
-				case total == 0:
-					status = "stopped"
-				case running == total:
-					status = "running"
-				case running > 0:
-					status = "partial"
-				default:
-					status = "stopped"
-				}
-			}
-			sb.WriteString(fmt.Sprintf("| %s | %s |\n", entry.Name(), status))
+			sb.WriteString(fmt.Sprintf("| %s | %s |\n", entry.Name(), composeProjectStatus(ctx, projectDir)))
 		}
 		return sb.String()
 
@@ -439,18 +408,10 @@ func (s *Service) executeLocalTool(ctx context.Context, name string, cleanArgs [
 			return "Error: " + err.Error()
 		}
 		projectDir := filepath.Join("./compose_projects", arg1)
-		var cmd *exec.Cmd
-		switch name {
-		case "compose_up":
-			cmd = exec.CommandContext(ctx, "docker", "compose", "-f", "docker-compose.yml", "up", "-d")
-		case "compose_down":
-			cmd = exec.CommandContext(ctx, "docker", "compose", "-f", "docker-compose.yml", "down")
-		case "compose_restart":
-			cmd = exec.CommandContext(ctx, "docker", "compose", "-f", "docker-compose.yml", "restart")
-		case "compose_status":
-			cmd = exec.CommandContext(ctx, "docker", "compose", "-f", "docker-compose.yml", "ps", "--format", "table {{.Name}}\t{{.Status}}")
+		cmd, err := newComposeToolCommand(ctx, projectDir, name)
+		if err != nil {
+			return "Error: " + err.Error()
 		}
-		cmd.Dir = projectDir
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			return fmt.Sprintf("Error: %v\n%s", err, strings.TrimSpace(string(output)))
@@ -488,6 +449,64 @@ func (s *Service) executeLocalTool(ctx context.Context, name string, cleanArgs [
 		return "Unknown tool: " + name
 	}
 }
+
+func newComposeToolCommand(ctx context.Context, projectDir, toolName string) (*exec.Cmd, error) {
+	file, err := filerepo.ResolveComposeFile(projectDir)
+	if err != nil {
+		return nil, fmt.Errorf("解析 Compose 文件: %w", err)
+	}
+	args := []string{"compose", "-f", filepath.Base(file)}
+	switch toolName {
+	case "list_compose_projects":
+		args = append(args, "ps", "--format", "json")
+	case "compose_up":
+		args = append(args, "up", "-d")
+	case "compose_down":
+		args = append(args, "down")
+	case "compose_restart":
+		args = append(args, "restart")
+	case "compose_status":
+		args = append(args, "ps", "--format", "table {{.Name}}\t{{.Status}}")
+	default:
+		return nil, fmt.Errorf("未知 Compose 工具: %s", toolName)
+	}
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Dir = projectDir
+	return cmd, nil
+}
+
+func composeProjectStatus(ctx context.Context, projectDir string) string {
+	cmd, err := newComposeToolCommand(ctx, projectDir, "list_compose_projects")
+	if err != nil {
+		return "unknown"
+	}
+	output, err := cmd.Output()
+	if err != nil {
+		return "unknown"
+	}
+	running, total := 0, 0
+	for line := range strings.SplitSeq(string(output), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		total++
+		var item struct {
+			State string `json:"State"`
+		}
+		if json.Unmarshal([]byte(line), &item) == nil && item.State == "running" {
+			running++
+		}
+	}
+	switch {
+	case running == 0:
+		return "stopped"
+	case running == total:
+		return "running"
+	default:
+		return "partial"
+	}
+}
+
 func fallbackToolCommand(message string) string {
 	text := strings.ToLower(strings.TrimSpace(message))
 	if text == "" {

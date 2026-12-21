@@ -63,7 +63,6 @@ type Service struct {
 	qrCancel       context.CancelFunc
 	verifyCode     string
 	verifyWait     chan struct{}
-	seen           map[int64]time.Time
 
 	pollMu     sync.Mutex
 	pollCancel context.CancelFunc
@@ -88,7 +87,6 @@ func newWeChatService(agent agentRunner, path string) *Service {
 		agentTimeout: wechatAgentTimeout,
 		httpClient:   &http.Client{},
 		store:        newWeChatStore(),
-		seen:         map[int64]time.Time{},
 	}
 	service.load()
 	return service
@@ -133,7 +131,6 @@ func (s *Service) Unbind() error {
 	s.verifyWait = nil
 	s.store = newWeChatStore()
 	s.sessionExpired = false
-	s.seen = map[int64]time.Time{}
 	err := s.persistLocked()
 	s.mu.Unlock()
 	if cancelQR != nil {

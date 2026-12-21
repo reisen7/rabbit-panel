@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -30,14 +31,15 @@ type DeployConfig struct {
 }
 
 type Service struct {
-	fileRepo          filerepo.Repository
-	buildInfo         BuildInfo
-	manifestPublicKey string
-	httpClient        *http.Client
-	downloadClient    *http.Client
-	updateDir         string
-	mu                sync.Mutex // 外层操作锁：串行化 PrepareUpdate / ApplyPreparedUpdate
-	stateMu           sync.Mutex // 内层状态锁：串行化状态变更；下载进度独立原子写入。锁序为 mu -> stateMu
+	fileRepo             filerepo.Repository
+	buildInfo            BuildInfo
+	manifestPublicKey    string
+	httpClient           *http.Client
+	downloadClient       *http.Client
+	updateDir            string
+	mu                   sync.Mutex // 外层操作锁：串行化 PrepareUpdate / ApplyPreparedUpdate
+	stateMu              sync.Mutex // 内层状态锁：串行化状态变更；下载进度独立原子写入。锁序为 mu -> stateMu
+	binaryDownloadActive bool       // protected by stateMu
 
 	manifestMu           sync.Mutex
 	manifestCache        *manifestCacheEntry
@@ -104,9 +106,22 @@ func (s *Service) StartUpdate(ctx context.Context) error {
 }
 
 func (s *Service) PrepareUpdate(ctx context.Context) error {
-	s.mu.Lock()
+	if !s.mu.TryLock() {
+		return errUpdateTaskActive
+	}
 	defer s.mu.Unlock()
 
+	s.stateMu.Lock()
+	err := s.ensureUpdateDir()
+	s.stateMu.Unlock()
+	if err != nil {
+		return err
+	}
+	release, err := lockUpdateFile(filepath.Join(s.updateDir, "apply-launch.lock"))
+	if err != nil {
+		return err
+	}
+	defer release()
 	deploy, err := s.checkPreparationAllowed()
 	if err != nil {
 		return err
@@ -133,7 +148,7 @@ func (s *Service) checkPreparationAllowed() (DeployConfig, error) {
 	if err := s.ensureUpdateDir(); err != nil {
 		return DeployConfig{}, err
 	}
-	if err := s.reconcileUpdateArtifacts(); err != nil {
+	if err := s.checkApplyIdleLocked(); err != nil {
 		return DeployConfig{}, err
 	}
 
@@ -144,24 +159,27 @@ func (s *Service) checkPreparationAllowed() (DeployConfig, error) {
 	if deploy.Mode != "docker" && deploy.Mode != "binary" {
 		return DeployConfig{}, errors.New("unsupported deploy mode for update")
 	}
-	state, exists := s.readRuntimeUpdateState()
-	if exists && (state.Status == "running" || state.Status == "applying") {
-		return DeployConfig{}, errors.New("an update task is already running")
-	}
 	return deploy, nil
 }
 
-func (s *Service) ApplyPreparedUpdate() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+var errUpdateTaskActive = errors.New("an update task is already running")
 
+func (s *Service) ApplyPreparedUpdate() error {
+	if !s.mu.TryLock() {
+		return errUpdateTaskActive
+	}
+	defer s.mu.Unlock()
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
-
 	if err := s.ensureUpdateDir(); err != nil {
 		return err
 	}
-	if err := s.reconcileUpdateArtifacts(); err != nil {
+	release, err := lockUpdateFile(filepath.Join(s.updateDir, "apply-launch.lock"))
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := s.checkApplyIdleLocked(); err != nil {
 		return err
 	}
 
@@ -183,6 +201,34 @@ func (s *Service) ApplyPreparedUpdate() error {
 		return err
 	}
 	return s.applyBinaryUpdate(prepared, deploy)
+}
+
+// checkApplyIdleLocked runs under the operation and state locks (and the
+// process-wide launch lock). A helper owns apply.lock until its exit trap ends.
+func (s *Service) checkApplyIdleLocked() error {
+	release, err := lockUpdateFile(filepath.Join(s.updateDir, "apply.lock"))
+	if err != nil {
+		return err
+	}
+	release()
+	if s.binaryDownloadActive {
+		return errUpdateTaskActive
+	}
+	if state, ok := s.readRuntimeUpdateState(); ok {
+		// The launch marker covers the transition before the installer takes its lock.
+		installerStarting := state.Status == "applying" && state.WorkerPID == 0 &&
+			!timestampOlderThan(state.taskStartTime(), applyWorkerStartupGrace)
+		if installerStarting || s.updateTaskStillActiveLocked(state) {
+			return errUpdateTaskActive
+		}
+	}
+	if err := s.reconcileUpdateArtifacts(); err != nil {
+		return err
+	}
+	if state, ok := s.readRuntimeUpdateState(); ok && (state.Status == "running" || state.Status == "applying") {
+		return errUpdateTaskActive
+	}
+	return nil
 }
 
 func detectContainerMode() string {

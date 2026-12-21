@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ type binaryDownload struct {
 	path        string
 	version     string
 	expectedSHA string
+	startedAt   string
 }
 
 func (s *Service) prepareBinaryUpdate(manifest *Manifest) error {
@@ -49,14 +51,14 @@ func (s *Service) prepareBinaryUpdate(manifest *Manifest) error {
 		return fmt.Errorf("invalid release asset filename: %s", assetName)
 	}
 	task := binaryDownload{url: assetURL, path: downloadPath, version: manifest.Version, expectedSHA: expectedSHA}
-	if err := s.beginDownloadLocked(task); err != nil {
+	if err := s.beginDownloadLocked(&task); err != nil {
 		return err
 	}
 	go s.runBinaryDownload(task)
 	return nil
 }
 
-func (s *Service) beginDownloadLocked(task binaryDownload) error {
+func (s *Service) beginDownloadLocked(task *binaryDownload) error {
 	settings, err := s.loadSettings()
 	if err != nil {
 		return err
@@ -68,19 +70,25 @@ func (s *Service) beginDownloadLocked(task binaryDownload) error {
 	settings.clearPreparedBinary()
 	settings.LastUpdateStatus = "running"
 	settings.LastUpdateError = ""
-	settings.LastUpdateTime = time.Now().Format(time.RFC3339)
+	task.startedAt = time.Now().Format(time.RFC3339)
+	settings.LastUpdateTime = task.startedAt
 	if err := s.saveSettings(settings); err != nil {
 		return err
 	}
-	s.writeRuntimeUpdateState(runtimeUpdateState{
+	if err := s.writeRuntimeUpdateState(runtimeUpdateState{
 		Status:         "running",
 		Stage:          "downloading",
 		Progress:       0,
 		ProgressKnown:  false,
+		StartedAt:      task.startedAt,
 		LastUpdateTime: settings.LastUpdateTime,
 		OwnerPID:       os.Getpid(),
-	})
+	}); err != nil {
+		s.updateStatusLocked("failed", err.Error())
+		return err
+	}
 
+	s.binaryDownloadActive = true
 	return nil
 }
 
@@ -91,6 +99,7 @@ func (s *Service) runBinaryDownload(task binaryDownload) {
 	downloadErr := s.downloadBinaryWithProgress(ctx, task)
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
+	defer func() { s.binaryDownloadActive = false }()
 	if downloadErr != nil {
 		s.updateStatusLocked("failed", downloadErr.Error())
 		s.clearRuntimeUpdateState()
@@ -99,6 +108,7 @@ func (s *Service) runBinaryDownload(task binaryDownload) {
 	nextSettings, err := s.loadSettings()
 	if err != nil {
 		s.updateStatusLocked("failed", err.Error())
+		s.clearRuntimeUpdateState()
 		return
 	}
 	nextSettings.PreparedBinaryPath = task.path
@@ -112,7 +122,7 @@ func (s *Service) runBinaryDownload(task binaryDownload) {
 		s.clearRuntimeUpdateState()
 		return
 	}
-	s.writeRuntimeUpdateState(runtimeUpdateState{
+	if err := s.writeRuntimeUpdateState(runtimeUpdateState{
 		Status:             "downloaded",
 		Stage:              "downloaded",
 		Progress:           100,
@@ -122,7 +132,11 @@ func (s *Service) runBinaryDownload(task binaryDownload) {
 		PreparedVersion:    nextSettings.PreparedVersion,
 		PreparedBinaryPath: nextSettings.PreparedBinaryPath,
 		OwnerPID:           os.Getpid(),
-	})
+	}); err != nil {
+		log.Printf("write completed binary download state failed: %v", err)
+		s.clearRuntimeUpdateState()
+		s.updateStatusLocked("failed", err.Error())
+	}
 }
 
 type verifiedBinary struct {

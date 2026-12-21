@@ -123,7 +123,11 @@ func (s *Service) ExecuteAction(ctx context.Context, name, action string, writer
 		return err
 	}
 	dir := s.fileRepo.GetComposeProjectDir(name)
-	composeFile := filepath.Base(resolveComposeFile(dir))
+	filePath, err := filerepo.ResolveComposeFile(dir)
+	if err != nil {
+		return err
+	}
+	composeFile := filepath.Base(filePath)
 	var cmd *exec.Cmd
 
 	switch action {
@@ -210,7 +214,9 @@ func buildComposeProject(name string, matched []types.Container) *model.ComposeP
 // 优先取 compose 文件顶层 name: 字段（docker compose 的同名规则），
 // 否则回退为规范化后的目录名（docker compose 对项目名的默认推导）。
 func effectiveComposeName(dir string) string {
-	if data, err := os.ReadFile(resolveComposeFile(dir)); err == nil {
+	filePath, err := filerepo.ResolveComposeFile(dir)
+	if err == nil {
+		data, _ := os.ReadFile(filePath)
 		if n := parseComposeNameField(string(data)); n != "" {
 			return n
 		}
@@ -244,16 +250,4 @@ func normalizeComposeName(name string) string {
 		n = "project"
 	}
 	return n
-}
-
-func resolveComposeFile(dir string) string {
-	yml := filepath.Join(dir, "docker-compose.yml")
-	if _, err := os.Stat(yml); err == nil {
-		return yml
-	}
-	yaml := filepath.Join(dir, "docker-compose.yaml")
-	if _, err := os.Stat(yaml); err == nil {
-		return yaml
-	}
-	return yml
 }

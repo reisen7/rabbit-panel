@@ -6,7 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"time"
+	"slices"
 
 	"rabbit-panel/internal/atomicfile"
 	model "rabbit-panel/model/agent"
@@ -18,9 +18,11 @@ type wechatStore struct {
 	AccountID     string                         `json:"account_id,omitempty"`
 	UserID        string                         `json:"user_id,omitempty"`
 	SavedAt       string                         `json:"saved_at,omitempty"`
+	ProcessedIDs  []int64                        `json:"processed_ids,omitempty"`
 	Cursor        string                         `json:"cursor,omitempty"`
 	ContextTokens map[string]string              `json:"context_tokens,omitempty"`
 	History       map[string][]model.ChatMessage `json:"history,omitempty"`
+	dirty         bool
 }
 
 func newWeChatStore() wechatStore {
@@ -61,6 +63,9 @@ func (s *Service) load() {
 	if s.store.History == nil {
 		s.store.History = map[string][]model.ChatMessage{}
 	}
+	if len(s.store.ProcessedIDs) > processedMessageLimit {
+		s.store.ProcessedIDs = s.store.ProcessedIDs[len(s.store.ProcessedIDs)-processedMessageLimit:]
+	}
 }
 
 func (s *Service) persistLocked() error {
@@ -71,15 +76,11 @@ func (s *Service) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	return atomicfile.Write(s.path, data, 0o600)
-}
-
-func (s *Service) flushStore() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.persistLocked(); err != nil {
-		log.Printf("[WeChat] save store: %v", err)
+	if err := atomicfile.Write(s.path, data, 0o600); err != nil {
+		return err
 	}
+	s.store.dirty = false
+	return nil
 }
 
 func (s *Service) creds() (string, string, string) {
@@ -102,27 +103,17 @@ func (s *Service) replyCreds(userID string) (string, string, string) {
 	return base, s.store.Token, s.store.ContextTokens[userID]
 }
 
-func (s *Service) setCursorInMemory(cursor string) bool {
+func (s *Service) rememberContextInMemory(userID, token string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.store.Cursor == cursor {
-		return false
+	if token == "" || s.store.ContextTokens[userID] == token {
+		return
 	}
-	s.store.Cursor = cursor
-	return true
-}
-
-func (s *Service) rememberContextInMemory(userID, token string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.store.ContextTokens == nil {
 		s.store.ContextTokens = map[string]string{}
 	}
-	if s.store.ContextTokens[userID] == token {
-		return false
-	}
 	s.store.ContextTokens[userID] = token
-	return true
+	s.store.dirty = true
 }
 
 func (s *Service) history(userID string) []model.ChatMessage {
@@ -148,24 +139,54 @@ func (s *Service) appendHistoryInMemory(userID, userText, reply string) {
 		items = items[len(items)-wechatHistoryLimit:]
 	}
 	s.store.History[userID] = items
+	s.store.dirty = true
 }
 
-func (s *Service) markSeen(id int64) bool {
+const processedMessageLimit = 2000
+
+func (s *Service) hasProcessed(id int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := time.Now()
-	if len(s.seen) > 256 {
-		for key, at := range s.seen {
-			if now.Sub(at) > 10*time.Minute {
-				delete(s.seen, key)
-			}
+	return id != 0 && slices.Contains(s.store.ProcessedIDs, id)
+}
+
+// Persist completed messages independently of the batch cursor so that an
+// interrupted batch can be replayed without running completed agent calls again.
+func (s *Service) persistProcessed(id int64, token string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.store.Token != token {
+		return errSessionExpired
+	}
+	if id != 0 && !slices.Contains(s.store.ProcessedIDs, id) {
+		s.store.ProcessedIDs = append(s.store.ProcessedIDs, id)
+		if len(s.store.ProcessedIDs) > processedMessageLimit {
+			s.store.ProcessedIDs = s.store.ProcessedIDs[len(s.store.ProcessedIDs)-processedMessageLimit:]
 		}
+		s.store.dirty = true
 	}
-	if _, ok := s.seen[id]; ok {
-		return false
+	if !s.store.dirty {
+		return nil
 	}
-	s.seen[id] = now
-	return true
+	return s.persistLocked()
+}
+
+func (s *Service) commitCursor(cursor, token string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.store.Token != token {
+		return errSessionExpired
+	}
+	previous := s.store.Cursor
+	if previous == cursor {
+		return nil
+	}
+	s.store.Cursor = cursor
+	if err := s.persistLocked(); err != nil {
+		s.store.Cursor = previous
+		return err
+	}
+	return nil
 }
 
 func maskSecret(value string) string {

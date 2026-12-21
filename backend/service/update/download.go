@@ -82,17 +82,20 @@ func (s *Service) downloadBinaryAttempt(ctx context.Context, task binaryDownload
 	}
 
 	writeLog("content length: %d", resp.ContentLength)
-	s.reportDownloadProgress(writeLog, "downloading", 0, resp.ContentLength > 0)
+	reportProgress := func(stage string, percent int, known bool) {
+		s.reportDownloadProgress(writeLog, task.startedAt, stage, percent, known)
+	}
+	reportProgress("downloading", 0, resp.ContentLength > 0)
 	out, err := os.OpenFile(task.path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0700)
 	if err != nil {
 		return err
 	}
 	defer out.Close()
-	actualSHA, err := s.copyAndHashBinary(out, resp, writeLog)
+	actualSHA, err := copyAndHashBinary(out, resp, reportProgress)
 	if err != nil {
 		return err
 	}
-	s.reportDownloadProgress(writeLog, "verifying", 100, true)
+	reportProgress("verifying", 100, true)
 	if err := out.Chmod(0755); err != nil {
 		return err
 	}
@@ -112,7 +115,7 @@ func (s *Service) downloadBinaryAttempt(ctx context.Context, task binaryDownload
 	return nil
 }
 
-func (s *Service) copyAndHashBinary(out io.Writer, resp *http.Response, writeLog downloadLog) (string, error) {
+func copyAndHashBinary(out io.Writer, resp *http.Response, reportProgress func(string, int, bool)) (string, error) {
 	hasher := sha256.New()
 	reader := io.TeeReader(resp.Body, hasher)
 	buffer := make([]byte, downloadBufferBytes)
@@ -129,7 +132,7 @@ func (s *Service) copyAndHashBinary(out io.Writer, resp *http.Response, writeLog
 		if n > 0 && resp.ContentLength > 0 {
 			percent := min(100, int(downloaded*100/resp.ContentLength))
 			if percent != lastPercent {
-				s.reportDownloadProgress(writeLog, "downloading", percent, true)
+				reportProgress("downloading", percent, true)
 				lastPercent = percent
 			}
 		}
@@ -142,12 +145,14 @@ func (s *Service) copyAndHashBinary(out io.Writer, resp *http.Response, writeLog
 	}
 }
 
-func (s *Service) reportDownloadProgress(writeLog downloadLog, stage string, percent int, known bool) {
+func (s *Service) reportDownloadProgress(writeLog downloadLog, startedAt, stage string, percent int, known bool) {
 	writeLog("PROGRESS:%d", percent)
-	s.writeRuntimeUpdateState(runtimeUpdateState{
+	if err := s.writeRuntimeUpdateState(runtimeUpdateState{
 		Status: "running", Stage: stage, Progress: percent, ProgressKnown: known,
-		LastUpdateTime: time.Now().Format(time.RFC3339), OwnerPID: os.Getpid(),
-	})
+		StartedAt: startedAt, LastUpdateTime: time.Now().Format(time.RFC3339), OwnerPID: os.Getpid(),
+	}); err != nil {
+		writeLog("write download progress state failed (%s, %d%%): %v", stage, percent, err)
+	}
 }
 
 func applyDownloadProxy(rawURL, proxy string) string {

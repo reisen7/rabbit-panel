@@ -2,11 +2,13 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"time"
 
+	"rabbit-panel/internal/retry"
 	"rabbit-panel/repository/sqlite"
 )
 
@@ -40,6 +42,17 @@ type pendingAlert struct {
 	title     string
 	content   string
 }
+
+type alertDelivery struct {
+	event ContainerAlertEvent
+	alert pendingAlert
+	send  func(context.Context) error
+}
+
+const (
+	showdocChannel = "Showdoc"
+	webhookChannel = "Webhook"
+)
 
 func (s *Service) now() time.Time {
 	if s.nowFunc != nil {
@@ -89,12 +102,19 @@ func (s *Service) consumeExpectedStopLocked(now time.Time, containerID, containe
 	return matched
 }
 
-// HandleEvent 根据当前通知规则评估容器事件，必要时推送 Showdoc 并落库告警历史。
+// HandleEvent 根据当前通知规则同步评估和投递容器告警。
 func (s *Service) HandleEvent(ctx context.Context, ev ContainerAlertEvent) {
 	if s == nil {
 		return
 	}
 	ev = normalizeAlertEvent(ev, s.now())
+	s.dispatchEvent(ev, func(channel string, job alertDelivery) {
+		_ = s.deliverAlert(ctx, channel, job.event, job.alert, job.send)
+	})
+}
+
+// dispatchEvent evaluates the event and hands each channel its delivery without doing IO.
+func (s *Service) dispatchEvent(ev ContainerAlertEvent, dispatch func(string, alertDelivery)) {
 	if ev.ContainerName == "" && ev.ContainerID == "" {
 		return
 	}
@@ -103,20 +123,20 @@ func (s *Service) HandleEvent(ctx context.Context, ev ContainerAlertEvent) {
 	cfg := s.config
 	s.mu.RUnlock()
 
-	alerts := s.evaluateEvent(cfg, ev)
-	for _, alert := range alerts {
+	webhook := cfg.webhook()
+	for _, alert := range s.evaluateEvent(cfg, ev) {
 		if cfg.Enabled {
-			s.deliverAlert(ctx, "Showdoc", ev, alert, func(ctx context.Context) error {
+			dispatch(showdocChannel, alertDelivery{ev, alert, func(ctx context.Context) error {
 				if strings.TrimSpace(cfg.Token) == "" {
 					return fmt.Errorf("未配置 Showdoc Token")
 				}
 				return s.push(ctx, cfg.Token, alert.title, alert.content)
-			})
+			}})
 		}
-		if webhook := cfg.webhook(); webhook.Enabled {
-			s.deliverAlert(ctx, "Webhook", ev, alert, func(ctx context.Context) error {
+		if webhook.Enabled {
+			dispatch(webhookChannel, alertDelivery{ev, alert, func(ctx context.Context) error {
 				return s.pushWebhook(ctx, webhook, ev, alert)
-			})
+			}})
 		}
 	}
 }
@@ -257,6 +277,10 @@ func (s *Service) evaluateEvent(cfg NotifyConfig, ev ContainerAlertEvent) []pend
 }
 
 func (s *Service) deliverAlert(ctx context.Context, channel string, ev ContainerAlertEvent, alert pendingAlert, send func(context.Context) error) error {
+	return s.deliverAlertWithPolicy(ctx, channel, ev, alert, send, deliveryPolicy{attempts: 1})
+}
+
+func (s *Service) deliverAlertWithPolicy(ctx context.Context, channel string, ev ContainerAlertEvent, alert pendingAlert, send func(context.Context) error, policy deliveryPolicy) error {
 	rec := &sqlite.NotifyAlertRecord{
 		NodeID:        ev.NodeID,
 		NodeName:      ev.NodeName,
@@ -269,12 +293,10 @@ func (s *Service) deliverAlert(ctx context.Context, channel string, ev Container
 	}
 
 	// Keep legacy Showdoc titles unchanged. Channel labels in titles also work with historical schema/UI.
-	if channel == "Webhook" {
+	if channel == webhookChannel {
 		rec.Title = "[Webhook] " + rec.Title
 	}
-	pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	err := send(pushCtx)
+	err := sendWithRetry(ctx, send, policy)
 	rec.Status = "sent"
 	if err != nil {
 		rec.Status = "failed"
@@ -288,6 +310,28 @@ func (s *Service) deliverAlert(ctx context.Context, channel string, ev Container
 	if repo != nil {
 		if _, err := repo.SaveNotifyAlert(rec); err != nil {
 			log.Printf("[Notify] 保存告警历史失败: %v", err)
+		}
+	}
+	return err
+}
+
+func sendWithRetry(ctx context.Context, send func(context.Context) error, policy deliveryPolicy) error {
+	policy = policy.withDefaults()
+	var err error
+	for attempt := 0; attempt < policy.attempts; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		pushCtx, cancel := context.WithTimeout(ctx, policy.timeout)
+		err = send(pushCtx)
+		timedOut := errors.Is(pushCtx.Err(), context.DeadlineExceeded)
+		cancel()
+		var transient transientDeliveryError
+		if err == nil || (!timedOut && !errors.As(err, &transient)) {
+			return err
+		}
+		if attempt+1 < policy.attempts && !retry.Wait(ctx, policy.retryDelay) {
+			return ctx.Err()
 		}
 	}
 	return err

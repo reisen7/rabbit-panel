@@ -50,6 +50,13 @@ type Service struct {
 
 	alertRepo sqlite.INotifyAlertRepository
 
+	queueMu          sync.Mutex
+	eventQueue       chan ContainerAlertEvent
+	deliveryDone     chan struct{}
+	deliveryCancel   context.CancelFunc
+	eventQueueClosed bool
+	deliveryPolicy   deliveryPolicy
+
 	stateMu          sync.Mutex
 	cooldowns        map[string]time.Time
 	dieHistory       map[string][]time.Time
@@ -236,7 +243,7 @@ func (s *Service) testShowdoc(ctx context.Context, token, savedToken string) err
 
 func (s *Service) testWebhook(ctx context.Context, input *WebhookConfig, saved WebhookConfig) error {
 	ev := ContainerAlertEvent{Timestamp: s.now()}
-	return s.deliverAlert(ctx, "Webhook", ev, testAlert, func(ctx context.Context) error {
+	return s.deliverAlert(ctx, webhookChannel, ev, testAlert, func(ctx context.Context) error {
 		cfg := saved
 		if input != nil {
 			var err error
@@ -265,12 +272,12 @@ func (s *Service) push(ctx context.Context, token, title, content string) error 
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("发送失败，请检查面板能否访问 push.showdoc.com.cn")
+		return transientDeliveryError{fmt.Errorf("发送失败，请检查面板能否访问 push.showdoc.com.cn")}
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("Showdoc 推送返回 %d", resp.StatusCode)
+		return deliveryHTTPError(resp.StatusCode, fmt.Errorf("Showdoc 推送返回 %d", resp.StatusCode))
 	}
 	var result struct {
 		ErrorCode    int    `json:"error_code"`

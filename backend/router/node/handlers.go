@@ -86,13 +86,7 @@ func (r *handlers) handleNodeRegister(c *gin.Context) {
 }
 
 func (r *handlers) handleNodeHeartbeat(c *gin.Context) {
-	var reqBody struct {
-		NodeID     string  `json:"node_id"`
-		CPU        float64 `json:"cpu"`
-		Memory     float64 `json:"memory"`
-		Disk       float64 `json:"disk"`
-		Containers int     `json:"containers"`
-	}
+	var reqBody model.Heartbeat
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
 		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
@@ -105,11 +99,7 @@ func (r *handlers) handleNodeHeartbeat(c *gin.Context) {
 		respond.Error(c, http.StatusForbidden, "不允许伪造主节点心跳")
 		return
 	}
-	if !r.app.NodeService.UpdateHeartbeat(reqBody.NodeID, model.SystemStats{
-		CPU:    reqBody.CPU,
-		Memory: reqBody.Memory,
-		Disk:   reqBody.Disk,
-	}, reqBody.Containers) {
+	if !r.app.NodeService.UpdateHeartbeatWithHealth(reqBody) {
 		respond.Error(c, http.StatusNotFound, "节点未注册，请重新注册")
 		return
 	}
@@ -140,7 +130,10 @@ func (r *handlers) handleNodeEvent(c *gin.Context) {
 		}
 	}
 	if r.app.NotifyService != nil {
-		r.app.NotifyService.HandleEvent(c.Request.Context(), ev)
+		if err := r.app.NotifyService.EnqueueEvent(ev); err != nil {
+			respond.Error(c, http.StatusServiceUnavailable, err.Error())
+			return
+		}
 	}
 	respond.OK(c)
 }
@@ -160,7 +153,7 @@ func (r *handlers) handleContainerSchedule(c *gin.Context) {
 			status = http.StatusBadRequest
 		case errors.Is(err, nodes.ErrNodeNotFound):
 			status = http.StatusNotFound
-		case errors.Is(err, nodes.ErrNodeOffline):
+		case errors.Is(err, nodes.ErrNodeOffline), errors.Is(err, nodes.ErrDockerUnhealthy):
 			status = http.StatusConflict
 		case errors.Is(err, nodes.ErrNoAvailableNodes):
 			status = http.StatusServiceUnavailable
@@ -174,9 +167,13 @@ func (r *handlers) handleContainerSchedule(c *gin.Context) {
 func (r *handlers) handleAllContainers(c *gin.Context) {
 	localContainers, err := r.app.ContainerService.ListContainersForce(c.Request.Context())
 	if err != nil {
+		if c.Request.Context().Err() == nil && !errors.Is(err, context.Canceled) {
+			r.app.NodeService.RecordLocalDockerFailure(err)
+		}
 		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	allNodes := r.app.NodeService.GetAllNodesWithLocalContainers(len(localContainers))
 	localNode, ok := r.app.NodeService.GetNode(r.app.NodeService.LocalNodeID())
 	if !ok || localNode == nil {
 		localNode = &model.NodeInfo{ID: r.app.NodeService.LocalNodeID(), Name: "master"}
@@ -188,7 +185,7 @@ func (r *handlers) handleAllContainers(c *gin.Context) {
 	}
 
 	workers := make([]*model.NodeInfo, 0)
-	for _, node := range r.app.NodeService.GetAllNodes() {
+	for _, node := range allNodes {
 		if node.Mode == model.ModeWorker && node.Status == model.NodeStatusOnline {
 			workers = append(workers, node)
 		}

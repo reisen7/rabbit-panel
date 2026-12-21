@@ -48,14 +48,18 @@ echo "docker update completed"
 	}
 
 	s.updateStatusLocked("running", "")
-	s.writeRuntimeUpdateState(runtimeUpdateState{
+	if err := s.writeRuntimeUpdateState(runtimeUpdateState{
 		Status:         "running",
 		Stage:          "recreating",
 		Progress:       0,
 		ProgressKnown:  false,
 		LastUpdateTime: time.Now().Format(time.RFC3339),
 		OwnerPID:       os.Getpid(),
-	})
+	}); err != nil {
+		s.updateStatusLocked("failed", err.Error())
+		return err
+	}
+
 	cmd := exec.Command("nohup", "sh", scriptPath)
 	if err := cmd.Start(); err != nil {
 		s.updateStatusLocked("failed", err.Error())
@@ -67,6 +71,9 @@ echo "docker update completed"
 }
 
 func (s *Service) applyBinaryUpdate(prepared *verifiedBinary, deploy DeployConfig) error {
+	if err := s.checkApplyIdleLocked(); err != nil {
+		return err
+	}
 	execPath, err := os.Executable()
 	if err != nil {
 		return err
@@ -87,7 +94,7 @@ func (s *Service) applyBinaryUpdate(prepared *verifiedBinary, deploy DeployConfi
 	}
 
 	s.updateStatusLocked("applying", "")
-	s.writeRuntimeUpdateState(runtimeUpdateState{
+	if err := s.writeRuntimeUpdateState(runtimeUpdateState{
 		Status:             "applying",
 		Stage:              "applying",
 		Progress:           100,
@@ -97,7 +104,11 @@ func (s *Service) applyBinaryUpdate(prepared *verifiedBinary, deploy DeployConfi
 		PreparedVersion:    prepared.version,
 		PreparedBinaryPath: prepared.path,
 		OwnerPID:           os.Getpid(),
-	})
+	}); err != nil {
+		s.updateStatusLocked("failed", err.Error())
+		return err
+	}
+
 	if err := startDetachedUpdateScript(scriptPath); err != nil {
 		s.updateStatusLocked("failed", err.Error())
 		s.clearRuntimeUpdateState()
@@ -128,11 +139,25 @@ SERVICE_STOPPED=0
 BINARY_REPLACED=0
 SERVICE_START_ATTEMPTED=0
 mkdir -p "$(dirname "$LOG_FILE")"
+LOCK_FILE="$(dirname "$STATE_FILE")/apply.lock"
+LOCK_DIR=""
+# flock releases automatically on exit (including a killed helper). Keep the
+# inode instead of deleting a lock file while another process might open it.
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$LOCK_FILE"
+  if ! flock -n 9; then echo "an update task is already running" >&2; exit 1; fi
+else
+  # Portable test/helper fallback: fail closed if a previous lock remains.
+  LOCK_DIR="$LOCK_FILE.d"
+  if ! mkdir "$LOCK_DIR"; then echo "an update task is already running (or stale lock)" >&2; exit 1; fi
+  trap 'rmdir "$LOCK_DIR"' EXIT
+fi
 : >"$LOG_FILE"
 exec >>"$LOG_FILE" 2>&1
 now() {
-  date --iso-8601=seconds 2>/dev/null || date "+%%Y-%%m-%%dT%%H:%%M:%%S%%z"
+  date --iso-8601=seconds 2>/dev/null || date -u "+%%Y-%%m-%%dT%%H:%%M:%%SZ"
 }
+STARTED_AT="$(now)"
 sanitize() {
   printf '%%s' "$1" | tr '\n' ' ' | tr '\r' ' '
 }
@@ -147,13 +172,14 @@ write_state() {
     printf 'stage=%%s\n' "$stage"
     printf 'progress=%%s\n' "$progress"
     printf 'progress_known=true\n'
+    printf 'started_at=%%s\n' "$STARTED_AT"
     printf 'last_update_time=%%s\n' "$(now)"
     printf 'last_error=%%s\n' "$(sanitize "$error_message")"
     printf 'prepared=true\n'
     printf 'prepared_version=%%s\n' "$PREPARED_VERSION"
     printf 'prepared_binary_path=%%s\n' "$PREPARED_BIN"
     printf 'worker_pid=%%s\n' "$$"
-  } >"$STATE_FILE"
+  } >"$STATE_FILE.tmp" && [ ! -d "$STATE_FILE" ] && mv -f "$STATE_FILE.tmp" "$STATE_FILE"
 }
 write_result() {
   status="$1"
@@ -201,11 +227,12 @@ on_exit() {
     if [ "$SERVICE_STOPPED" -eq 1 ]; then
       rollback_service
     fi
-    rm -f "$TMP_BIN" || echo "could not remove staged binary"
+    rm -f "$TMP_BIN" "$STATE_FILE.tmp" || echo "could not remove staged files"
     write_result failed "$CURRENT_STAGE" false || echo "could not record update failure"
     rm -f "$STATE_FILE" || echo "could not remove update state"
     printf '%%s\n' "$CURRENT_STAGE"
   fi
+  if [ -n "$LOCK_DIR" ]; then rmdir "$LOCK_DIR" || true; fi
   exit "$code"
 }
 trap 'on_exit "$?"' EXIT
@@ -314,6 +341,9 @@ func shellQuote(value string) string {
 func ensureSystemctlAvailable() error {
 	if runtime.GOOS != "linux" {
 		return fmt.Errorf("binary auto update only supports linux, current os is %s", runtime.GOOS)
+	}
+	if _, err := exec.LookPath("flock"); err != nil {
+		return errors.New("flock is required for binary update apply")
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		return errors.New("systemctl not found; binary auto update requires running Rabbit Panel as a systemd service")

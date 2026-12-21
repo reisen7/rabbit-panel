@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	filerepo "rabbit-panel/repository/file"
 )
 
 func isolatedUpdateService(t *testing.T, mode string, version string) *Service {
@@ -273,7 +275,7 @@ func TestUpdateDownload_PersistsPreparedBinaryAndRechecksFileBeforeApply(t *test
 		expectedSHA: fmt.Sprintf("%x", sha256.Sum256([]byte(payload))),
 	}
 	s.stateMu.Lock()
-	err := s.beginDownloadLocked(task)
+	err := s.beginDownloadLocked(&task)
 	s.stateMu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -299,5 +301,130 @@ func TestUpdateDownload_PersistsPreparedBinaryAndRechecksFileBeforeApply(t *test
 	}
 	if _, err := s.verifyPreparedBinary(settings); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
 		t.Fatalf("expected recheck to fail, got %v", err)
+	}
+}
+
+type updateSettingsSaveHook struct {
+	stubUpdateFileRepo
+	beforeSave func(*filerepo.UpdateSettingsRecord) error
+}
+
+func (r *updateSettingsSaveHook) SaveUpdateSettings(settings *filerepo.UpdateSettingsRecord) error {
+	if err := r.beforeSave(settings); err != nil {
+		return err
+	}
+	return r.stubUpdateFileRepo.SaveUpdateSettings(settings)
+}
+
+func TestBinaryDownloadClearsRuntimeStateWhenCompletionWriteFails(t *testing.T) {
+	s := isolatedUpdateService(t, "binary", "1.0.0")
+	const payload = "local test package"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, payload)
+	}))
+	t.Cleanup(server.Close)
+	s.fileRepo = &updateSettingsSaveHook{beforeSave: func(settings *filerepo.UpdateSettingsRecord) error {
+		if settings.LastUpdateStatus != "downloaded" {
+			return nil
+		}
+		// Progress updates completed; make only the final atomic replacement fail.
+		if err := os.Remove(s.updateStatePath()); err != nil {
+			return err
+		}
+		return os.Mkdir(s.updateStatePath(), 0700)
+	}}
+	task := binaryDownload{
+		url: server.URL, version: "v2.0.0", path: filepath.Join(s.updateDir, "fixture"),
+		expectedSHA: fmt.Sprintf("%x", sha256.Sum256([]byte(payload))),
+	}
+	s.stateMu.Lock()
+	err := s.beginDownloadLocked(&task)
+	s.stateMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.runBinaryDownload(task)
+
+	settings, err := s.loadSettings()
+	if err != nil || settings.LastUpdateStatus != "failed" || !strings.Contains(settings.LastUpdateError, "update.state") {
+		t.Fatalf("completed-state failure not recorded: %+v, %v", settings, err)
+	}
+	if _, err := os.Stat(s.updateStatePath()); !os.IsNotExist(err) {
+		t.Fatalf("runtime artifact still present: %v", err)
+	}
+	if _, err := s.checkPreparationAllowed(); err != nil {
+		t.Fatalf("later update blocked: %v", err)
+	}
+}
+
+func TestBinaryDownloadContinuesAndLogsWhenProgressWriteFails(t *testing.T) {
+	s := isolatedUpdateService(t, "binary", "1.0.0")
+	if err := os.Mkdir(s.updateStatePath(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const payload = "local test package"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, payload)
+	}))
+	t.Cleanup(server.Close)
+	task := binaryDownload{
+		url: server.URL, path: filepath.Join(s.updateDir, "fixture"),
+		expectedSHA: fmt.Sprintf("%x", sha256.Sum256([]byte(payload))),
+	}
+	if err := s.downloadBinaryWithProgress(t.Context(), task); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(s.updateLogPath())
+	if err != nil || !strings.Contains(string(log), "write download progress state failed (downloading, 0%)") ||
+		!strings.Contains(string(log), "sha256 verified") {
+		t.Fatalf("download log: %s, %v", log, err)
+	}
+}
+
+func TestRuntimeUpdateRecoversFromStaleProcessState(t *testing.T) {
+	now := time.Now()
+	for _, test := range []struct {
+		name  string
+		state runtimeUpdateState
+	}{
+		{
+			name:  "current PID with no active download",
+			state: runtimeUpdateState{Status: "running", OwnerPID: os.Getpid()},
+		},
+		{
+			name: "live installer PID with expired task and recent progress",
+			state: runtimeUpdateState{Status: "applying", WorkerPID: os.Getpid(),
+				StartedAt: now.Add(-applyMaxLifetime - time.Minute).Format(time.RFC3339)},
+		},
+		{
+			name: "reused download PID with expired task and recent progress",
+			state: runtimeUpdateState{Status: "running", OwnerPID: os.Getppid(),
+				StartedAt: now.Add(-downloadMaxLifetime - time.Minute).Format(time.RFC3339)},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state := test.state
+			if state.OwnerPID == os.Getppid() && !processExists(state.OwnerPID) {
+				t.Skip("external PID checks require Linux /proc")
+			}
+			state.LastUpdateTime = now.Format(time.RFC3339)
+			s := isolatedUpdateService(t, "binary", "1.0.0")
+			if err := s.saveSettings(&Settings{LastUpdateStatus: state.Status}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.writeRuntimeUpdateState(state); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.checkPreparationAllowed(); err != nil {
+				t.Fatalf("abandoned state blocked next update: %v", err)
+			}
+			got, err := s.GetTaskStatus()
+			if err != nil || got.Status != "failed" {
+				t.Fatalf("recovered state = %+v, %v", got, err)
+			}
+			if _, ok := s.readRuntimeUpdateState(); ok {
+				t.Fatal("abandoned state was not removed")
+			}
+		})
 	}
 }

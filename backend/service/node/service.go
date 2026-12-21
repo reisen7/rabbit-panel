@@ -9,12 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/docker/docker/api/types"
-
 	model "rabbit-panel/model/node"
 	cacherepo "rabbit-panel/repository/cache"
 	dockerrepo "rabbit-panel/repository/docker"
-	"rabbit-panel/tool"
 )
 
 // Service 节点服务
@@ -29,6 +26,9 @@ type Service struct {
 
 	mu    sync.RWMutex
 	nodes map[string]*model.NodeInfo
+
+	localStatsMu   sync.Mutex
+	lastLocalStats model.Heartbeat
 
 	workerMu     sync.Mutex
 	workerCancel context.CancelFunc
@@ -61,6 +61,10 @@ func cloneNodeInfo(n *model.NodeInfo) *model.NodeInfo {
 		return nil
 	}
 	cp := *n
+	if n.DockerHealthy != nil {
+		health := *n.DockerHealthy
+		cp.DockerHealthy = &health
+	}
 	if !cp.LastSeen.IsZero() {
 		cp.LastSeenStr = cp.LastSeen.Format("2006-01-02 15:04:05")
 	}
@@ -99,6 +103,13 @@ func (s *Service) RegisterNode(node *model.NodeInfo) {
 			}
 		}
 	}
+	if old, ok := s.nodes[stored.ID]; ok && !stored.IsDockerHealthy() {
+		stored.CPU, stored.Memory, stored.Disk, stored.Containers = old.CPU, old.Memory, old.Disk, old.Containers
+	}
+	if stored.DockerHealthy == nil {
+		healthy := true
+		stored.DockerHealthy = &healthy
+	}
 	s.nodes[stored.ID] = stored
 }
 
@@ -112,24 +123,45 @@ func nodeHostOnly(id string) string {
 
 // UpdateHeartbeat 更新节点心跳。节点尚未注册时返回 false，由 Worker 触发重新注册。
 func (s *Service) UpdateHeartbeat(nodeID string, resources model.SystemStats, containers int) bool {
+	return s.UpdateHeartbeatWithHealth(model.Heartbeat{NodeID: nodeID, CPU: resources.CPU, Memory: resources.Memory, Disk: resources.Disk, Containers: containers})
+}
+
+func (s *Service) UpdateHeartbeatWithHealth(heartbeat model.Heartbeat) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	node, ok := s.nodes[nodeID]
+	node, ok := s.nodes[heartbeat.NodeID]
 	if !ok {
 		return false
 	}
-	node.CPU = resources.CPU
-	node.Memory = resources.Memory
-	node.Disk = resources.Disk
-	node.Containers = containers
+	applyHeartbeat(node, heartbeat)
+	return true
+}
+
+func applyHeartbeat(node *model.NodeInfo, hb model.Heartbeat) {
+	healthy := hb.DockerHealthy == nil || *hb.DockerHealthy
+	node.DockerHealthy = &healthy
+	node.DockerError = hb.DockerError
+	if healthy {
+		node.DockerError = ""
+		node.CPU, node.Memory, node.Disk, node.Containers = hb.CPU, hb.Memory, hb.Disk, hb.Containers
+	}
 	node.LastSeen = time.Now()
 	node.Status = model.NodeStatusOnline
-	return true
 }
 
 // GetAllNodes 获取所有节点（返回结构体副本，避免读锁下写入及返回内部指针产生竞态）
 func (s *Service) GetAllNodes() []*model.NodeInfo {
 	s.ensureLocalNode()
+	return s.snapshotNodes()
+}
+
+// GetAllNodesWithLocalContainers reuses a successful force-refresh of the local list.
+func (s *Service) GetAllNodesWithLocalContainers(count int) []*model.NodeInfo {
+	s.collectLocalStats(count, nil)
+	return s.snapshotNodes()
+}
+
+func (s *Service) snapshotNodes() []*model.NodeInfo {
 	s.refreshNodeStatus()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -248,7 +280,7 @@ func (s *Service) SelectBestNodeWithConstraints(constraints map[string]string) (
 	defer s.mu.RUnlock()
 	var best *model.NodeInfo
 	for _, n := range s.nodes {
-		if n.Status != model.NodeStatusOnline {
+		if n.Status != model.NodeStatusOnline || !n.IsDockerHealthy() {
 			continue
 		}
 		matched := true
@@ -292,6 +324,19 @@ func (s *Service) ensureLocalNode() {
 		return
 	}
 
+	s.localStats(context.Background())
+}
+
+// RecordLocalDockerFailure updates health when the aggregate endpoint cannot list Docker.
+func (s *Service) RecordLocalDockerFailure(err error) {
+	s.collectLocalStats(0, err)
+}
+
+func (s *Service) updateLocalNode(hb model.Heartbeat) {
+	if s.mode != model.ModeMaster {
+		return
+	}
+
 	address := s.host
 	if address == "" || address == "0.0.0.0" {
 		address = "127.0.0.1"
@@ -299,13 +344,6 @@ func (s *Service) ensureLocalNode() {
 	if s.port != "" {
 		address = address + ":" + s.port
 	}
-
-	cpu, _ := tool.GetCPUUsage()
-	mem, _ := tool.GetMemoryUsage()
-	disk, _ := tool.GetDiskUsage()
-	listCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	containers, _ := s.dockerRepo.ContainerList(listCtx, types.ContainerListOptions{All: true})
-	cancel()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -324,12 +362,10 @@ func (s *Service) ensureLocalNode() {
 	node.Mode = model.ModeMaster
 	node.Address = address
 
-	node.CPU = cpu
-	node.Memory = mem.Usage
-	node.Disk = disk.Usage
-	node.Containers = len(containers)
-	node.LastSeen = time.Now()
-	node.Status = model.NodeStatusOnline
+	// Local sampling already preserved its last successful metrics, including
+	// when the latest Docker call failed. Apply that snapshot as one update.
+	node.CPU, node.Memory, node.Disk, node.Containers = hb.CPU, hb.Memory, hb.Disk, hb.Containers
+	applyHeartbeat(node, hb)
 }
 
 const nodeOfflineAfter = 30 * time.Second
@@ -352,7 +388,8 @@ func (s *Service) refreshNodeStatus() {
 var (
 	ErrNodeNotFound     = &NodeError{"node not found"}
 	ErrNodeOffline      = &NodeError{"node is offline"}
-	ErrNoAvailableNodes = &NodeError{"no available nodes"}
+	ErrNoAvailableNodes = &NodeError{"no available nodes with healthy Docker"}
+	ErrDockerUnhealthy  = &NodeError{"node Docker is unhealthy"}
 )
 
 type NodeError struct {

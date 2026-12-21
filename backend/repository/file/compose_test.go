@@ -57,3 +57,43 @@ func TestComposeProjectPathTraversalBlocked(t *testing.T) {
 		t.Fatal("expected traversal exists-check to be false")
 	}
 }
+
+func TestSaveComposeFileResolvesExistingNamesAndDefaults(t *testing.T) {
+	repo := New()
+	repo.composeBaseDir = t.TempDir()
+	for _, name := range []string{"docker-compose.yaml", "compose.yml", "compose.yaml", "docker-compose.yml"} {
+		t.Run(name, func(t *testing.T) {
+			project := name + "-project"
+			dir := repo.GetComposeProjectDir(project)
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(dir, name)
+			if err := os.WriteFile(target, []byte("old"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.CreateComposeProject(project, "ignored"); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := repo.GetComposeFile(project); err != nil || got != "old" {
+				t.Fatalf("read=%q %v", got, err)
+			}
+			if err := repo.SaveComposeFile(project, "new"); err != nil {
+				t.Fatal(err)
+			}
+			if data, err := os.ReadFile(target); err != nil || string(data) != "new" {
+				t.Fatalf("original path=%q %v", data, err)
+			}
+			entries, _ := os.ReadDir(dir)
+			if len(entries) != 1 || entries[0].Name() != name {
+				t.Fatalf("unexpected files: %v", entries)
+			}
+		})
+	}
+	if err := repo.CreateComposeProject("fresh", "new"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(repo.GetComposeProjectDir("fresh"), "docker-compose.yml")); err != nil || string(data) != "new" {
+		t.Fatalf("default=%q %v", data, err)
+	}
+}

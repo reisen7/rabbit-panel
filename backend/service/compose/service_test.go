@@ -2,6 +2,8 @@ package compose
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -58,5 +60,36 @@ func TestComposeListProjectsSingleContainerList(t *testing.T) {
 	}
 	if statusByName["app-a"] != "running" || statusByName["app-b"] != "partial" || statusByName["app-c"] != "stopped" || statusByName["app-d"] != "stopped" {
 		t.Fatalf("unexpected compose statuses: %+v", statusByName)
+	}
+}
+
+func TestComposeRevisionUpdatesOriginalYamlFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := filerepo.New()
+	dir := repo.GetComposeProjectDir("project")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	yaml := filepath.Join(dir, "docker-compose.yaml")
+	const old = "name: actual-project\nservices: {}\n"
+	const next = "name: updated-project\nservices: {}\n"
+	if err := os.WriteFile(yaml, []byte(old), 0644); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(&countingDockerRepo{}, repo)
+	if got, err := svc.GetProjectFile("project"); err != nil || got != old {
+		t.Fatalf("file=%s %v", got, err)
+	}
+	if err := svc.SaveProjectFile("project", next, FileETag(old)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(yaml); err != nil || string(got) != next {
+		t.Fatalf("yaml=%s %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "docker-compose.yml")); !os.IsNotExist(err) {
+		t.Fatalf("extra yml exists: %v", err)
+	}
+	if name := effectiveComposeName(dir); name != "updated-project" {
+		t.Fatalf("effective compose name=%s", name)
 	}
 }

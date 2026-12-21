@@ -94,22 +94,11 @@ func (s *Service) pollLoop(ctx context.Context) {
 			continue
 		}
 		backoff = time.Second
-		dirty := false
-		if updates.Buf != "" && updates.Buf != cursor {
-			if s.setCursorInMemory(updates.Buf) {
-				dirty = true
+		if err := s.processBatch(ctx, token, updates); err != nil && ctx.Err() == nil {
+			log.Printf("[WeChat] process batch: %v", err)
+			if !retry.Wait(ctx, time.Second) {
+				return
 			}
-		}
-		for _, msg := range updates.Msgs {
-			if ctx.Err() != nil {
-				break
-			}
-			if s.handleIncoming(ctx, msg) {
-				dirty = true
-			}
-		}
-		if dirty {
-			s.flushStore()
 		}
 		if ctx.Err() != nil {
 			return
@@ -117,12 +106,45 @@ func (s *Service) pollLoop(ctx context.Context) {
 	}
 }
 
+func (s *Service) processBatch(ctx context.Context, token string, updates updatesBody) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Retry a previous write before a replay can skip IDs already in memory.
+	if err := s.persistProcessed(0, token); err != nil {
+		return err
+	}
+	for _, msg := range updates.Msgs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, currentToken, _ := s.creds(); currentToken != token {
+			return errSessionExpired
+		}
+		processed, err := s.handleIncoming(ctx, msg)
+		if err != nil {
+			return err
+		}
+		if processed {
+			if err := s.persistProcessed(msg.MessageID, token); err != nil {
+				return err
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if updates.Buf != "" {
+		return s.commitCursor(updates.Buf, token)
+	}
+	return nil
+}
+
 func (s *Service) expireSession() {
 	s.mu.Lock()
 	s.store = newWeChatStore()
 	s.sessionExpired = true
 	s.qr = WeChatQR{}
-	s.seen = map[int64]time.Time{}
 	if err := s.persistLocked(); err != nil {
 		log.Printf("[WeChat] clear session: %v", err)
 	}
@@ -139,38 +161,28 @@ func (s *Service) allowsBoundUser(userID string) bool {
 	return bound != "" && userID == bound
 }
 
-func (s *Service) handleIncoming(ctx context.Context, msg wireMessage) bool {
-	dirty := false
-	userID := msg.FromUserID
-	if msg.MessageType == 2 {
-		userID = msg.ToUserID
+func (s *Service) handleIncoming(ctx context.Context, msg wireMessage) (processed bool, err error) {
+	if msg.MessageType != 1 || msg.GroupID != "" || msg.MessageState == 1 || s.hasProcessed(msg.MessageID) {
+		return false, nil
 	}
+	userID := msg.FromUserID
 	if userID == "" {
-		return false
+		return false, nil
 	}
 	if !s.allowsBoundUser(userID) {
 		log.Printf("[WeChat] 拒绝非绑定账号的消息")
-		return false
+		return false, nil
 	}
-	if msg.ContextToken != "" {
-		if s.rememberContextInMemory(userID, msg.ContextToken) {
-			dirty = true
-		}
-	}
-	if msg.MessageType != 1 || msg.GroupID != "" || msg.MessageState == 1 {
-		return dirty
-	}
-	if msg.MessageID != 0 && !s.markSeen(msg.MessageID) {
-		return dirty
-	}
+	s.rememberContextInMemory(userID, msg.ContextToken)
+
 	text := messageText(msg)
 	if strings.TrimSpace(text) == "" {
 		_ = s.reply(ctx, userID, "目前只支持文字消息。")
-		return dirty
+		return ctx.Err() == nil, ctx.Err()
 	}
 	if s.agent == nil {
 		_ = s.reply(ctx, userID, "智能体暂时无法回复，请稍后再试。")
-		return dirty
+		return ctx.Err() == nil, ctx.Err()
 	}
 	timeout := s.agentTimeout
 	if timeout <= 0 {
@@ -180,9 +192,12 @@ func (s *Service) handleIncoming(ctx context.Context, msg wireMessage) bool {
 	reply, err := s.agent.Complete(agentCtx, text, s.history(userID))
 	cancel()
 	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
 		log.Printf("[WeChat] agent: %v", err)
 		_ = s.reply(ctx, userID, "智能体暂时无法回复，请稍后再试。")
-		return dirty
+		return ctx.Err() == nil, ctx.Err()
 	}
 	reply = strings.TrimSpace(reply)
 	if reply == "" {
@@ -190,10 +205,12 @@ func (s *Service) handleIncoming(ctx context.Context, msg wireMessage) bool {
 	}
 	if err := s.reply(ctx, userID, reply); err != nil {
 		log.Printf("[WeChat] send: %v", err)
-		return dirty
+		// Complete already executed the agent. Do not rerun potentially
+		// side-effecting operations merely because sending the reply failed.
+		return true, nil
 	}
 	s.appendHistoryInMemory(userID, text, reply)
-	return true
+	return true, nil
 }
 
 func (s *Service) reply(ctx context.Context, userID, text string) error {
