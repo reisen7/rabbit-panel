@@ -206,6 +206,25 @@ export default {
 
   // Containers
   container: {
+    currentNode: '当前节点',
+    overview: '全节点总览',
+    nodeColumn: '节点',
+    allNodes: '全部节点',
+    allStatuses: '全部状态',
+    allImages: '全部镜像',
+    restarting: '重启中',
+    removing: '移除中',
+    filterNode: '按节点筛选',
+    filterImage: '按镜像筛选',
+    overviewSearch: '搜索名称、ID 或镜像',
+    overviewIncomplete: '部分节点的容器列表未能加载',
+    overviewLoadFailed: '全节点总览刷新失败。',
+    dockerUnavailable: 'Docker 不可用',
+    nodeQueryFailed: '查询容器列表失败：{error}',
+    locateNodeMissing: '节点 {node} 已不在节点列表中。',
+    locateNodeOffline: '节点 {node} 已离线。',
+    locateListFailed: '暂时无法加载该节点的容器列表。',
+    locateContainerMissing: '在该节点上未找到容器 {name}，它可能已被删除。',
     title: '容器管理',
     list: '容器列表',
     create: '创建容器',
@@ -235,6 +254,8 @@ export default {
     pruneEmpty: 'Docker 未删除任何容器，列表已刷新。',
     pruneSuccess: '已清理 {count} 个已停止容器，释放 {size}',
     confirmRemove: '确定要删除此容器吗？',
+    confirmRemoveTarget: '确定要删除节点 {node} 上的容器 {name}（{id}）吗？',
+    targetInfo: '节点：{node} · 容器 ID：{id}',
     containerName: '容器名称',
     hostPort: '主机端口',
     containerPort: '容器端口',
@@ -315,6 +336,15 @@ export default {
 
   // Container Config
   config: {
+    healthTimeout: 'Docker 健康检查超时',
+    healthTimeoutTip: '保留原容器，直到 Docker 报告新容器健康。检查失败或超时会恢复原容器。',
+    stabilityPeriod: '稳定观察期',
+    stabilityPeriodNoHealth: '无健康检查时的稳定观察期',
+    stabilityPeriodTip: '保留原容器，观察新容器是否持续运行。新容器退出或重启时会恢复原容器。',
+    imageHealthTip: '更换镜像后，新容器将按新镜像的 Docker HEALTHCHECK 决定采用健康检查超时还是稳定观察期，下面可同时调整两种保护参数。',
+    oldWorkerChecks: '当前节点版本暂不支持自定义健康检查或稳定观察期，将使用默认重建保护。',
+    seconds: '{seconds} 秒',
+    secondsRange: '请输入 1–{max} 秒的整数，推荐 {recommended} 秒。',
     basicInfo: '基本信息',
     containerId: '容器 ID',
     fullId: '完整 ID',
@@ -889,6 +919,8 @@ export default {
   },
 
   notify: {
+    locateContainer: '定位容器',
+    viewContainerLogs: '查看日志',
     title: '通知管理',
     intro: '实时告警覆盖所有节点，定时巡检仅针对当前节点。',
     alerts: '实时告警',

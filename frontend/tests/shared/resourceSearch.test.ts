@@ -20,7 +20,7 @@ import { useVolumeStore } from '@/features/volume/store'
 
 vi.mock('@xterm/xterm', () => ({ Terminal: vi.fn() }))
 vi.mock('@/router', () => ({ default: {} }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
+vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }), useRouter: () => ({}) }))
 
 enableAutoUnmount(afterEach)
 afterEach(() => vi.restoreAllMocks())

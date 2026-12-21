@@ -206,6 +206,25 @@ export default {
 
   // Containers
   container: {
+    currentNode: 'Current node',
+    overview: 'All-node overview',
+    nodeColumn: 'Node',
+    allNodes: 'All nodes',
+    allStatuses: 'All statuses',
+    allImages: 'All images',
+    restarting: 'Restarting',
+    removing: 'Removing',
+    filterNode: 'Filter by node',
+    filterImage: 'Filter by image',
+    overviewSearch: 'Search name, ID or image',
+    overviewIncomplete: 'Some nodes could not be listed',
+    overviewLoadFailed: 'Could not refresh the all-node overview.',
+    dockerUnavailable: 'Docker unavailable',
+    nodeQueryFailed: 'List request failed: {error}',
+    locateNodeMissing: 'Node {node} is no longer registered.',
+    locateNodeOffline: 'Node {node} is offline.',
+    locateListFailed: 'Could not load the container list for this node.',
+    locateContainerMissing: 'Container {name} was not found on this node. It may have been removed.',
     title: 'Container Management',
     list: 'Container List',
     create: 'Create Container',
@@ -235,6 +254,8 @@ export default {
     pruneEmpty: 'Docker removed no containers. The list was refreshed.',
     pruneSuccess: 'Removed {count} stopped containers, reclaimed {size}',
     confirmRemove: 'Are you sure you want to remove this container?',
+    confirmRemoveTarget: 'Are you sure you want to remove container {name} ({id}) on node {node}?',
+    targetInfo: 'Node: {node} · Container ID: {id}',
     containerName: 'Container Name',
     hostPort: 'Host Port',
     containerPort: 'Container Port',
@@ -315,6 +336,15 @@ export default {
 
   // Container Config
   config: {
+    healthTimeout: 'Docker health-check timeout',
+    healthTimeoutTip: 'Keep the original container until Docker reports the replacement healthy. A failure or timeout restores the original.',
+    stabilityPeriod: 'Stability observation period',
+    stabilityPeriodNoHealth: 'Stability period without health check',
+    stabilityPeriodTip: 'Keep the original container while the replacement runs without exiting or restarting. A failure restores the original.',
+    imageHealthTip: 'When the image changes, the replacement’s new Docker HEALTHCHECK decides whether the health-check timeout or stability period applies. Both protections can be adjusted below.',
+    oldWorkerChecks: 'This node version does not support custom health checks or stability observation. Default recreation protection will be used.',
+    seconds: '{seconds}s',
+    secondsRange: 'Enter 1–{max} whole seconds. Recommended: {recommended}s.',
     basicInfo: 'Basic Info',
     containerId: 'Container ID',
     fullId: 'Full ID',
@@ -889,6 +919,8 @@ export default {
   },
 
   notify: {
+    locateContainer: 'Locate container',
+    viewContainerLogs: 'View logs',
     title: 'Notifications',
     intro: 'Live alerts cover all nodes. Scheduled checks apply to the current node.',
     alerts: 'Live alerts',

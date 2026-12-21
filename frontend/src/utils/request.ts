@@ -46,8 +46,10 @@ export function handleUnauthorized(): void {
 request.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
     const targetNodeId = getTargetNodeId()
-    const url = (config.url || '').split('?')[0] || ''
-    if (targetNodeId && isNodeScopedPath(url) && !config.headers.has('X-Target-Node')) {
+    const url = (config.url || '').split('?')[0]?.replace(/\/+$/, '') || ''
+    if (url === '/containers/all') {
+      config.headers.delete('X-Target-Node')
+    } else if (targetNodeId && isNodeScopedPath(url) && !config.headers.has('X-Target-Node')) {
       config.headers['X-Target-Node'] = targetNodeId
     }
     return config

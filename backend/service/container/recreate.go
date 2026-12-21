@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -14,9 +15,14 @@ import (
 )
 
 const (
-	recreationTimeout = 2 * time.Minute
-	recoveryTimeout   = time.Minute
-	startupProbeDelay = 500 * time.Millisecond
+	stopPhaseTimeout             = 45 * time.Second
+	maxStopTimeoutSeconds        = 30
+	backupRenameTimeout          = 30 * time.Second
+	createReplacementTimeout     = 60 * time.Second
+	startReplacementTimeout      = 30 * time.Second
+	backupCleanupTimeout         = 15 * time.Second
+	finalReplacementCheckTimeout = 2 * time.Second
+	recoveryTimeout              = time.Minute
 )
 
 func (s *Service) recreateContainer(ctx context.Context, plan *configPlan, markExpectedStop func(string)) (model.ConfigResult, error) {
@@ -32,28 +38,40 @@ func (s *Service) recreateContainer(ctx context.Context, plan *configPlan, markE
 	}
 
 	// A disconnected browser must not strand a stopped backup.
-	operation, cancel := context.WithTimeout(context.WithoutCancel(ctx), recreationTimeout)
-	defer cancel()
+	detached := context.WithoutCancel(ctx)
+
+	s.protectRecreationID(plan.original.ID)
+	defer s.unprotectRecreationID(plan.original.ID)
+
 	backup := containerBackup{
 		id:           plan.original.ID,
 		originalName: strings.TrimPrefix(plan.original.Name, "/"),
 		wasRunning:   plan.original.State.Running,
 	}
-	if err := s.backupOriginal(operation, &backup, markExpectedStop); err != nil {
+	if err := s.backupOriginal(detached, &backup, plan.original, markExpectedStop); err != nil {
 		return model.ConfigResult{}, err
 	}
 
+	createCtx, cancelCreate := context.WithTimeout(detached, createReplacementTimeout)
 	networks := networkConfig(plan.original, &plan.host)
-	created, err := s.dockerRepo.ContainerCreate(operation, replacement, &plan.host, networks, nil, plan.name)
+	created, err := s.dockerRepo.ContainerCreate(createCtx, replacement, &plan.host, networks, nil, plan.name)
+	cancelCreate()
+	if created.ID != "" {
+		s.protectRecreationID(created.ID)
+		defer s.unprotectRecreationID(created.ID)
+	}
 	if err == nil && backup.wasRunning {
-		err = s.startAndVerifyReplacement(operation, created.ID)
+		err = s.startAndVerifyReplacement(detached, created.ID, plan.checks)
 	}
 	if err != nil {
-		return model.ConfigResult{}, s.rollbackRecreation(operation, backup, created.ID, err)
+		return model.ConfigResult{}, s.rollbackRecreation(detached, backup, created.ID, err)
 	}
 
 	result := model.ConfigResult{Status: "success", ContainerID: created.ID, Recreated: true}
-	if err := s.dockerRepo.ContainerRemove(operation, backup.id, container.RemoveOptions{}); err != nil {
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), backupCleanupTimeout)
+	err = s.dockerRepo.ContainerRemove(cleanupCtx, backup.id, container.RemoveOptions{})
+	cancelCleanup()
+	if err != nil {
 		result.Warning = fmt.Sprintf("重建成功，但备份 %s 清理失败: %v", backup.backupName, err)
 	}
 	if s.replaceScheduledContainerID != nil {
@@ -92,6 +110,9 @@ func (s *Service) prepareReplacement(ctx context.Context, plan *configPlan) (*co
 	if err := applyReplacementChanges(original, &config, &plan.host, changes); err != nil {
 		return nil, err
 	}
+	if config.Image != original.Config.Image {
+		s.resetInheritedHealthcheck(ctx, original, &config)
+	}
 
 	image, _, err := s.dockerRepo.ImageInspectWithRaw(ctx, config.Image)
 	if err != nil {
@@ -103,6 +124,34 @@ func (s *Service) prepareReplacement(ctx context.Context, plan *configPlan) (*co
 	return &config, nil
 }
 
+// resetInheritedHealthcheck lets Docker apply the replacement image's HEALTHCHECK
+// when the original healthcheck merely came from the old image.
+func (s *Service) resetInheritedHealthcheck(ctx context.Context, original types.ContainerJSON, config *container.Config) {
+	originalHealth := original.Config.Healthcheck
+	if originalHealth == nil {
+		return
+	}
+	ref := original.Image
+	if ref == "" {
+		ref = original.Config.Image
+	}
+	originalImage, _, err := s.dockerRepo.ImageInspectWithRaw(ctx, ref)
+	if err != nil {
+		if isHealthcheckDisabled(originalHealth) {
+			return
+		}
+		config.Healthcheck = nil
+		return
+	}
+	if originalImage.Config != nil && reflect.DeepEqual(originalHealth, originalImage.Config.Healthcheck) {
+		config.Healthcheck = nil
+	}
+}
+
+func isHealthcheckDisabled(health *container.HealthConfig) bool {
+	return health != nil && len(health.Test) > 0 && health.Test[0] == "NONE"
+}
+
 type containerBackup struct {
 	id           string
 	originalName string
@@ -110,37 +159,222 @@ type containerBackup struct {
 	wasRunning   bool
 }
 
-func (s *Service) backupOriginal(ctx context.Context, backup *containerBackup, markExpectedStop func(string)) error {
+func (s *Service) backupOriginal(parent context.Context, backup *containerBackup, original types.ContainerJSON, markExpectedStop func(string)) error {
 	if backup.wasRunning {
 		if markExpectedStop != nil {
 			markExpectedStop(backup.id)
 		}
-		if err := s.dockerRepo.ContainerStop(ctx, backup.id, nil); err != nil {
-			return fmt.Errorf("停止原容器失败: %w", err)
+		if err := s.stopOriginal(parent, original); err != nil {
+			return err
 		}
 	}
+	renameCtx, cancelRename := context.WithTimeout(parent, backupRenameTimeout)
+	defer cancelRename()
 	name := fmt.Sprintf("%s-backup-%d", backup.originalName, time.Now().UnixNano())
-	if err := s.dockerRepo.ContainerRename(ctx, backup.id, name); err != nil {
-		return s.rollbackRecreation(ctx, *backup, "", err)
+	if err := s.dockerRepo.ContainerRename(renameCtx, backup.id, name); err != nil {
+		return s.rollbackRecreation(parent, *backup, "", err)
 	}
 	backup.backupName = name
 	return nil
 }
 
-func (s *Service) startAndVerifyReplacement(ctx context.Context, id string) error {
-	if err := s.dockerRepo.ContainerStart(ctx, id, container.StartOptions{}); err != nil {
-		return err
+func (s *Service) stopOriginal(parent context.Context, original types.ContainerJSON) error {
+	stopTimeout := maxStopTimeoutSeconds
+	if original.Config != nil && original.Config.StopTimeout != nil &&
+		*original.Config.StopTimeout > 0 && *original.Config.StopTimeout < stopTimeout {
+		stopTimeout = *original.Config.StopTimeout
 	}
-	// Start can succeed even if the entrypoint exits immediately.
-	time.Sleep(startupProbeDelay)
-	replacement, err := s.dockerRepo.ContainerInspect(ctx, id)
+	stopCtx, cancelStop := context.WithTimeout(parent, stopPhaseTimeout)
+	err := s.dockerRepo.ContainerStop(stopCtx, original.ID, &stopTimeout)
+	cancelStop()
+	if err == nil {
+		return nil
+	}
+
+	// Docker may have stopped the container even though the stop request failed or timed out.
+	recovery, cancelRecovery := context.WithTimeout(context.WithoutCancel(parent), recoveryTimeout)
+	defer cancelRecovery()
+	inspected, inspectErr := s.dockerRepo.ContainerInspect(recovery, original.ID)
+	if inspectErr != nil {
+		return fmt.Errorf("停止原容器失败: %w；无法确认原容器状态: %v", err, inspectErr)
+	}
+	if inspected.ContainerJSONBase == nil || inspected.State == nil {
+		return fmt.Errorf("停止原容器失败: %w；无法确认原容器状态", err)
+	}
+	if inspected.State.Running {
+		return fmt.Errorf("停止原容器失败（原容器仍在运行）: %w", err)
+	}
+	if restartErr := s.dockerRepo.ContainerStart(recovery, original.ID, container.StartOptions{}); restartErr != nil {
+		return fmt.Errorf("停止原容器失败: %w；检测到原容器已停止，自动重新启动原容器失败: %v", err, restartErr)
+	}
+	return fmt.Errorf("停止原容器失败: %w；检测到原容器已停止，已重新启动原容器", err)
+}
+
+func HasHealthcheck(config *container.Config) bool {
+	return config != nil && config.Healthcheck != nil &&
+		len(config.Healthcheck.Test) > 0 && config.Healthcheck.Test[0] != "NONE"
+}
+
+func (s *Service) startAndVerifyReplacement(ctx context.Context, id string, checks model.RecreationChecks) error {
+	startCtx, cancelStart := context.WithTimeout(ctx, startReplacementTimeout)
+	err := s.dockerRepo.ContainerStart(startCtx, id, container.StartOptions{})
+	cancelStart()
+	if err != nil {
+		return fmt.Errorf("启动新容器失败: %w", err)
+	}
+	started := time.Now()
+	// Inspect the created container: Docker can merge a new image's HEALTHCHECK.
+	inspectCtx, cancelInspect := context.WithTimeout(ctx, firstInspectTimeout(checks))
+	replacement, err := s.inspectRunningReplacement(inspectCtx, id)
+	cancelInspect()
 	if err != nil {
 		return err
 	}
-	if replacement.ContainerJSONBase == nil || replacement.State == nil || !replacement.State.Running || replacement.State.Restarting {
-		return errors.New("新容器启动后退出")
+
+	seconds := replacementCheckSeconds(replacement.Config, checks)
+	deadline := started.Add(time.Duration(seconds) * time.Second)
+	// Verification owns a fresh budget from ContainerStart, plus a short final probe grace.
+	verifyCtx, cancelVerify := context.WithTimeout(ctx, max(0, time.Until(deadline))+finalReplacementCheckTimeout)
+	defer cancelVerify()
+	if HasHealthcheck(replacement.Config) {
+		return s.waitForReplacementHealth(verifyCtx, id, deadline, seconds, replacement.State)
 	}
-	return nil
+	return s.observeReplacementStability(verifyCtx, id, deadline)
+}
+
+func firstInspectTimeout(checks model.RecreationChecks) time.Duration {
+	seconds := 0
+	for _, candidate := range []int{checks.HealthTimeoutSeconds, checks.StabilitySeconds} {
+		if candidate > 0 && (seconds == 0 || candidate < seconds) {
+			seconds = candidate
+		}
+	}
+	if seconds == 0 {
+		// The default no-healthcheck window is the tightest possible check budget.
+		seconds = 3
+	}
+	return min(max(time.Duration(seconds)*time.Second, 5*time.Second), 15*time.Second)
+}
+
+func replacementCheckSeconds(config *container.Config, checks model.RecreationChecks) int {
+	if HasHealthcheck(config) {
+		if checks.HealthTimeoutSeconds > 0 {
+			return checks.HealthTimeoutSeconds
+		}
+		return 60
+	}
+	if checks.StabilitySeconds > 0 {
+		return checks.StabilitySeconds
+	}
+	return 3
+}
+
+func (s *Service) inspectRunningReplacement(ctx context.Context, id string) (types.ContainerJSON, error) {
+	replacement, err := s.dockerRepo.ContainerInspect(ctx, id)
+	if err != nil {
+		return replacement, fmt.Errorf("检查新容器状态失败: %w", err)
+	}
+	switch {
+	case replacement.ContainerJSONBase == nil || replacement.State == nil:
+		return replacement, errors.New("新容器状态缺失")
+	case replacement.State.Restarting || replacement.RestartCount > 0:
+		return replacement, errors.New("新容器启动后发生重启")
+	case !replacement.State.Running:
+		return replacement, fmt.Errorf("新容器启动后退出（退出码 %d）", replacement.State.ExitCode)
+	}
+	return replacement, nil
+}
+
+func replacementHealth(state *types.ContainerState) (bool, error) {
+	if state == nil || state.Health == nil {
+		return false, nil
+	}
+	switch state.Health.Status {
+	case "healthy":
+		return true, nil
+	case "unhealthy":
+		return true, errors.New("新容器未通过 Docker 健康检查（unhealthy）")
+	default:
+		return false, nil
+	}
+}
+
+func (s *Service) waitForReplacementHealth(base context.Context, id string, deadline time.Time, seconds int, state *types.ContainerState) error {
+	for {
+		if done, err := replacementHealth(state); done {
+			return err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return s.confirmReplacementHealth(base, id, seconds)
+		}
+		if err := waitForReplacementProbe(base, min(s.recreationProbeInterval, remaining)); err != nil {
+			if base.Err() != nil {
+				return fmt.Errorf("检查新容器健康状态失败: %w", base.Err())
+			}
+			return fmt.Errorf("等待新容器通过 Docker 健康检查超时（%d 秒）", seconds)
+		}
+		if time.Until(deadline) <= 0 {
+			return s.confirmReplacementHealth(base, id, seconds)
+		}
+		probeCtx, cancelProbe := context.WithTimeout(base, time.Until(deadline))
+		next, err := s.inspectRunningReplacement(probeCtx, id)
+		timedOut := probeCtx.Err() == context.DeadlineExceeded
+		cancelProbe()
+		if timedOut {
+			return s.confirmReplacementHealth(base, id, seconds)
+		}
+		if err != nil {
+			if base.Err() != nil {
+				return fmt.Errorf("检查新容器健康状态失败: %w", base.Err())
+			}
+			return err
+		}
+		state = next.State
+	}
+}
+
+func (s *Service) confirmReplacementHealth(base context.Context, id string, seconds int) error {
+	probeCtx, cancel := context.WithTimeout(base, finalReplacementCheckTimeout)
+	defer cancel()
+	next, err := s.inspectRunningReplacement(probeCtx, id)
+	if err != nil {
+		if probeCtx.Err() != nil {
+			return fmt.Errorf("等待新容器通过 Docker 健康检查超时（%d 秒）", seconds)
+		}
+		return err
+	}
+	if done, healthErr := replacementHealth(next.State); done {
+		return healthErr
+	}
+	return fmt.Errorf("等待新容器通过 Docker 健康检查超时（%d 秒）", seconds)
+}
+
+func (s *Service) observeReplacementStability(ctx context.Context, id string, deadline time.Time) error {
+	for {
+		remaining := time.Until(deadline)
+		finalProbe := remaining <= s.recreationProbeInterval
+		if err := waitForReplacementProbe(ctx, max(0, min(s.recreationProbeInterval, remaining))); err != nil {
+			return fmt.Errorf("观察新容器稳定运行失败: %w", err)
+		}
+		if _, err := s.inspectRunningReplacement(ctx, id); err != nil {
+			return err
+		}
+		if finalProbe {
+			return nil
+		}
+	}
+}
+
+func waitForReplacementProbe(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return ctx.Err()
+	}
 }
 
 func (s *Service) rollbackRecreation(ctx context.Context, backup containerBackup, replacementID string, cause error) error {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import { History, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
@@ -8,6 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { clearNotifyHistory, getNotifyHistory, type NotifyAlertRecord, errorText } from '../api'
+import { containerLocation } from '@/features/container/location'
 
 const { t } = useI18n()
 const toast = useToast()
@@ -162,6 +164,13 @@ onMounted(loadHistory)
           <p v-if="item.error_message" class="text-destructive break-words text-[11px]">
             {{ item.error_message }}
           </p>
+          <div v-if="item.container_id || item.container_name" class="flex flex-wrap gap-2 pt-1">
+            <Button v-for="action in (['locate', 'logs'] as const)" :key="action" variant="outline" size="sm" as-child>
+              <RouterLink :to="containerLocation(item.node_id || '', item.container_id, item.container_name, action)">
+                {{ t(action === 'locate' ? 'notify.locateContainer' : 'notify.viewContainerLogs') }}
+              </RouterLink>
+            </Button>
+          </div>
         </div>
       </div>
     </CardContent>

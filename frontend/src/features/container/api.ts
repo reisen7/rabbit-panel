@@ -4,6 +4,7 @@ import { targetNodeHeaders, withTargetNode, getTargetNodeId } from '@/features/n
 import { consumeSSEStream, isAbortError } from '@/utils/sse'
 import type {
   ContainerInfo,
+  ContainerOverview,
   ContainerConfig,
   ContainerPruneResult,
   ContainerStats,
@@ -33,6 +34,13 @@ export const containerApi = {
     const response = await request.get<ContainerInfo[]>('/containers', {
       headers: { 'X-Target-Node': nodeId },
       params: { _t: Date.now(), ...(refresh ? { refresh: 'true' } : {}) }
+    })
+    return response.data
+  },
+
+  async listOverview(): Promise<ContainerOverview> {
+    const response = await request.get<ContainerOverview>('/containers/all', {
+      params: { with_meta: 1, _t: Date.now() },
     })
     return response.data
   },
@@ -184,32 +192,26 @@ export const containerApi = {
     }
   },
 
-  /**
-   * Get container logs as SSE stream
-   * @param containerId Container ID
-   * @param tail Number of lines or 'all' for all logs
-   * @param follow Whether to follow new logs (default: true)
-   * @returns EventSource for streaming logs
-   */
-  logs(containerId: string, tail: number | string = 100, follow: boolean = true): EventSource {
-    return new EventSource(withTargetNode(`/api/containers/logs?id=${encodeURIComponent(containerId)}&tail=${tail}&follow=${follow}`))
-  },
-
-  async logsOnce(containerId: string, tail: number | string = 'all'): Promise<string[]> {
-    const response = await fetch(withTargetNode(`/api/containers/logs?id=${encodeURIComponent(containerId)}&tail=${tail}&follow=false`), {
-      headers: targetNodeHeaders(),
+  async streamLogs(containerId: string, options: {
+    follow: boolean
+    nodeId?: string
+    signal: AbortSignal
+    onOpen: () => void
+    onLine: (line: string) => void
+  }): Promise<void> {
+    const { follow, nodeId = getTargetNodeId(), signal, onOpen, onLine } = options
+    const tail = follow ? '100' : 'all'
+    const response = await fetch(`/api/containers/logs?id=${encodeURIComponent(containerId)}&tail=${tail}&follow=${follow}`, {
+      headers: { 'X-Target-Node': nodeId, Accept: 'text/event-stream' },
+      signal,
     })
     if (response.status === 401) handleUnauthorized()
-    if (!response.ok) {
+    if (!response.ok || !response.body) {
       throw new Error(await response.text() || `HTTP ${response.status}`)
     }
-    const text = await response.text()
-    return text
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => line.startsWith('data: '))
-      .map((line) => line.slice(6))
-      .filter((line) => line.trim() !== '')
+    signal.throwIfAborted()
+    onOpen()
+    await consumeSSEStream(response.body, ({ data }) => onLine(data), signal)
   },
 
   /**
@@ -217,9 +219,10 @@ export const containerApi = {
    * @param containerId Container ID
    * @returns Container configuration details
    */
-  async inspect(containerId: string): Promise<ContainerConfig> {
+  async inspect(containerId: string, nodeId = getTargetNodeId()): Promise<ContainerConfig> {
     const response = await request.get<ContainerConfig>('/containers/inspect', {
       params: { id: containerId },
+      headers: { 'X-Target-Node': nodeId },
     })
     return response.data
   },
@@ -242,9 +245,9 @@ export const containerApi = {
     await request.post('/containers/rename', { container_id: containerId, new_name: newName })
   },
 
-  async saveConfig(data: ContainerConfigRequest) {
+  async saveConfig(data: ContainerConfigRequest, nodeId = getTargetNodeId()) {
     const response = await request.post<{ container_id: string; recreated: boolean; warning?: string }>(
-      '/containers/config', data, { timeout: 200000 }
+      '/containers/config', data, { timeout: 240000, headers: { 'X-Target-Node': nodeId } }
     )
     return response.data
   },
@@ -284,9 +287,10 @@ export const containerApi = {
    * @param path Directory path
    * @returns Array of file info
    */
-  async filesList(containerId: string, path: string): Promise<FileInfo[]> {
+  async filesList(containerId: string, path: string, nodeId = getTargetNodeId()): Promise<FileInfo[]> {
     const response = await request.get<FileInfo[]>('/containers/files', {
       params: { id: containerId, path },
+      headers: { 'X-Target-Node': nodeId },
     })
     return response.data
   },
@@ -323,8 +327,10 @@ export const containerApi = {
    * @param containerId Container ID
    * @param path Directory path
    */
-  async fileMkdir(containerId: string, path: string): Promise<void> {
-    await request.post('/containers/files/mkdir', { container_id: containerId, path })
+  async fileMkdir(containerId: string, path: string, nodeId = getTargetNodeId()): Promise<void> {
+    await request.post('/containers/files/mkdir', { container_id: containerId, path }, {
+      headers: { 'X-Target-Node': nodeId },
+    })
   },
 
   /**
@@ -332,8 +338,10 @@ export const containerApi = {
    * @param containerId Container ID
    * @param path Path to delete
    */
-  async fileDelete(containerId: string, path: string): Promise<void> {
-    await request.post('/containers/files/delete', { container_id: containerId, path })
+  async fileDelete(containerId: string, path: string, nodeId = getTargetNodeId()): Promise<void> {
+    await request.post('/containers/files/delete', { container_id: containerId, path }, {
+      headers: { 'X-Target-Node': nodeId },
+    })
   },
 
   /**
@@ -343,8 +351,10 @@ export const containerApi = {
    * @param filename File name
    * @param content Base64 encoded file content
    */
-  async fileUpload(containerId: string, path: string, filename: string, content: string): Promise<void> {
-    await request.post('/containers/files/upload', { container_id: containerId, path, filename, content })
+  async fileUpload(containerId: string, path: string, filename: string, content: string, nodeId = getTargetNodeId()): Promise<void> {
+    await request.post('/containers/files/upload', { container_id: containerId, path, filename, content }, {
+      headers: { 'X-Target-Node': nodeId },
+    })
   },
 
   /**
@@ -353,8 +363,8 @@ export const containerApi = {
    * @param path File path
    * @returns Download URL
    */
-  fileDownload(containerId: string, path: string): string {
-    return withTargetNode(`/api/containers/files/download?id=${encodeURIComponent(containerId)}&path=${encodeURIComponent(path)}`)
+  fileDownload(containerId: string, path: string, nodeId = getTargetNodeId()): string {
+    return withTargetNode(`/api/containers/files/download?id=${encodeURIComponent(containerId)}&path=${encodeURIComponent(path)}`, nodeId)
   },
 
   /**
@@ -362,9 +372,9 @@ export const containerApi = {
    * @param containerId Container ID
    * @returns WebSocket URL
    */
-  getTerminalWsUrl(containerId: string): string {
+  getTerminalWsUrl(containerId: string, nodeId = getTargetNodeId()): string {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    return withTargetNode(`${protocol}//${window.location.host}/api/containers/terminal?id=${encodeURIComponent(containerId)}`)
+    return withTargetNode(`${protocol}//${window.location.host}/api/containers/terminal?id=${encodeURIComponent(containerId)}`, nodeId)
   },
 }
 

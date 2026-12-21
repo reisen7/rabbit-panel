@@ -8,6 +8,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -22,11 +23,15 @@ const props = defineProps<{
   visible: boolean
   containerId: string
   containerName: string
+  nodeId?: string
+  nodeName?: string
 }>()
 
 const emit = defineEmits<{
   'update:visible': [value: boolean]
 }>()
+
+const shortId = computed(() => props.containerId.slice(0, 12))
 
 const dialogVisible = computed({
   get: () => props.visible,
@@ -40,7 +45,7 @@ const isConnected = ref(false)
 const logsRef = ref<HTMLElement>()
 const showAllLogs = ref(false)
 
-let eventSource: EventSource | null = null
+let connection: AbortController | undefined
 
 const filteredLogs = computed(() => {
   if (!searchQuery.value) {
@@ -88,50 +93,32 @@ function handleOpen() {
   connectLogs()
 }
 
-function connectLogs() {
-  if (eventSource) {
-    eventSource.close()
-    eventSource = null
-  }
-
+async function connectLogs() {
+  cleanupLogs()
+  const { signal } = (connection = new AbortController())
+  const follow = !showAllLogs.value
+  const entries: string[] = []
   logs.value = []
-  isConnected.value = false
-
-  if (showAllLogs.value) {
-    loadAllLogs()
-    return
-  }
-
-  eventSource = containerApi.logs(props.containerId, 100, true)
-
-  eventSource.onopen = () => {
-    isConnected.value = true
-  }
-
-  eventSource.onmessage = (event) => {
-    if (event.data) {
-      const logLine = event.data.replace(/\\n/g, '\n').replace(/\\r/g, '\r')
-      logs.value.push(logLine)
-
-      if (!showAllLogs.value && logs.value.length > 10000) {
-        logs.value = logs.value.slice(-5000)
-      }
-    }
-  }
-
-  eventSource.onerror = () => {
-    isConnected.value = false
-    eventSource?.close()
-    eventSource = null
-  }
-}
-
-async function loadAllLogs() {
   try {
-    logs.value = await containerApi.logsOnce(props.containerId, 'all')
-    isConnected.value = true
+    await containerApi.streamLogs(props.containerId, {
+      follow, signal, nodeId: props.nodeId,
+      onOpen: () => { if (!signal.aborted) isConnected.value = true },
+      onLine: line => {
+        if (signal.aborted || !line) return
+        const entry = line.replace(/\\n/g, '\n').replace(/\\r/g, '\r')
+        if (follow) {
+          logs.value.push(entry)
+          if (logs.value.length > 10000) logs.value = logs.value.slice(-5000)
+        } else {
+          entries.push(entry)
+        }
+      },
+    })
+    if (signal.aborted) return
+    if (follow) isConnected.value = false
+    else logs.value = entries
   } catch {
-    isConnected.value = false
+    if (!signal.aborted) isConnected.value = false
   }
 }
 
@@ -140,10 +127,8 @@ function handleModeChange() {
 }
 
 function cleanupLogs() {
-  if (eventSource) {
-    eventSource.close()
-    eventSource = null
-  }
+  connection?.abort()
+  connection = undefined
   isConnected.value = false
 }
 
@@ -157,9 +142,9 @@ function clearLogs() {
 }
 
 watch(
-  () => props.visible,
-  (val) => {
-    if (val) {
+  [() => props.visible, () => props.containerId, () => props.nodeId],
+  ([visible]) => {
+    if (visible) {
       handleOpen()
     } else {
       cleanupLogs()
@@ -177,7 +162,12 @@ onUnmounted(() => {
   <Dialog v-model:open="dialogVisible">
     <DialogContent class="sm:max-w-[900px] max-h-[90vh] flex flex-col" @interact-outside.prevent>
       <DialogHeader>
-        <DialogTitle>{{ `${t('container.logs')} - ${containerName}` }}</DialogTitle>
+        <div class="min-w-0">
+          <DialogTitle class="truncate">{{ `${t('container.logs')} - ${containerName}` }}<template v-if="nodeName"> ({{ shortId }})</template></DialogTitle>
+          <DialogDescription v-if="nodeName" class="mt-1 font-mono text-xs">
+            {{ t('container.targetInfo', { node: nodeName, id: shortId }) }}
+          </DialogDescription>
+        </div>
       </DialogHeader>
 
       <div class="flex flex-col gap-3 flex-1 min-h-0">

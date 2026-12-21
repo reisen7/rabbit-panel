@@ -1,4 +1,4 @@
-import type { ContainerConfig, ContainerChanges, ContainerConfigRequest } from './types'
+import type { ContainerConfig, ContainerChanges, ContainerConfigRequest, RecreationCheckInput } from './types'
 
 export const fieldLabels = {
   name: 'container.containerName', image: 'container.image', hostname: 'config.hostname',
@@ -11,7 +11,7 @@ export const fieldLabels = {
 type Field = keyof ContainerChanges
 type EditableValues = Required<ContainerChanges>
 type EditorSnapshot = Pick<ContainerConfig,
-  Exclude<Field, 'network'> | 'networkMode' | 'fullId' | 'revision' | 'isSelf' | 'autoRemove'
+  Exclude<Field, 'network'> | 'networkMode' | 'fullId' | 'revision' | 'isSelf' | 'autoRemove' | 'has_healthcheck'
 >
 const fields = Object.keys(fieldLabels) as Field[]
 const liveFields = new Set<Field>(['name', 'memory', 'cpus', 'restart'])
@@ -31,12 +31,50 @@ export function planChanges(original: EditorSnapshot, draft: ConfigDraft) {
 
 export type ConfigPlan = ReturnType<typeof planChanges>
 
-export function buildSaveRequest(original: EditorSnapshot, plan: ConfigPlan): ContainerConfigRequest {
+export const recreationCheckLimits = {
+  health_timeout_seconds: { recommended: 60, max: 120, presets: [30, 60, 120] },
+  stability_seconds: { recommended: 3, max: 60, presets: [3, 10, 30] },
+}
+
+export function parseRecreationCheckSeconds(
+  field: keyof typeof recreationCheckLimits,
+  input: string | number,
+): number | null {
+  const seconds = Number(input)
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > recreationCheckLimits[field].max) return null
+  return seconds
+}
+
+export function makeRecreationCheck(hasHealthcheck: boolean, input: string | number): RecreationCheckInput | null {
+  const field = hasHealthcheck ? 'health_timeout_seconds' : 'stability_seconds'
+  const seconds = parseRecreationCheckSeconds(field, input)
+  if (seconds === null) return null
+  return hasHealthcheck ? { health_timeout_seconds: seconds } : { stability_seconds: seconds }
+}
+
+export function makeImageRecreationChecks(healthInput: string | number, stabilityInput: string | number): RecreationCheckInput | null {
+  const healthTimeout = parseRecreationCheckSeconds('health_timeout_seconds', healthInput)
+  const stability = parseRecreationCheckSeconds('stability_seconds', stabilityInput)
+  if (healthTimeout === null || stability === null) return null
+  return { health_timeout_seconds: healthTimeout, stability_seconds: stability }
+}
+
+export function buildSaveRequest(original: EditorSnapshot, plan: ConfigPlan, check?: RecreationCheckInput): ContainerConfigRequest {
+  // Older Workers reject unknown fields, so omit the checks until they report capability.
+  const checks = plan.recreate && typeof original.has_healthcheck === 'boolean' ? check : undefined
   return {
     container_id: original.fullId,
     revision: original.revision,
     changes: plan.changes,
     confirm_recreate: plan.recreate,
+    ...(checks ? compactRecreationChecks(checks) : undefined),
+  }
+}
+
+function compactRecreationChecks(check: RecreationCheckInput): RecreationCheckInput {
+  return {
+    ...(check.health_timeout_seconds !== undefined ? { health_timeout_seconds: check.health_timeout_seconds } : {}),
+    ...(check.stability_seconds !== undefined ? { stability_seconds: check.stability_seconds } : {}),
   }
 }
 

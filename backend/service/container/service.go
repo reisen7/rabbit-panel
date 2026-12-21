@@ -2,6 +2,7 @@ package container
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -24,19 +25,58 @@ type Service struct {
 	replaceScheduledContainerID func(context.Context, string, string) (int, error)
 	dockerRepo                  dockerrepo.Repository
 	cacheRepo                   cacherepo.Repository
+	recreationProbeInterval     time.Duration
+	recreatingMu                sync.Mutex
+	recreatingIDs               map[string]struct{}
 }
 
 // New 创建容器服务
 func New(dr dockerrepo.Repository, cr cacherepo.Repository) *Service {
 	return &Service{
-		dockerRepo: dr,
-		cacheRepo:  cr,
+		dockerRepo:              dr,
+		cacheRepo:               cr,
+		recreationProbeInterval: 500 * time.Millisecond,
 	}
 }
 
 func (s *Service) configOperationLock() chan struct{} {
 	s.configLockOnce.Do(func() { s.configLock = make(chan struct{}, 1) })
 	return s.configLock
+}
+
+func (s *Service) protectRecreationID(id string) {
+	if id == "" {
+		return
+	}
+	s.recreatingMu.Lock()
+	defer s.recreatingMu.Unlock()
+	if s.recreatingIDs == nil {
+		s.recreatingIDs = make(map[string]struct{})
+	}
+	s.recreatingIDs[id] = struct{}{}
+}
+
+func (s *Service) unprotectRecreationID(id string) {
+	if id == "" {
+		return
+	}
+	s.recreatingMu.Lock()
+	defer s.recreatingMu.Unlock()
+	delete(s.recreatingIDs, id)
+}
+
+func (s *Service) ensureNotRecreating(id string) error {
+	if id == "" {
+		return nil
+	}
+	s.recreatingMu.Lock()
+	defer s.recreatingMu.Unlock()
+	for protected := range s.recreatingIDs {
+		if protected == id || strings.HasPrefix(protected, id) || strings.HasPrefix(id, protected) {
+			return errors.New("容器正在重建中，请稍后再操作")
+		}
+	}
+	return nil
 }
 
 // SetScheduleMigration wires the node-local scheduler before serving requests.
@@ -95,6 +135,9 @@ func (s *Service) InspectContainer(ctx context.Context, id string) (types.Contai
 
 // StartContainer 启动容器
 func (s *Service) StartContainer(ctx context.Context, id string) error {
+	if err := s.ensureNotRecreating(id); err != nil {
+		return err
+	}
 	err := s.dockerRepo.ContainerStart(ctx, id, container.StartOptions{})
 	s.cacheRepo.InvalidateContainers()
 	return err
@@ -102,6 +145,9 @@ func (s *Service) StartContainer(ctx context.Context, id string) error {
 
 // StopContainer 停止容器
 func (s *Service) StopContainer(ctx context.Context, id string) error {
+	if err := s.ensureNotRecreating(id); err != nil {
+		return err
+	}
 	err := s.dockerRepo.ContainerStop(ctx, id, nil)
 	s.cacheRepo.InvalidateContainers()
 	return err
@@ -109,6 +155,9 @@ func (s *Service) StopContainer(ctx context.Context, id string) error {
 
 // RestartContainer 重启容器
 func (s *Service) RestartContainer(ctx context.Context, id string) error {
+	if err := s.ensureNotRecreating(id); err != nil {
+		return err
+	}
 	err := s.dockerRepo.ContainerRestart(ctx, id, nil)
 	s.cacheRepo.InvalidateContainers()
 	return err
@@ -116,6 +165,9 @@ func (s *Service) RestartContainer(ctx context.Context, id string) error {
 
 // RemoveContainer 删除容器
 func (s *Service) RemoveContainer(ctx context.Context, id string, force bool) error {
+	if err := s.ensureNotRecreating(id); err != nil {
+		return err
+	}
 	err := s.dockerRepo.ContainerRemove(ctx, id, container.RemoveOptions{Force: force})
 	s.cacheRepo.InvalidateContainers()
 	return err
@@ -123,6 +175,9 @@ func (s *Service) RemoveContainer(ctx context.Context, id string, force bool) er
 
 // RenameContainer 重命名容器
 func (s *Service) RenameContainer(ctx context.Context, id, newName string) error {
+	if err := s.ensureNotRecreating(id); err != nil {
+		return err
+	}
 	return s.dockerRepo.ContainerRename(ctx, id, newName)
 }
 

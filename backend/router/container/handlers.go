@@ -144,6 +144,7 @@ func (r *handlers) handleContainerInspect(c *gin.Context) {
 		"finished":        inspect.State.FinishedAt,
 		"state":           inspect.State.Status,
 		"running":         inspect.State.Running,
+		"has_healthcheck": containers.HasHealthcheck(inspect.Config),
 		"paused":          inspect.State.Paused,
 		"pid":             inspect.State.Pid,
 		"exitCode":        inspect.State.ExitCode,
@@ -242,15 +243,17 @@ func (r *handlers) handleContainerRecreate(c *gin.Context) {
 	var legacy struct {
 		ContainerID string `json:"container_id"`
 		model.ContainerChanges
+		model.RecreationChecks
 	}
 	if err := c.ShouldBindJSON(&legacy); err != nil || legacy.ContainerID == "" {
 		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
 	req := model.ContainerConfigRequest{
-		ContainerID:     legacy.ContainerID,
-		Changes:         legacyRecreateChanges(legacy.ContainerChanges),
-		ConfirmRecreate: true,
+		ContainerID:      legacy.ContainerID,
+		Changes:          legacyRecreateChanges(legacy.ContainerChanges),
+		ConfirmRecreate:  true,
+		RecreationChecks: legacy.RecreationChecks,
 	}
 	r.saveContainerConfig(c, req, containers.LegacyRecreate)
 }
@@ -281,6 +284,10 @@ func legacyRecreateChanges(p model.ContainerChanges) model.ContainerChanges {
 }
 
 func (r *handlers) saveContainerConfig(c *gin.Context, req model.ContainerConfigRequest, mode containers.ConfigSaveMode) {
+	if err := req.RecreationChecks.Validate(); err != nil {
+		respond.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
 	result, err := r.app.ContainerService.SaveConfig(c.Request.Context(), req, mode, r.app.NotifyService.MarkExpectedStop)
 	if err != nil {
 		respond.Error(c, http.StatusConflict, err.Error())

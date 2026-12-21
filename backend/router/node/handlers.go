@@ -28,6 +28,17 @@ type containerWithNode struct {
 	NodeName string `json:"node_name"`
 }
 
+type containerNodeMetadata struct {
+	NodeID         string `json:"node_id"`
+	NodeName       string `json:"node_name"`
+	Mode           string `json:"mode"`
+	Status         string `json:"status"`
+	DockerHealthy  bool   `json:"docker_healthy"`
+	DockerError    string `json:"docker_error"`
+	Error          string `json:"error"`
+	ContainerCount int    `json:"container_count"`
+}
+
 func (r *handlers) handleNodesList(c *gin.Context) {
 	nodes := r.app.NodeService.GetAllNodes()
 	c.JSON(http.StatusOK, nodes)
@@ -165,71 +176,111 @@ func (r *handlers) handleContainerSchedule(c *gin.Context) {
 }
 
 func (r *handlers) handleAllContainers(c *gin.Context) {
-	localContainers, err := r.app.ContainerService.ListContainersForce(c.Request.Context())
+	ctx := c.Request.Context()
+	withMeta := c.Query("with_meta") == "1"
+	localContainers, err := r.app.ContainerService.ListContainersForce(ctx)
+	var allNodes []*model.NodeInfo
 	if err != nil {
-		if c.Request.Context().Err() == nil && !errors.Is(err, context.Canceled) {
+		if ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 			r.app.NodeService.RecordLocalDockerFailure(err)
 		}
-		respond.Error(c, http.StatusInternalServerError, err.Error())
-		return
-	}
-	allNodes := r.app.NodeService.GetAllNodesWithLocalContainers(len(localContainers))
-	localNode, ok := r.app.NodeService.GetNode(r.app.NodeService.LocalNodeID())
-	if !ok || localNode == nil {
-		localNode = &model.NodeInfo{ID: r.app.NodeService.LocalNodeID(), Name: "master"}
-	}
-	sortContainers(localContainers)
-	result := make([]containerWithNode, 0, len(localContainers))
-	for _, item := range localContainers {
-		result = append(result, containerWithNode{ContainerInfo: item, NodeID: localNode.ID, NodeName: localNode.Name})
+		if !withMeta {
+			respond.Error(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+		allNodes = r.app.NodeService.GetRegisteredNodes()
+	} else {
+		allNodes = r.app.NodeService.GetAllNodesWithLocalContainers(len(localContainers))
 	}
 
-	workers := make([]*model.NodeInfo, 0)
+	localID := r.app.NodeService.LocalNodeID()
+	localNode := &model.NodeInfo{ID: localID, Name: "master", Mode: model.ModeMaster, Status: model.NodeStatusOnline}
+	var workers []*model.NodeInfo
 	for _, node := range allNodes {
-		if node.Mode == model.ModeWorker && node.Status == model.NodeStatusOnline {
+		switch {
+		case node.ID == localID:
+			localNode = node
+		case node.Mode == model.ModeWorker:
 			workers = append(workers, node)
 		}
 	}
-	sort.Slice(workers, func(i, j int) bool {
-		if workers[i].ID != workers[j].ID {
-			return workers[i].ID < workers[j].ID
-		}
-		return workers[i].Name < workers[j].Name
-	})
+	sort.Slice(workers, func(i, j int) bool { return workers[i].ID < workers[j].ID })
+	result := appendNodeContainers(make([]containerWithNode, 0, len(localContainers)), localNode, localContainers)
+	metadata := make([]containerNodeMetadata, 0, 1+len(workers))
+	localMeta := describeContainerNode(localNode)
+	localMeta.ContainerCount = len(localContainers)
+	if err != nil {
+		localMeta.Error = err.Error()
+		localMeta.DockerHealthy = false
+		localMeta.DockerError = err.Error()
+	}
+	metadata = append(metadata, localMeta)
 
-	type workerResult struct {
-		index      int
-		containers []containermodel.ContainerInfo
+	for _, worker := range r.collectWorkerContainers(ctx, workers, withMeta) {
+		metadata = append(metadata, worker.metadata)
+		result = appendNodeContainers(result, worker.node, worker.containers)
 	}
-	results := make(chan workerResult, len(workers))
-	var wg sync.WaitGroup
-	for index, worker := range workers {
-		index, worker := index, worker
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			items, err := r.fetchWorkerContainers(c.Request.Context(), worker)
-			if err != nil {
-				log.Printf("WARN: failed to fetch containers from worker %s: %v", worker.ID, err)
-				return
-			}
-			sortContainers(items)
-			results <- workerResult{index: index, containers: items}
-		}()
-	}
-	wg.Wait()
-	close(results)
-	workerContainers := make([][]containermodel.ContainerInfo, len(workers))
-	for item := range results {
-		workerContainers[item.index] = item.containers
-	}
-	for index, items := range workerContainers {
-		worker := workers[index]
-		for _, item := range items {
-			result = append(result, containerWithNode{ContainerInfo: item, NodeID: worker.ID, NodeName: worker.Name})
-		}
+	if withMeta {
+		c.JSON(http.StatusOK, gin.H{"containers": result, "nodes": metadata})
+		return
 	}
 	c.JSON(http.StatusOK, result)
+}
+
+func describeContainerNode(node *model.NodeInfo) containerNodeMetadata {
+	meta := containerNodeMetadata{
+		NodeID: node.ID, NodeName: node.Name, Mode: node.Mode, Status: node.Status,
+		DockerHealthy: node.IsDockerHealthy(), DockerError: node.DockerError,
+	}
+	switch {
+	case node.Status != model.NodeStatusOnline:
+		meta.Error = nodes.ErrNodeOffline.Error()
+	case !meta.DockerHealthy:
+		if meta.DockerError == "" {
+			meta.DockerError = nodes.ErrDockerUnhealthy.Error()
+		}
+	}
+	return meta
+}
+
+type workerContainerResult struct {
+	node       *model.NodeInfo
+	metadata   containerNodeMetadata
+	containers []containermodel.ContainerInfo
+}
+
+func (r *handlers) collectWorkerContainers(ctx context.Context, workers []*model.NodeInfo, withMeta bool) []workerContainerResult {
+	results := make([]workerContainerResult, len(workers))
+	var pending sync.WaitGroup
+	for i, worker := range workers {
+		results[i] = workerContainerResult{node: worker, metadata: describeContainerNode(worker)}
+		// Legacy callers still query online Workers regardless of heartbeat health.
+		if worker.Status != model.NodeStatusOnline || withMeta && !worker.IsDockerHealthy() {
+			continue
+		}
+		pending.Add(1)
+		go func(result *workerContainerResult) {
+			defer pending.Done()
+			items, err := r.fetchWorkerContainers(ctx, worker)
+			if err != nil {
+				log.Printf("WARN: failed to fetch containers from worker %s: %v", worker.ID, err)
+				result.metadata.Error = err.Error()
+			} else {
+				result.containers = items
+				result.metadata.ContainerCount = len(items)
+			}
+		}(&results[i])
+	}
+	pending.Wait()
+	return results
+}
+
+func appendNodeContainers(result []containerWithNode, node *model.NodeInfo, items []containermodel.ContainerInfo) []containerWithNode {
+	sortContainers(items)
+	for _, item := range items {
+		result = append(result, containerWithNode{ContainerInfo: item, NodeID: node.ID, NodeName: node.Name})
+	}
+	return result
 }
 
 func sortContainers(items []containermodel.ContainerInfo) {

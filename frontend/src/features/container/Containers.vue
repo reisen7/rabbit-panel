@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, watch, computed, onUnmounted } from 'vue'
-import { useRoute } from 'vue-router'
-import { Plus, RefreshCw, Search, Monitor, Trash2, Loader2 } from 'lucide-vue-next'
+import { Plus, RefreshCw, Search, Monitor, Trash2, Loader2, TriangleAlert } from 'lucide-vue-next'
 import { useContainerStore, type ContainerState, type SortField, type ContainerAction } from './store'
 import { useContainerCreateStore } from './createStore'
 import { useI18n } from '@/composables/useI18n'
@@ -11,6 +10,9 @@ import { useConfirm } from '@/composables/useConfirm'
 import { getTargetNodeId } from '@/features/node/targetNode'
 import { useNodesStore } from '@/features/node/store'
 import { useVisibleContainerStats } from './useVisibleContainerStats'
+import { useContainerLocation } from './useContainerLocation'
+import type { ContainerDialogAction } from './location'
+import { containerRowKey, type ContainerRow } from './overview'
 import { formatBytes } from '@/utils/format'
 import ContainerActions from './components/ContainerActions.vue'
 import CreateContainerDialog from './components/CreateContainerDialog.vue'
@@ -19,6 +21,7 @@ import ContainerLogsDialog from './components/ContainerLogsDialog.vue'
 import ContainerTerminal from './components/ContainerTerminal.vue'
 import FileExplorer from './components/FileExplorer.vue'
 import ContainerConfig from './components/ContainerConfig.vue'
+import ContainerOverviewFilters from './components/ContainerOverviewFilters.vue'
 import DataPagination from '@/components/common/DataPagination.vue'
 import LoadingOverlay from '@/components/common/LoadingOverlay.vue'
 import SortableTableHead from '@/components/common/SortableTableHead.vue'
@@ -42,7 +45,6 @@ import {
 } from '@/components/ui/table'
 
 const { t } = useI18n()
-const route = useRoute()
 const containerStore = useContainerStore()
 const nodes = useNodesStore()
 const toast = useToast()
@@ -97,8 +99,21 @@ const showTerminalDialog = ref(false)
 const showFilesDialog = ref(false)
 const showConfigDialog = ref(false)
 
-const selectedContainerId = ref('')
-const selectedContainerName = ref('')
+const selectedContainer = ref<ContainerRow>()
+const selectedContainerId = computed(() => selectedContainer.value?.id ?? '')
+const selectedContainerName = computed(() => selectedContainer.value?.name ?? '')
+const selectedNodeId = computed(() => selectedContainer.value?.nodeId ?? '')
+const selectedNodeName = computed(() => selectedContainer.value?.nodeName ?? '')
+const dialogs = { logs: showLogsDialog, terminal: showTerminalDialog, files: showFilesDialog, config: showConfigDialog }
+
+function openRowDialog(action: ContainerDialogAction, row: ContainerRow) {
+  for (const dialog of Object.values(dialogs)) dialog.value = false
+  selectedContainer.value = row
+  dialogs[action].value = true
+}
+
+const { highlighted } = useContainerLocation(openRowDialog)
+const rowKey = (row: ContainerRow) => containerRowKey(row.nodeId, row.id)
 
 watch(() => containerStore.statusFilter, (val) => { statusFilterValue.value = val })
 watch(() => containerStore.currentPage, (val) => { currentPageValue.value = val })
@@ -125,43 +140,25 @@ function handlePageSizeChange(size: number) {
 }
 
 async function handleRefresh() {
-  await containerStore.fetchContainers(true)
+  await containerStore.refreshDisplayedList(true)
 }
 
-async function handleContainerAction(id: string, action: ContainerAction) {
+function switchView(overview: boolean) {
+  if (containerStore.allNodes === overview) return
+  containerStore.setOverview(overview)
+  void containerStore.refreshDisplayedList()
+}
+
+async function handleContainerAction(row: ContainerRow, action: ContainerAction) {
   try {
-    if (await containerStore.performAction(id, action)) toast.success(t('common.success'))
+    if (await containerStore.performAction(row.id, action, row.nodeId)) toast.success(t('common.success'))
   } catch {
     // Error is handled by request interceptor
   }
 }
 
-function handleViewLogs(id: string, name: string) {
-  selectedContainerId.value = id
-  selectedContainerName.value = name
-  showLogsDialog.value = true
-}
-
-function handleOpenTerminal(id: string, name: string) {
-  selectedContainerId.value = id
-  selectedContainerName.value = name
-  showTerminalDialog.value = true
-}
-
-function handleOpenFiles(id: string, name: string) {
-  selectedContainerId.value = id
-  selectedContainerName.value = name
-  showFilesDialog.value = true
-}
-
-function handleOpenConfig(id: string, name: string) {
-  selectedContainerId.value = id
-  selectedContainerName.value = name
-  showConfigDialog.value = true
-}
-
 function handleContainerCreated() {
-  containerStore.fetchContainers()
+  void containerStore.refreshDisplayedList()
 }
 
 async function confirmPruneContainers() {
@@ -225,6 +222,10 @@ function getStateLabel(state: string): string {
       return t('container.paused')
     case 'created':
       return t('container.created')
+    case 'restarting':
+      return t('container.restarting')
+    case 'removing':
+      return t('container.removing')
     default:
       return state
   }
@@ -245,46 +246,23 @@ watch(
 )
 
 watch(getTargetNodeId, () => {
-  showConfigDialog.value = false
+  if (!containerStore.allNodes) {
+    for (const dialog of Object.values(dialogs)) dialog.value = false
+  }
 })
 
-onMounted(async () => {
+onMounted(() => {
   if (containerCreateStore.restorePending) {
     showCreateDialog.value = true
   }
   if (containerCreateStore.pendingPrefill) {
     showCreateDialog.value = true
   }
-  await containerStore.fetchContainers()
-
-  const action = route.query.action as string
-  const containerName = route.query.container as string
-
-  if (action && containerName) {
-    const container = containerStore.containers.find((c) => c.name === containerName)
-    if (container) {
-      selectedContainerId.value = container.id
-      selectedContainerName.value = container.name
-      switch (action) {
-        case 'terminal':
-          showTerminalDialog.value = true
-          break
-        case 'files':
-          showFilesDialog.value = true
-          break
-        case 'logs':
-          showLogsDialog.value = true
-          break
-      }
-    } else {
-      toast.warning(`容器 ${containerName} 未找到`)
-    }
-  }
 })
 </script>
 
 <template>
-  <div class="space-y-5">
+  <div class="min-w-0 space-y-5">
     <!-- Header -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <h2 class="text-xl font-semibold tracking-tight">{{ t('container.title') }}</h2>
@@ -298,6 +276,7 @@ onMounted(async () => {
           {{ t('container.dockerRun') }}
         </Button>
         <Button
+          v-if="!containerStore.allNodes"
           variant="outline"
           class="text-amber-700 dark:text-amber-400"
           :disabled="containerStore.stoppedCount === 0 || containerStore.loading || containerStore.pruning"
@@ -307,20 +286,45 @@ onMounted(async () => {
           <Trash2 v-else />
           {{ containerStore.pruning ? t('image.pruning') : `${t('container.prune')} (${containerStore.stoppedCount})` }}
         </Button>
-        <Button variant="outline" :disabled="containerStore.loading" @click="handleRefresh">
-          <RefreshCw :class="{ 'animate-spin': containerStore.loading }" />
+        <Button variant="outline" :disabled="containerStore.displayLoading" @click="handleRefresh">
+          <RefreshCw :class="{ 'animate-spin': containerStore.displayLoading }" />
           {{ t('common.refresh') }}
         </Button>
       </div>
     </div>
 
+    <div v-if="nodes.isMasterMode" class="flex flex-wrap gap-1 rounded-lg border p-1 w-fit">
+      <Button size="sm" :variant="containerStore.allNodes ? 'ghost' : 'secondary'"
+        :aria-pressed="!containerStore.allNodes" @click="switchView(false)">{{ t('container.currentNode') }}</Button>
+      <Button size="sm" :variant="containerStore.allNodes ? 'secondary' : 'ghost'"
+        :aria-pressed="containerStore.allNodes" @click="switchView(true)">{{ t('container.overview') }}</Button>
+    </div>
+
+    <div v-if="containerStore.allNodes && (containerStore.overviewFailed || containerStore.overviewWarnings.length)"
+      role="status" class="flex gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300">
+      <TriangleAlert class="mt-0.5 size-4 shrink-0" />
+      <div class="min-w-0 [overflow-wrap:anywhere]">
+        <p class="font-medium">{{ t(containerStore.overviewFailed ? 'container.overviewLoadFailed' : 'container.overviewIncomplete') }}</p>
+        <ul v-if="containerStore.overviewWarnings.length" class="mt-1 space-y-1">
+          <li v-for="node in containerStore.overviewWarnings" :key="node.node_id">
+            <span class="font-medium">{{ node.node_name || node.node_id }}: </span>
+            <span v-if="node.status !== 'online'">{{ t('node.offline') }}</span>
+            <span v-else-if="node.error && node.error !== node.docker_error">{{ t('container.nodeQueryFailed', { error: node.error }) }}</span>
+            <span v-if="!node.docker_healthy">
+              {{ node.status !== 'online' || (node.error && node.error !== node.docker_error) ? ' · ' : '' }}{{ t('container.dockerUnavailable') }}{{ node.docker_error ? `: ${node.docker_error}` : '' }}
+            </span>
+          </li>
+        </ul>
+      </div>
+    </div>
+
     <!-- Search and filter bar -->
-    <div class="flex flex-col sm:flex-row gap-3">
+    <div class="flex flex-col flex-wrap sm:flex-row gap-2">
       <div class="relative w-full sm:w-[300px]">
         <Search class="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
         <Input
           :model-value="containerStore.searchQuery"
-          :placeholder="t('common.search')"
+          :placeholder="t(containerStore.allNodes ? 'container.overviewSearch' : 'common.search')"
           class="pl-9 bg-background"
           @update:model-value="(value) => containerStore.setSearch(String(value ?? ''))"
         />
@@ -331,23 +335,27 @@ onMounted(async () => {
           <SelectValue :placeholder="t('common.status')" />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value="all">{{ t('common.all') }}</SelectItem>
+          <SelectItem value="all">{{ t(containerStore.allNodes ? 'container.allStatuses' : 'common.all') }}</SelectItem>
           <SelectItem value="running">{{ t('container.running') }}</SelectItem>
           <SelectItem value="exited">{{ t('container.stopped') }}</SelectItem>
           <SelectItem value="paused">{{ t('container.paused') }}</SelectItem>
           <SelectItem value="created">{{ t('container.created') }}</SelectItem>
           <SelectItem value="dead">{{ t('container.dead') }}</SelectItem>
+          <SelectItem value="restarting">{{ t('container.restarting') }}</SelectItem>
+          <SelectItem value="removing">{{ t('container.removing') }}</SelectItem>
         </SelectContent>
       </Select>
+      <ContainerOverviewFilters v-if="containerStore.allNodes" />
     </div>
 
     <!-- Container table -->
     <div class="relative rounded-lg border bg-card shadow-2xs overflow-hidden">
-      <LoadingOverlay :loading="containerStore.loading && containerStore.paginatedContainers.length === 0" />
-      <Table>
+      <LoadingOverlay :loading="containerStore.displayLoading && containerStore.paginatedContainers.length === 0" />
+      <Table :class="{ 'table-fixed': containerStore.allNodes }">
         <TableHeader>
           <TableRow>
             <SortableTableHead
+              v-if="!containerStore.allNodes"
               prop="id"
               :sort-field="containerStore.sortField"
               :sort-order="containerStore.sortOrder"
@@ -364,11 +372,13 @@ onMounted(async () => {
             >
               {{ t('common.name') }}
             </SortableTableHead>
+            <TableHead v-if="containerStore.allNodes" class="w-1/4 md:w-[15%] overflow-hidden text-ellipsis">{{ t('container.nodeColumn') }}</TableHead>
             <SortableTableHead
               prop="image"
               :sort-field="containerStore.sortField"
               :sort-order="containerStore.sortOrder"
               class="max-[767px]:hidden"
+              :class="{ 'md:w-1/5': containerStore.allNodes }"
               @sort="handleSortChange"
             >
               {{ t('container.image') }}
@@ -377,14 +387,16 @@ onMounted(async () => {
               prop="state"
               :sort-field="containerStore.sortField"
               :sort-order="containerStore.sortOrder"
+              :class="{ 'w-[23%] md:w-[13%] max-md:[&_svg]:hidden': containerStore.allNodes }"
               @sort="handleSortChange"
             >
               {{ t('common.status') }}
             </SortableTableHead>
-            <TableHead class="max-[991px]:hidden">{{ t('container.ports') }}</TableHead>
-            <TableHead class="max-[1199px]:hidden">CPU</TableHead>
-            <TableHead class="max-[1199px]:hidden">{{ t('system.memory') }}</TableHead>
+            <TableHead v-if="!containerStore.allNodes" class="max-[991px]:hidden">{{ t('container.ports') }}</TableHead>
+            <TableHead class="max-[1199px]:hidden" :class="{ 'w-[8%]': containerStore.allNodes }">CPU</TableHead>
+            <TableHead class="max-[1199px]:hidden" :class="{ 'w-[13%]': containerStore.allNodes }">{{ t('system.memory') }}</TableHead>
             <SortableTableHead
+              v-if="!containerStore.allNodes"
               prop="created"
               :sort-field="containerStore.sortField"
               :sort-order="containerStore.sortOrder"
@@ -393,56 +405,63 @@ onMounted(async () => {
             >
               {{ t('common.time') }}
             </SortableTableHead>
-            <TableHead class="text-center">{{ t('common.actions') }}</TableHead>
+            <TableHead class="text-center" :class="{ 'w-12 md:w-28': containerStore.allNodes }">
+              <span :class="{ 'max-md:sr-only': containerStore.allNodes }">{{ t('common.actions') }}</span>
+            </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           <TableRow v-if="containerStore.paginatedContainers.length === 0">
-            <TableCell colspan="9" class="h-24 text-center text-muted-foreground">
-              <span v-if="!containerStore.loading">{{ t('common.none') }}</span>
+            <TableCell :colspan="containerStore.allNodes ? 7 : 9" class="h-24 text-center text-muted-foreground">
+              <span v-if="!containerStore.displayLoading">{{ t('common.none') }}</span>
             </TableCell>
           </TableRow>
-          <TableRow v-for="row in containerStore.paginatedContainers" :key="row.id">
-            <TableCell class="max-[991px]:hidden">
+          <TableRow v-for="row in containerStore.paginatedContainers" :key="rowKey(row)" :id="`container-row-${rowKey(row)}`"
+            :class="{ 'bg-primary/10 ring-1 ring-inset ring-primary/50': highlighted === rowKey(row) }">
+            <TableCell v-if="!containerStore.allNodes" class="max-[991px]:hidden">
               <span class="inline-block truncate align-bottom font-mono text-xs max-w-[88px] 2xl:max-w-[110px] text-muted-foreground" :title="row.id">
                 {{ row.id }}
               </span>
             </TableCell>
             <TableCell>
-              <span class="inline-block truncate align-bottom font-medium max-w-[120px] 2xl:max-w-[160px]" :title="row.name">
+              <span class="truncate font-medium" :class="containerStore.allNodes ? 'block' : 'inline-block align-bottom max-w-[120px] 2xl:max-w-[160px]'" :title="row.name">
                 {{ row.name }}
               </span>
             </TableCell>
+            <TableCell v-if="containerStore.allNodes">
+              <span class="block truncate text-xs" :title="row.nodeName">{{ row.nodeName }}</span>
+            </TableCell>
             <TableCell class="max-[767px]:hidden">
-              <span class="inline-block truncate align-bottom font-mono text-xs max-w-[136px] 2xl:max-w-[240px]" :title="row.image">
+              <span class="truncate font-mono text-xs" :class="containerStore.allNodes ? 'block' : 'inline-block align-bottom max-w-[136px] 2xl:max-w-[240px]'" :title="row.image">
                 {{ row.image }}
               </span>
             </TableCell>
             <TableCell>
-              <Badge :variant="getStateTagType(row.state)">
-                {{ getStateLabel(row.state) }}
+              <Badge :variant="getStateTagType(row.state)" :title="getStateLabel(row.state)"
+                :class="{ 'max-w-full [&>span]:truncate max-md:px-1': containerStore.allNodes }">
+                <span>{{ getStateLabel(row.state) }}</span>
               </Badge>
             </TableCell>
-            <TableCell class="max-[991px]:hidden">
+            <TableCell v-if="!containerStore.allNodes" class="max-[991px]:hidden">
               <span class="inline-block truncate align-bottom font-mono text-xs max-w-20 2xl:max-w-[190px]" :title="row.ports">
                 {{ row.ports || '-' }}
               </span>
             </TableCell>
             <TableCell class="max-[1199px]:hidden tabular-nums text-xs">
               <template v-if="row.state === 'running'">
-                <span v-if="loadingStats[row.id]" class="text-muted-foreground">...</span>
-                <span v-else-if="hasCpuStats(row.id)">{{ containerStats[row.id]!.cpu_percent.toFixed(1) }}%</span>
+                <span v-if="loadingStats[rowKey(row)]" class="text-muted-foreground">...</span>
+                <span v-else-if="hasCpuStats(rowKey(row))">{{ containerStats[rowKey(row)]!.cpu_percent.toFixed(1) }}%</span>
                 <span v-else class="text-muted-foreground">-</span>
               </template>
               <span v-else class="text-muted-foreground">-</span>
             </TableCell>
             <TableCell class="max-[1199px]:hidden tabular-nums text-xs">
               <template v-if="row.state === 'running'">
-                <span v-if="loadingStats[row.id]" class="text-muted-foreground">...</span>
-                <div v-else-if="hasMemoryStats(row.id)" class="max-[1439px]:max-w-24 max-[1439px]:whitespace-normal">
-                  <span class="inline-block whitespace-nowrap">{{ formatMemory(containerStats[row.id]!.memory_usage) }}</span>
-                  <span v-if="containerStats[row.id]!.has_memory_limit" class="inline-block text-muted-foreground whitespace-nowrap">
-                    / {{ formatMemory(containerStats[row.id]!.memory_limit) }}
+                <span v-if="loadingStats[rowKey(row)]" class="text-muted-foreground">...</span>
+                <div v-else-if="hasMemoryStats(rowKey(row))" class="whitespace-normal">
+                  <span class="inline-block whitespace-nowrap">{{ formatMemory(containerStats[rowKey(row)]!.memory_usage) }}</span>
+                  <span v-if="containerStats[rowKey(row)]!.has_memory_limit" class="inline-block text-muted-foreground whitespace-nowrap">
+                    / {{ formatMemory(containerStats[rowKey(row)]!.memory_limit) }}
                   </span>
                   <span v-else class="inline-block text-muted-foreground whitespace-nowrap"> / {{ t('config.unlimited') }}</span>
                 </div>
@@ -450,18 +469,21 @@ onMounted(async () => {
               </template>
               <span v-else class="text-muted-foreground">-</span>
             </TableCell>
-            <TableCell class="hidden min-[1440px]:table-cell text-xs text-muted-foreground">
+            <TableCell v-if="!containerStore.allNodes" class="hidden min-[1440px]:table-cell text-xs text-muted-foreground">
               <span class="inline-block truncate align-bottom max-w-[160px]" :title="row.created">{{ row.created }}</span>
             </TableCell>
             <TableCell class="text-center">
               <ContainerActions
                 :container="row"
-                :compact="isMobile"
-                @action="handleContainerAction"
-                @logs="handleViewLogs"
-                @terminal="handleOpenTerminal"
-                @files="handleOpenFiles"
-                @config="handleOpenConfig"
+                :node-id="row.nodeId"
+                :node-name="row.nodeName"
+                :compact="isMobile || containerStore.allNodes"
+                :icon-only="isMobile && containerStore.allNodes"
+                @action="(_, action) => handleContainerAction(row, action)"
+                @logs="openRowDialog('logs', row)"
+                @terminal="openRowDialog('terminal', row)"
+                @files="openRowDialog('files', row)"
+                @config="openRowDialog('config', row)"
               />
             </TableCell>
           </TableRow>
@@ -486,21 +508,29 @@ onMounted(async () => {
       v-model:visible="showLogsDialog"
       :container-id="selectedContainerId"
       :container-name="selectedContainerName"
+      :node-id="selectedNodeId"
+      :node-name="selectedNodeName"
     />
     <ContainerTerminal
       v-model:visible="showTerminalDialog"
       :container-id="selectedContainerId"
       :container-name="selectedContainerName"
+      :node-id="selectedNodeId"
+      :node-name="selectedNodeName"
     />
     <FileExplorer
       v-model:visible="showFilesDialog"
       :container-id="selectedContainerId"
       :container-name="selectedContainerName"
+      :node-id="selectedNodeId"
+      :node-name="selectedNodeName"
     />
     <ContainerConfig
       v-model:visible="showConfigDialog"
       :container-id="selectedContainerId"
       :container-name="selectedContainerName"
+      :node-id="selectedNodeId"
+      :node-name="selectedNodeName"
       @updated="handleContainerCreated"
     />
   </div>

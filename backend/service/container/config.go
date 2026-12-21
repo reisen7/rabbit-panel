@@ -30,6 +30,7 @@ type configPlan struct {
 	mode            ConfigSaveMode
 	changes         model.ContainerChanges
 	confirmed       bool
+	checks          model.RecreationChecks
 	original        types.ContainerJSON
 	name            string
 	host            container.HostConfig
@@ -38,6 +39,9 @@ type configPlan struct {
 }
 
 func (s *Service) SaveConfig(ctx context.Context, req model.ContainerConfigRequest, mode ConfigSaveMode, markExpectedStop func(string)) (model.ConfigResult, error) {
+	if err := req.RecreationChecks.Validate(); err != nil {
+		return model.ConfigResult{}, err
+	}
 	// Short and full IDs may refer to the same container. Lock before inspect.
 	lock := s.configOperationLock()
 	select {
@@ -97,6 +101,7 @@ func prepareConfigChanges(original types.ContainerJSON, req model.ContainerConfi
 		mode:            mode,
 		changes:         changes,
 		confirmed:       req.ConfirmRecreate,
+		checks:          req.RecreationChecks,
 		name:            strings.TrimPrefix(original.Name, "/"),
 		host:            *original.HostConfig,
 		needsLiveUpdate: changes.Memory != nil || changes.CPUs != nil || changes.Restart != nil,

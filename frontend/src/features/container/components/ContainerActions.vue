@@ -40,6 +40,9 @@ const props = withDefaults(
   defineProps<{
     container: ContainerInfo
     compact?: boolean
+    iconOnly?: boolean
+    nodeId?: string
+    nodeName?: string
   }>(),
   {
     compact: false,
@@ -54,7 +57,8 @@ const emit = defineEmits<{
   config: [id: string, name: string]
 }>()
 
-const actionLoading = computed(() => containerStore.getContainerAction(props.container.id))
+const targetNodeId = computed(() => props.nodeId ?? getTargetNodeId())
+const actionLoading = computed(() => containerStore.getContainerAction(props.container.id, targetNodeId.value))
 const busy = computed(() => actionLoading.value !== undefined)
 
 function handleAction(action: ContainerAction) {
@@ -63,16 +67,20 @@ function handleAction(action: ContainerAction) {
 
 async function confirmRemove() {
   if (busy.value) return
-  const nodeId = getTargetNodeId()
+  const nodeId = targetNodeId.value
   const containerId = props.container.id
   const ok = await confirm({
     title: t('common.warning'),
-    description: t('container.confirmRemove'),
+    description: props.nodeName
+      ? t('container.confirmRemoveTarget', {
+        node: props.nodeName, name: props.container.name, id: containerId.slice(0, 12),
+      })
+      : t('container.confirmRemove'),
     confirmText: t('common.confirm'),
     cancelText: t('common.cancel'),
     destructive: true,
   })
-  if (ok && nodeId === getTargetNodeId() && containerId === props.container.id) {
+  if (ok && nodeId === targetNodeId.value && containerId === props.container.id) {
     handleAction('remove')
   }
 }
@@ -128,8 +136,8 @@ function handleOpenConfig() {
       <!-- Compact mode: dropdown menu -->
       <DropdownMenu v-if="compact">
         <DropdownMenuTrigger as-child>
-          <Button variant="outline" size="sm">
-            {{ t('common.actions') }}
+          <Button variant="outline" :size="iconOnly ? 'icon-sm' : 'sm'" :aria-label="t('common.actions')">
+            <span v-if="!iconOnly">{{ t('common.actions') }}</span>
             <ChevronDown class="size-3.5" />
           </Button>
         </DropdownMenuTrigger>

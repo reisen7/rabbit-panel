@@ -30,8 +30,8 @@ export function targetNodeHeaders(): Record<string, string> {
   return targetNodeId.value ? { 'X-Target-Node': targetNodeId.value } : {}
 }
 
-export function withTargetNode(url: string): string {
-  if (!targetNodeId.value) return url
+export function withTargetNode(url: string, nodeId = getTargetNodeId()): string {
+  if (!nodeId) return url
   const join = url.includes('?') ? '&' : '?'
-  return `${url}${join}target_node=${encodeURIComponent(targetNodeId.value)}`
+  return `${url}${join}target_node=${encodeURIComponent(nodeId)}`
 }

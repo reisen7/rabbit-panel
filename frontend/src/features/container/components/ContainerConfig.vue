@@ -5,7 +5,7 @@ import { useI18n } from '@/composables/useI18n'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { containerApi } from '../api'
-import type { ContainerConfig } from '../types'
+import type { ContainerConfig, RecreationCheckInput } from '../types'
 import { buildSaveRequest, makeDraft, mergeEnv, planChanges, type ConfigDraft } from '../config'
 import RecreateContainerDialog from './RecreateContainerDialog.vue'
 import { Button } from '@/components/ui/button'
@@ -17,7 +17,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-const props = defineProps<{ visible: boolean; containerId: string; containerName: string }>()
+const props = defineProps<{ visible: boolean; containerId: string; containerName: string; nodeId: string; nodeName?: string }>()
 const emit = defineEmits<{ 'update:visible': [value: boolean]; updated: [] }>()
 const { t } = useI18n()
 const toast = useToast()
@@ -33,11 +33,12 @@ const importing = ref(false)
 const bulk = ref('')
 const reveal = ref(false)
 const plan = computed(() => config.value && draft.value && planChanges(config.value, draft.value))
+const shortId = computed(() => props.containerId.slice(0, 12))
 const error = computed(() => bulk.value.trim() ? 'importPending' : plan.value?.error)
 const changed = computed(() => !!plan.value?.rows.length)
 const canSave = computed(() => changed.value && !error.value && !plan.value?.blocked && !saving.value)
 
-watch(() => [props.visible, props.containerId] as const, async ([open, id], _, onCleanup) => {
+watch(() => [props.visible, props.containerId, props.nodeId] as const, async ([open, id, nodeId], _, onCleanup) => {
   let stale = false
   onCleanup(() => { stale = true })
   config.value = undefined
@@ -46,7 +47,7 @@ watch(() => [props.visible, props.containerId] as const, async ([open, id], _, o
   bulk.value = ''
   if (!open || !id) return
   try {
-    const data = await containerApi.inspect(id)
+    const data = await containerApi.inspect(id, nodeId)
     if (stale) return
     draft.value = makeDraft(data)
     config.value = data
@@ -86,14 +87,14 @@ function requestSave() {
   void submitChanges()
 }
 
-async function submitChanges() {
+async function submitChanges(check?: RecreationCheckInput) {
   const original = config.value
   const current = plan.value
   if (!original || !current || !canSave.value) return
   if (current.recreate && !reviewingChanges.value) return
   saving.value = true
   try {
-    const result = await containerApi.saveConfig(buildSaveRequest(original, current))
+    const result = await containerApi.saveConfig(buildSaveRequest(original, current, check), props.nodeId)
     if (result.warning) toast.warning(result.warning)
     else toast.success(t(result.recreated ? 'config.recreateSuccess' : 'config.updateSuccess'))
     emit('updated')
@@ -111,8 +112,11 @@ async function submitChanges() {
   <Dialog :open="visible" @update:open="value => { if (!value) close() }">
     <DialogContent class="flex h-[min(640px,90dvh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[780px]" :show-close-button="!saving">
       <DialogHeader class="px-5 pt-5 pb-3 text-left">
-        <DialogTitle class="truncate pr-10">{{ t('container.config') }} · {{ containerName }}</DialogTitle>
+        <DialogTitle class="truncate pr-10">
+          {{ t('container.config') }} · {{ containerName }}<template v-if="nodeName"> ({{ shortId }})</template>
+        </DialogTitle>
         <DialogDescription class="font-mono text-xs">
+          <template v-if="nodeName">{{ t('container.targetInfo', { node: nodeName, id: shortId }) }} · </template>
           {{ config ? [config.id, config.platform, config.state].filter(Boolean).join('  /  ') : t('common.loading') }}
         </DialogDescription>
       </DialogHeader>
@@ -271,7 +275,8 @@ async function submitChanges() {
           <Button size="sm" variant="outline" :disabled="!changed || !!error || saving" @click="reviewingChanges = true">{{ t('config.review') }}</Button>
           <Button size="sm" :disabled="!canSave" @click="requestSave"><Loader2 v-if="saving" class="animate-spin" />{{ t(saving ? 'config.saving' : 'common.save') }}</Button>
         </div>
-        <RecreateContainerDialog v-model:visible="reviewingChanges" :plan="plan" :running="config.running" :saving="saving" @confirm="submitChanges" />
+        <RecreateContainerDialog v-model:visible="reviewingChanges" :plan="plan" :running="config.running"
+          :has-healthcheck="config.has_healthcheck ?? null" :saving="saving" @confirm="submitChanges" />
       </template>
       <Loader2 v-else class="m-auto animate-spin" />
     </DialogContent>

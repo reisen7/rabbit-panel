@@ -15,6 +15,7 @@ import {
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
+import { getTargetNodeId } from '@/features/node/targetNode'
 import { containerApi } from '../api'
 import type { FileInfo } from '@/types'
 import FileEditor from './FileEditor.vue'
@@ -23,6 +24,7 @@ import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -44,6 +46,8 @@ const props = defineProps<{
   visible: boolean
   containerId: string
   containerName: string
+  nodeId?: string
+  nodeName?: string
 }>()
 
 const emit = defineEmits<{
@@ -60,6 +64,8 @@ const dialogVisible = computed({
 })
 
 const currentPath = ref('/')
+const targetNodeId = computed(() => props.nodeId ?? getTargetNodeId())
+const shortId = computed(() => props.containerId.slice(0, 12))
 const files = ref<FileInfo[]>([])
 const loading = ref(false)
 const creating = ref(false)
@@ -77,21 +83,25 @@ const pathSegments = computed(() => {
   return ['', ...segments]
 })
 
+let listVersion = 0
+
 async function fetchFiles() {
   if (!props.containerId) return
 
+  const version = ++listVersion
   loading.value = true
   try {
-    files.value = await containerApi.filesList(props.containerId, currentPath.value)
-    files.value.sort((a, b) => {
+    const entries = await containerApi.filesList(props.containerId, currentPath.value, targetNodeId.value)
+    if (version !== listVersion) return
+    files.value = entries.sort((a, b) => {
       if (a.is_dir && !b.is_dir) return -1
       if (!a.is_dir && b.is_dir) return 1
       return a.name.localeCompare(b.name)
     })
   } catch {
-    toast.error(t('file.loadError'))
+    if (version === listVersion) toast.error(t('file.loadError'))
   } finally {
-    loading.value = false
+    if (version === listVersion) loading.value = false
   }
 }
 
@@ -135,7 +145,7 @@ async function handleCreateDir() {
       currentPath.value === '/'
         ? '/' + newDirName.value.trim()
         : currentPath.value + '/' + newDirName.value.trim()
-    await containerApi.fileMkdir(props.containerId, path)
+    await containerApi.fileMkdir(props.containerId, path, targetNodeId.value)
     toast.success(t('file.createSuccess'))
     showCreateDirDialog.value = false
     newDirName.value = ''
@@ -153,6 +163,8 @@ async function handleDelete(file: FileInfo) {
     return
   }
 
+  const { containerId } = props
+  const nodeId = targetNodeId.value
   const ok = await confirm({
     title: t('common.confirm'),
     description: t('file.confirmDelete'),
@@ -160,10 +172,10 @@ async function handleDelete(file: FileInfo) {
     cancelText: t('common.cancel'),
     destructive: true,
   })
-  if (!ok) return
+  if (!ok || !isOpenTarget(containerId, nodeId)) return
 
   try {
-    await containerApi.fileDelete(props.containerId, file.path)
+    await containerApi.fileDelete(containerId, file.path, nodeId)
     toast.success(t('file.deleteSuccess'))
     fetchFiles()
   } catch {
@@ -172,7 +184,7 @@ async function handleDelete(file: FileInfo) {
 }
 
 function handleDownload(file: FileInfo) {
-  const url = containerApi.fileDownload(props.containerId, file.path)
+  const url = containerApi.fileDownload(props.containerId, file.path, targetNodeId.value)
   window.open(url, '_blank')
 }
 
@@ -192,19 +204,26 @@ async function handleFileSelect(file: File) {
     return
   }
 
-  try {
-    const reader = new FileReader()
-    reader.onload = async () => {
-      const result = reader.result as string
-      const base64 = result.split(',')[1] || ''
-      await containerApi.fileUpload(props.containerId, currentPath.value, file.name, base64)
+  const { containerId } = props
+  const nodeId = targetNodeId.value
+  const path = currentPath.value
+  const reader = new FileReader()
+  reader.onload = async () => {
+    if (!isOpenTarget(containerId, nodeId)) return
+    const base64 = (reader.result as string).split(',')[1] || ''
+    try {
+      await containerApi.fileUpload(containerId, path, file.name, base64, nodeId)
       toast.success(t('file.uploadSuccess'))
-      fetchFiles()
+      if (isOpenTarget(containerId, nodeId)) fetchFiles()
+    } catch {
+      // Error handled by interceptor
     }
-    reader.readAsDataURL(file)
-  } catch {
-    // Error handled by interceptor
   }
+  reader.readAsDataURL(file)
+}
+
+function isOpenTarget(containerId: string, nodeId: string) {
+  return props.visible && props.containerId === containerId && targetNodeId.value === nodeId
 }
 
 function isProtectedPath(path: string): boolean {
@@ -240,24 +259,16 @@ function formatTime(time: string): string {
 }
 
 watch(
-  () => props.visible,
-  (val) => {
-    if (val) {
-      currentPath.value = '/'
-      fetchFiles()
-    }
+  [() => props.visible, () => props.containerId, targetNodeId],
+  ([visible]) => {
+    listVersion++
+    files.value = []
+    loading.value = showEditorDialog.value = showCreateDirDialog.value = false
+    currentPath.value = '/'
+    newDirName.value = ''
+    if (visible) void fetchFiles()
   },
-  { immediate: true }
-)
-
-watch(
-  () => props.containerId,
-  () => {
-    if (props.visible) {
-      currentPath.value = '/'
-      fetchFiles()
-    }
-  }
+  { immediate: true },
 )
 </script>
 
@@ -265,7 +276,14 @@ watch(
   <Dialog v-model:open="dialogVisible">
     <DialogContent class="sm:max-w-[80vw] max-w-[1100px] max-h-[88vh] flex flex-col" @interact-outside.prevent>
       <DialogHeader>
-        <DialogTitle>{{ t('container.files') + ' - ' + containerName }}</DialogTitle>
+        <div class="min-w-0">
+          <DialogTitle class="truncate">
+            {{ t('container.files') + ' - ' + containerName }}<template v-if="nodeName"> ({{ shortId }})</template>
+          </DialogTitle>
+          <DialogDescription v-if="nodeName" class="mt-1 font-mono text-xs">
+            {{ t('container.targetInfo', { node: nodeName, id: shortId }) }}
+          </DialogDescription>
+        </div>
       </DialogHeader>
 
       <div class="flex flex-col gap-3 flex-1 min-h-0">
@@ -417,6 +435,7 @@ watch(
 
       <!-- File Editor Dialog -->
       <FileEditor
+        :node-id="targetNodeId"
         v-model:visible="showEditorDialog"
         :container-id="containerId"
         :file-path="editingFilePath"

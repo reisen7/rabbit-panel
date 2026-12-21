@@ -23,6 +23,7 @@ const props = defineProps<{
   containerId: string
   filePath: string
   fileName: string
+  nodeId?: string
 }>()
 
 const emit = defineEmits<{
@@ -44,6 +45,7 @@ const saving = ref(false)
 const truncated = ref(false)
 const binary = ref(false)
 const loadedTarget = shallowRef<FileTarget | null>(null)
+const targetNodeId = computed(() => props.nodeId ?? getTargetNodeId())
 let requestSeq = 0
 
 type FileTarget = { nodeId: string; containerId: string; filePath: string }
@@ -51,7 +53,7 @@ const LEGACY_READ_LIMIT_BYTES = 1024 * 1024
 
 function isCurrentRequest(seq: number, target: FileTarget): boolean {
   return seq === requestSeq && props.visible
-    && target.nodeId === getTargetNodeId()
+    && target.nodeId === targetNodeId.value
     && target.containerId === props.containerId
     && target.filePath === props.filePath
 }
@@ -103,7 +105,7 @@ async function handleSave() {
 }
 
 watch(
-  [() => props.visible, () => props.containerId, () => props.filePath, getTargetNodeId],
+  [() => props.visible, () => props.containerId, () => props.filePath, targetNodeId],
   ([visible, containerId, filePath, nodeId]) => {
     const seq = ++requestSeq
     content.value = ''

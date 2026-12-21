@@ -12,6 +12,7 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -22,6 +23,8 @@ const props = defineProps<{
   visible: boolean
   containerId: string
   containerName: string
+  nodeId?: string
+  nodeName?: string
 }>()
 
 const emit = defineEmits<{
@@ -29,6 +32,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const shortId = computed(() => props.containerId.slice(0, 12))
 
 const dialogVisible = computed({
   get: () => props.visible,
@@ -135,7 +139,7 @@ function connect() {
   connectionStatus.value = 'connecting'
   errorMessage.value = ''
 
-  const wsUrl = containerApi.getTerminalWsUrl(props.containerId)
+  const wsUrl = containerApi.getTerminalWsUrl(props.containerId, props.nodeId)
   const socket = new WebSocket(wsUrl)
   ws = socket
 
@@ -261,9 +265,9 @@ watch(
 )
 
 watch(
-  () => props.containerId,
-  (newId, oldId) => {
-    if (newId !== oldId && props.visible) {
+  [() => props.containerId, () => props.nodeId],
+  () => {
+    if (props.visible && terminal) {
       disconnect()
       terminal?.clear()
       connect()
@@ -285,7 +289,14 @@ onUnmounted(() => {
       @escape-key-down.prevent
     >
       <DialogHeader class="flex-row items-center justify-between space-y-0 px-5 py-3.5 border-b">
-        <DialogTitle>{{ t('container.terminal') + ' - ' + containerName }}</DialogTitle>
+        <div class="min-w-0">
+          <DialogTitle class="truncate">
+            {{ t('container.terminal') + ' - ' + containerName }}<template v-if="nodeName"> ({{ shortId }})</template>
+          </DialogTitle>
+          <DialogDescription v-if="nodeName" class="mt-1 font-mono text-xs">
+            {{ t('container.targetInfo', { node: nodeName, id: shortId }) }}
+          </DialogDescription>
+        </div>
         <DialogClose as-child>
           <Button
             variant="ghost"

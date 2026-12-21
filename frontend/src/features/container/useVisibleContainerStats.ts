@@ -1,6 +1,6 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
-import { getTargetNodeId } from '@/features/node/targetNode'
 import { containerApi } from './api'
+import { containerRowKey } from './overview'
 import type { useContainerStore } from './store'
 import type { ContainerStats } from './types'
 
@@ -20,31 +20,28 @@ export function useVisibleContainerStats(store: ReturnType<typeof useContainerSt
     loadingStats.value = {}
   }
 
-  const sources = [getTargetNodeId, () => store.containersNodeId, () => store.paginatedContainers] as const
-  watch(sources, cancelStats, { flush: 'sync' })
+  const visibleRows = () => store.paginatedContainers
+  watch(visibleRows, cancelStats, { flush: 'sync' })
 
-  watch(sources, async ([nodeId, listNodeId, containers]) => {
-    // Wait for the selected node's list; a node change can precede its replacement.
-    if (nodeId !== listNodeId) return
-    const ids = containers.filter(container => container.state === 'running').map(container => container.id)
-    if (!ids.length) return
-
+  watch(visibleRows, async containers => {
+    const running = containers.filter(container => container.state === 'running')
+    if (!running.length) return
     const seq = statsSeq
     const { signal } = (controller = new AbortController())
-    const config = { signal, headers: { 'X-Target-Node': nodeId } }
-    loadingStats.value = Object.fromEntries(ids.map(id => [id, true]))
+    loadingStats.value = Object.fromEntries(running.map(row => [containerRowKey(row.nodeId, row.id), true]))
 
-    for (let index = 0; index < ids.length && seq === statsSeq; index += STATS_BATCH_SIZE) {
-      await Promise.all(ids.slice(index, index + STATS_BATCH_SIZE).map(async id => {
+    for (let index = 0; index < running.length && seq === statsSeq; index += STATS_BATCH_SIZE) {
+      await Promise.all(running.slice(index, index + STATS_BATCH_SIZE).map(async ({ id, nodeId }) => {
+        const key = containerRowKey(nodeId, id)
         let stats: ContainerStats | null = null
         try {
-          stats = await containerApi.getStats(id, config)
+          stats = await containerApi.getStats(id, { signal, headers: { 'X-Target-Node': nodeId } })
         } catch {
           // A missing sample is shown as a dash.
         }
         if (seq !== statsSeq) return
-        containerStats.value[id] = stats
-        loadingStats.value[id] = false
+        containerStats.value[key] = stats
+        loadingStats.value[key] = false
       }))
     }
     if (seq === statsSeq) controller = undefined

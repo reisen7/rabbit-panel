@@ -1,10 +1,30 @@
 package container
 
+import "errors"
+
 type ContainerConfigRequest struct {
-	ContainerID     string           `json:"container_id"`
-	Revision        string           `json:"revision"`
-	ConfirmRecreate bool             `json:"confirm_recreate"`
-	Changes         ContainerChanges `json:"changes"`
+	ContainerID     string `json:"container_id"`
+	Revision        string `json:"revision"`
+	ConfirmRecreate bool   `json:"confirm_recreate"`
+	RecreationChecks
+	Changes ContainerChanges `json:"changes"`
+}
+
+const MaxHealthTimeoutSeconds = 120
+
+type RecreationChecks struct {
+	StabilitySeconds     int `json:"stability_seconds,omitempty"`
+	HealthTimeoutSeconds int `json:"health_timeout_seconds,omitempty"`
+}
+
+func (checks RecreationChecks) Validate() error {
+	if checks.StabilitySeconds < 0 || checks.StabilitySeconds > 60 {
+		return errors.New("stability_seconds 必须在 1–60 秒之间（0 使用默认值 3 秒）")
+	}
+	if checks.HealthTimeoutSeconds < 0 || checks.HealthTimeoutSeconds > MaxHealthTimeoutSeconds {
+		return errors.New("health_timeout_seconds 必须在 1–120 秒之间（0 使用默认值 60 秒）")
+	}
+	return nil
 }
 
 // nil means preserve. Empty arrays, false and zero are explicit edits.

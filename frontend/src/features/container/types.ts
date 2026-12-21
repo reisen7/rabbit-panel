@@ -6,12 +6,33 @@ export interface ContainerInfo {
   ports: string
   memory: string
   created: string
-  state: 'running' | 'exited' | 'paused' | 'created' | 'dead'
+  state: 'running' | 'exited' | 'paused' | 'created' | 'dead' | 'restarting' | 'removing'
 }
 
 export interface ContainerPruneResult {
   containersDeleted: string[]
   spaceReclaimed: number
+}
+
+export interface ClusterContainer extends ContainerInfo {
+  node_id: string
+  node_name: string
+}
+
+export interface ContainerNodeMetadata {
+  node_id: string
+  node_name: string
+  mode: 'master' | 'worker'
+  status: 'online' | 'offline' | 'error'
+  docker_healthy: boolean
+  docker_error: string
+  error: string
+  container_count: number
+}
+
+export interface ContainerOverview {
+  containers: ClusterContainer[]
+  nodes: ContainerNodeMetadata[]
 }
 
 export interface ContainerConfig {
@@ -28,6 +49,7 @@ export interface ContainerConfig {
   finished: string
   state: string
   running: boolean
+  has_healthcheck?: boolean
   paused: boolean
   pid: number
   exitCode: number
@@ -109,9 +131,14 @@ export type ContainerChanges = Partial<Pick<ContainerConfig,
   entrypoint: string[]
 }>
 
-export interface ContainerConfigRequest {
+export interface RecreationCheckInput {
+  stability_seconds?: number
+  health_timeout_seconds?: number
+}
+
+export type ContainerConfigRequest = {
   container_id: string
   revision: string
   changes: ContainerChanges
   confirm_recreate: boolean
-}
+} & Partial<RecreationCheckInput>

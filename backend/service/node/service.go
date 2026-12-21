@@ -161,6 +161,11 @@ func (s *Service) GetAllNodesWithLocalContainers(count int) []*model.NodeInfo {
 	return s.snapshotNodes()
 }
 
+// GetRegisteredNodes returns the topology without sampling the local Docker.
+func (s *Service) GetRegisteredNodes() []*model.NodeInfo {
+	return s.snapshotNodes()
+}
+
 func (s *Service) snapshotNodes() []*model.NodeInfo {
 	s.refreshNodeStatus()
 	s.mu.RLock()

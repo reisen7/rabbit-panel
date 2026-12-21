@@ -48,6 +48,7 @@ declare module 'vue' {
     ContainerConfig: typeof import('./features/container/components/ContainerConfig.vue')['default']
     ContainerCreateTaskFloat: typeof import('./features/container/components/ContainerCreateTaskFloat.vue')['default']
     ContainerLogsDialog: typeof import('./features/container/components/ContainerLogsDialog.vue')['default']
+    ContainerOverviewFilters: typeof import('./features/container/components/ContainerOverviewFilters.vue')['default']
     ContainerTerminal: typeof import('./features/container/components/ContainerTerminal.vue')['default']
     CreateContainerDialog: typeof import('./features/container/components/CreateContainerDialog.vue')['default']
     CreateNetworkDialog: typeof import('./features/network/components/CreateNetworkDialog.vue')['default']

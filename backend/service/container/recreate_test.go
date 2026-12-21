@@ -1,0 +1,525 @@
+package container
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/network"
+
+	model "rabbit-panel/model/container"
+	cacherepo "rabbit-panel/repository/cache"
+)
+
+type recreationProbeDocker struct {
+	*configDocker
+	healthcheck []string
+	states      []types.ContainerState
+	probes      int
+}
+
+func (d *recreationProbeDocker) ContainerInspect(ctx context.Context, id string) (types.ContainerJSON, error) {
+	item, err := d.configDocker.ContainerInspect(ctx, id)
+	if id != "replacement" || err != nil {
+		return item, err
+	}
+	d.probes++
+	state := d.states[min(d.probes, len(d.states))-1]
+	return types.ContainerJSON{
+		ContainerJSONBase: &types.ContainerJSONBase{State: &state},
+		Config:            &container.Config{Healthcheck: &container.HealthConfig{Test: d.healthcheck}},
+	}, nil
+}
+
+func runningWithHealth(status string) types.ContainerState {
+	return types.ContainerState{Running: true, Health: &types.Health{Status: status}}
+}
+
+func TestRecreationVerifiesReplacementBeforeRemovingBackup(t *testing.T) {
+	running := types.ContainerState{Running: true}
+	starting := runningWithHealth("starting")
+	exited := types.ContainerState{ExitCode: 42}
+	restarting := types.ContainerState{Running: true, Restarting: true}
+	check := []string{"CMD", "check"}
+	poll := 10 * time.Millisecond
+	for _, tc := range []struct {
+		name        string
+		healthcheck []string
+		states      []types.ContainerState
+		settings    model.RecreationChecks
+		duration    time.Duration
+		wantError   string
+	}{
+		{name: "starting to healthy removes backup", healthcheck: check, states: []types.ContainerState{starting, runningWithHealth("healthy")}, duration: poll},
+		{name: "unhealthy restores backup immediately", healthcheck: check, states: []types.ContainerState{starting, runningWithHealth("unhealthy")}, duration: poll, wantError: "unhealthy"},
+		{name: "exit while starting restores backup immediately", healthcheck: check, states: []types.ContainerState{starting, exited}, duration: poll, wantError: "退出码 42"},
+		{name: "restart while starting restores backup immediately", healthcheck: check, states: []types.ContainerState{starting, restarting}, duration: poll, wantError: "重启"},
+		{name: "never healthy hits configured deadline", healthcheck: check, states: []types.ContainerState{starting}, settings: model.RecreationChecks{HealthTimeoutSeconds: 1}, duration: time.Second, wantError: "超时（1 秒）"},
+		{name: "never healthy uses 60 second default", healthcheck: check, states: []types.ContainerState{starting}, duration: 60 * time.Second, wantError: "超时（60 秒）"},
+		{name: "maximum health timeout fits operation budget", healthcheck: check, states: []types.ContainerState{starting}, settings: model.RecreationChecks{HealthTimeoutSeconds: 120}, duration: 120 * time.Second, wantError: "超时（120 秒）"},
+		{name: "NONE uses stability window not health", healthcheck: []string{"NONE"}, states: []types.ContainerState{runningWithHealth("unhealthy")}, duration: 3 * time.Second},
+		{name: "no check defaults to three seconds", states: []types.ContainerState{running}, duration: 3 * time.Second},
+		{name: "no check observes custom period", states: []types.ContainerState{running}, settings: model.RecreationChecks{StabilitySeconds: 5}, duration: 5 * time.Second},
+		{name: "exit during stability restores backup immediately", states: []types.ContainerState{running, running, exited}, duration: 2 * poll, wantError: "退出码 42"},
+		{name: "restart during stability restores backup immediately", states: []types.ContainerState{running, restarting}, duration: poll, wantError: "重启"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				docker := &recreationProbeDocker{configDocker: configFixture(), healthcheck: tc.healthcheck, states: tc.states}
+				svc := New(docker, nil)
+				svc.recreationProbeInterval = poll
+				begin := time.Now()
+				result, err := svc.SaveConfig(t.Context(), model.ContainerConfigRequest{
+					ContainerID: "original", Revision: ConfigRevision(docker.inspect), ConfirmRecreate: true,
+					Changes: model.ContainerChanges{Cmd: []string{"new"}}, RecreationChecks: tc.settings,
+				}, SaveChanges, nil)
+				if elapsed := time.Since(begin); elapsed != tc.duration {
+					t.Fatalf("operation took %v, want %v", elapsed, tc.duration)
+				}
+				if tc.wantError != "" {
+					suffix := []string{"remove:replacement", "rename:web", "start:original"}
+					if err == nil || !strings.Contains(err.Error(), tc.wantError) || !strings.Contains(err.Error(), "已恢复原容器") ||
+						slices.Contains(docker.events, "remove:original") || len(docker.events) < len(suffix) ||
+						!slices.Equal(docker.events[len(docker.events)-len(suffix):], suffix) {
+						t.Fatalf("missing rollback: result=%+v err=%v events=%v", result, err, docker.events)
+					}
+					return
+				}
+				if err != nil || !result.Recreated || docker.events[len(docker.events)-1] != "remove:original" || docker.probes < 2 {
+					t.Fatalf("replacement not verified: result=%+v err=%v events=%v", result, err, docker.events)
+				}
+			})
+		})
+	}
+}
+
+func TestRecreationCheckRejectsInvalidDurationsBeforeMutation(t *testing.T) {
+	for _, tc := range []struct {
+		field  string
+		checks model.RecreationChecks
+	}{
+		{"stability_seconds", model.RecreationChecks{StabilitySeconds: -1}},
+		{"stability_seconds", model.RecreationChecks{StabilitySeconds: 61}},
+		{"health_timeout_seconds", model.RecreationChecks{HealthTimeoutSeconds: -1}},
+		{"health_timeout_seconds", model.RecreationChecks{HealthTimeoutSeconds: 121}},
+	} {
+		docker := configFixture()
+		_, err := New(docker, nil).SaveConfig(t.Context(), model.ContainerConfigRequest{
+			ContainerID: "original", Revision: ConfigRevision(docker.inspect), ConfirmRecreate: true,
+			Changes: model.ContainerChanges{Cmd: []string{"new"}}, RecreationChecks: tc.checks,
+		}, SaveChanges, nil)
+		if err == nil || !strings.Contains(err.Error(), tc.field) || len(docker.events) != 0 {
+			t.Fatalf("invalid duration not rejected: %+v, %v, %v", tc.checks, err, docker.events)
+		}
+	}
+}
+
+type protectedRecreationDocker struct {
+	*configDocker
+	blockCreate bool
+	blockStart  bool
+	entered     chan struct{}
+	release     chan struct{}
+	enterOnce   sync.Once
+}
+
+func (d *protectedRecreationDocker) waitGate(ctx context.Context) error {
+	d.enterOnce.Do(func() { close(d.entered) })
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-d.release:
+		return nil
+	}
+}
+
+func (d *protectedRecreationDocker) ContainerCreate(ctx context.Context, c *container.Config, h *container.HostConfig, n *network.NetworkingConfig, p interface{}, name string) (container.CreateResponse, error) {
+	if d.blockCreate {
+		if err := d.waitGate(ctx); err != nil {
+			return container.CreateResponse{}, err
+		}
+	}
+	return d.configDocker.ContainerCreate(ctx, c, h, n, p, name)
+}
+
+func (d *protectedRecreationDocker) ContainerStart(ctx context.Context, id string, options container.StartOptions) error {
+	if d.blockStart && id == "replacement" {
+		if err := d.waitGate(ctx); err != nil {
+			return err
+		}
+	}
+	return d.configDocker.ContainerStart(ctx, id, options)
+}
+
+func (d *protectedRecreationDocker) ContainerInspect(ctx context.Context, id string) (types.ContainerJSON, error) {
+	if id == "replacement" {
+		return types.ContainerJSON{
+			ContainerJSONBase: &types.ContainerJSONBase{State: &types.ContainerState{Running: true, Health: &types.Health{Status: "healthy"}}},
+			Config:            &container.Config{Healthcheck: &container.HealthConfig{Test: []string{"CMD", "check"}}},
+		}, nil
+	}
+	return d.configDocker.ContainerInspect(ctx, id)
+}
+
+func TestRecreationProtectsOriginalAndReplacementUntilCompletion(t *testing.T) {
+	const longID = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6"
+	const shortID = "a1b2c3d4e5f6"
+	for _, tc := range []struct {
+		name                    string
+		blockCreate, blockStart bool
+	}{
+		{"backup original while replacement is created", true, false},
+		{"backup and replacement while replacement starts", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			base := configFixture()
+			base.inspect.ID = longID
+			d := &protectedRecreationDocker{
+				configDocker: base, blockCreate: tc.blockCreate, blockStart: tc.blockStart,
+				entered: make(chan struct{}), release: make(chan struct{}),
+			}
+			svc := New(d, cacherepo.New())
+			done := make(chan error, 1)
+			go func() {
+				result, err := svc.SaveConfig(ctx, model.ContainerConfigRequest{
+					ContainerID: longID, Revision: ConfigRevision(base.inspect), ConfirmRecreate: true,
+					Changes: model.ContainerChanges{Cmd: []string{"new"}},
+				}, SaveChanges, nil)
+				if err == nil && !result.Recreated {
+					err = errors.New("container was not recreated")
+				}
+				done <- err
+			}()
+			select {
+			case <-d.entered:
+			case err := <-done:
+				t.Fatalf("recreation finished before gate: %v", err)
+			case <-ctx.Done():
+				t.Fatal("recreation did not reach gate")
+			}
+
+			targets := []struct{ label, id string }{{"original", shortID}, {"backup", longID}}
+			if tc.blockStart {
+				targets = append(targets, struct{ label, id string }{"replacement", "replacement"})
+			}
+			for _, target := range targets {
+				for _, call := range []struct {
+					name string
+					run  func() error
+				}{
+					{"start", func() error { return svc.StartContainer(ctx, target.id) }},
+					{"stop", func() error { return svc.StopContainer(ctx, target.id) }},
+					{"restart", func() error { return svc.RestartContainer(ctx, target.id) }},
+					{"remove", func() error { return svc.RemoveContainer(ctx, target.id, true) }},
+					{"rename", func() error { return svc.RenameContainer(ctx, target.id, "blocked") }},
+				} {
+					err := call.run()
+					if err == nil || !strings.Contains(err.Error(), "容器正在重建中") {
+						t.Fatalf("%s %s during recreation: %v", call.name, target.label, err)
+					}
+				}
+			}
+
+			close(d.release)
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("recreation: %v", err)
+				}
+			case <-ctx.Done():
+				t.Fatal("recreation did not finish")
+			}
+			if err := svc.StartContainer(ctx, shortID); err != nil {
+				t.Fatalf("original remains protected: %v", err)
+			}
+			if err := svc.StopContainer(ctx, "replacement"); err != nil {
+				t.Fatalf("replacement remains protected: %v", err)
+			}
+		})
+	}
+}
+
+func TestRecreationReleasesProtectionAfterRollback(t *testing.T) {
+	const longID = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6"
+	const shortID = "a1b2c3d4e5f6"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	base := configFixture()
+	base.inspect.ID = longID
+	d := &protectedRecreationDocker{
+		configDocker: base, blockStart: true,
+		entered: make(chan struct{}), release: make(chan struct{}),
+	}
+	d.fail = []string{"start:replacement"}
+	svc := New(d, cacherepo.New())
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.SaveConfig(ctx, model.ContainerConfigRequest{
+			ContainerID: longID, Revision: ConfigRevision(base.inspect), ConfirmRecreate: true,
+			Changes: model.ContainerChanges{Cmd: []string{"new"}},
+		}, SaveChanges, nil)
+		done <- err
+	}()
+	select {
+	case <-d.entered:
+	case err := <-done:
+		t.Fatalf("recreation finished before gate: %v", err)
+	case <-ctx.Done():
+		t.Fatal("recreation did not reach gate")
+	}
+	if err := svc.StartContainer(ctx, shortID); err == nil || !strings.Contains(err.Error(), "容器正在重建中") {
+		t.Fatalf("original not protected: %v", err)
+	}
+	if err := svc.StartContainer(ctx, "replacement"); err == nil || !strings.Contains(err.Error(), "容器正在重建中") {
+		t.Fatalf("replacement not protected: %v", err)
+	}
+	close(d.release)
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "已恢复原容器") {
+			t.Fatalf("rollback: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("rollback did not finish")
+	}
+	if err := svc.StartContainer(ctx, shortID); err != nil {
+		t.Fatalf("original remains protected after rollback: %v", err)
+	}
+	if err := svc.StopContainer(ctx, "replacement"); err != nil {
+		t.Fatalf("replacement remains protected after rollback: %v", err)
+	}
+}
+
+type slowStopHealthDocker struct {
+	*configDocker
+	stopTimeout *int
+	started     time.Time
+}
+
+func (d *slowStopHealthDocker) ContainerStop(ctx context.Context, id string, timeout *int) error {
+	d.stopTimeout = timeout
+	time.Sleep(44 * time.Second)
+	return d.configDocker.ContainerStop(ctx, id, timeout)
+}
+
+func (d *slowStopHealthDocker) ContainerCreate(ctx context.Context, c *container.Config, h *container.HostConfig, n *network.NetworkingConfig, p interface{}, name string) (container.CreateResponse, error) {
+	time.Sleep(3 * time.Second)
+	return d.configDocker.ContainerCreate(ctx, c, h, n, p, name)
+}
+
+func (d *slowStopHealthDocker) ContainerStart(ctx context.Context, id string, options container.StartOptions) error {
+	if id == "replacement" {
+		d.started = time.Now()
+	}
+	return d.configDocker.ContainerStart(ctx, id, options)
+}
+
+func (d *slowStopHealthDocker) ContainerInspect(_ context.Context, id string) (types.ContainerJSON, error) {
+	if id == "replacement" {
+		status := "starting"
+		if time.Since(d.started) >= 119*time.Second {
+			status = "healthy"
+		}
+		state := types.ContainerState{Running: true, Health: &types.Health{Status: status}}
+		return types.ContainerJSON{
+			ContainerJSONBase: &types.ContainerJSONBase{State: &state},
+			Config:            &container.Config{Healthcheck: &container.HealthConfig{Test: []string{"CMD", "check"}}},
+		}, nil
+	}
+	return d.configDocker.ContainerInspect(context.Background(), id)
+}
+
+func TestRecreationSlowStopDoesNotConsumeHealthVerificationBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base := configFixture()
+		stopSeconds := 180
+		base.inspect.Config.StopTimeout = &stopSeconds
+		d := &slowStopHealthDocker{configDocker: base}
+		svc := New(d, nil)
+		svc.recreationProbeInterval = 500 * time.Millisecond
+		begin := time.Now()
+		result, err := svc.SaveConfig(t.Context(), model.ContainerConfigRequest{
+			ContainerID: "original", Revision: ConfigRevision(base.inspect), ConfirmRecreate: true,
+			Changes:          model.ContainerChanges{Cmd: []string{"new"}},
+			RecreationChecks: model.RecreationChecks{HealthTimeoutSeconds: 120},
+		}, SaveChanges, nil)
+		if err != nil || !result.Recreated {
+			t.Fatalf("result=%+v err=%v events=%v", result, err, d.events)
+		}
+		if elapsed := time.Since(begin); elapsed != 166*time.Second {
+			t.Fatalf("elapsed = %v, want 166s", elapsed)
+		}
+		if d.stopTimeout == nil || *d.stopTimeout != maxStopTimeoutSeconds {
+			t.Fatalf("stop timeout = %v, want %d", d.stopTimeout, maxStopTimeoutSeconds)
+		}
+	})
+}
+
+type timeoutStopDocker struct {
+	*configDocker
+	stopTimeout *int
+}
+
+func (d *timeoutStopDocker) ContainerStop(ctx context.Context, id string, timeout *int) error {
+	d.stopTimeout = timeout
+	_ = d.event("stop:" + id)
+	<-ctx.Done()
+	d.inspect.State.Running = false
+	return ctx.Err()
+}
+
+func (d *timeoutStopDocker) ContainerStart(ctx context.Context, id string, options container.StartOptions) error {
+	d.inspect.State.Running = true
+	return d.configDocker.ContainerStart(ctx, id, options)
+}
+
+func TestRecreationRecoversOriginalWhenStopTimesOutAfterStopping(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base := configFixture()
+		d := &timeoutStopDocker{configDocker: base}
+		svc := New(d, nil)
+		begin := time.Now()
+		result, err := svc.SaveConfig(t.Context(), model.ContainerConfigRequest{
+			ContainerID: "original", Revision: ConfigRevision(base.inspect), ConfirmRecreate: true,
+			Changes: model.ContainerChanges{Cmd: []string{"new"}},
+		}, SaveChanges, nil)
+		if err == nil || result.Recreated || !strings.Contains(err.Error(), "停止原容器失败") ||
+			!strings.Contains(err.Error(), "已重新启动原容器") {
+			t.Fatalf("result=%+v err=%v", result, err)
+		}
+		if elapsed := time.Since(begin); elapsed != stopPhaseTimeout {
+			t.Fatalf("elapsed = %v, want %v", elapsed, stopPhaseTimeout)
+		}
+		if d.stopTimeout == nil || *d.stopTimeout != maxStopTimeoutSeconds {
+			t.Fatalf("stop timeout = %v, want %d", d.stopTimeout, maxStopTimeoutSeconds)
+		}
+		if !slices.Equal(d.events, []string{"stop:original", "start:original"}) {
+			t.Fatalf("events = %v", d.events)
+		}
+		if !d.inspect.State.Running {
+			t.Fatal("original container was left stopped")
+		}
+	})
+}
+
+func TestRecreationImageChangeInheritsNewImageHealthcheck(t *testing.T) {
+	oldHealth := &container.HealthConfig{Test: []string{"CMD", "old-check"}}
+	newHealth := &container.HealthConfig{Test: []string{"CMD", "new-check"}}
+	customHealth := &container.HealthConfig{Test: []string{"CMD", "custom"}, Interval: time.Second}
+	disabledHealth := &container.HealthConfig{Test: []string{"NONE"}}
+	for _, tc := range []struct {
+		name            string
+		oldImageHealth  *container.HealthConfig
+		containerHealth *container.HealthConfig
+		imageErr        error
+		wantNilHealth   bool
+	}{
+		{"healthcheck inherited from old image is cleared for new image", oldHealth, oldHealth, nil, true},
+		{"custom healthcheck override is preserved", oldHealth, customHealth, nil, false},
+		{"explicit NONE healthcheck is preserved", oldHealth, disabledHealth, nil, false},
+		{"missing old image clears non-NONE inherited healthcheck", nil, oldHealth, errors.New("not found"), true},
+		{"missing old image preserves explicit NONE healthcheck", nil, disabledHealth, errors.New("not found"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := configFixture()
+			d.inspect.State.Running = false
+			d.inspect.Config.Healthcheck = tc.containerHealth
+			d.images = map[string]types.ImageInspect{
+				"fixture:1": {Config: &container.Config{Healthcheck: tc.oldImageHealth}},
+				"new:2":     {Config: &container.Config{Healthcheck: newHealth}},
+			}
+			if tc.imageErr != nil {
+				d.imageErrors = map[string]error{"fixture:1": tc.imageErr}
+			}
+			image := "new:2"
+			if _, err := d.save(model.ContainerChanges{Image: &image}, true); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantNilHealth {
+				if d.config.Healthcheck != nil {
+					t.Fatalf("healthcheck not cleared: %+v", d.config.Healthcheck)
+				}
+				return
+			}
+			if !reflect.DeepEqual(d.config.Healthcheck, tc.containerHealth) {
+				t.Fatalf("healthcheck = %+v, want %+v", d.config.Healthcheck, tc.containerHealth)
+			}
+		})
+	}
+}
+
+type slowFirstInspectDocker struct {
+	*configDocker
+}
+
+func (d *slowFirstInspectDocker) ContainerInspect(ctx context.Context, id string) (types.ContainerJSON, error) {
+	if id == "replacement" {
+		<-ctx.Done()
+		return types.ContainerJSON{}, ctx.Err()
+	}
+	return d.configDocker.ContainerInspect(ctx, id)
+}
+
+func TestRecreationFirstInspectIsBoundedByCheckWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		checks model.RecreationChecks
+		budget time.Duration
+	}{
+		{"short check uses inspect guard floor", model.RecreationChecks{HealthTimeoutSeconds: 1}, 5 * time.Second},
+		{"maximum check caps inspect guard", model.RecreationChecks{HealthTimeoutSeconds: 120}, 15 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := &slowFirstInspectDocker{configDocker: configFixture()}
+				svc := New(d, nil)
+				begin := time.Now()
+				_, err := svc.SaveConfig(t.Context(), model.ContainerConfigRequest{
+					ContainerID: "original", Revision: ConfigRevision(d.inspect), ConfirmRecreate: true,
+					Changes: model.ContainerChanges{Cmd: []string{"new"}}, RecreationChecks: tc.checks,
+				}, SaveChanges, nil)
+				if err == nil || !strings.Contains(err.Error(), "检查新容器状态失败") || !strings.Contains(err.Error(), "已恢复原容器") {
+					t.Fatalf("err = %v", err)
+				}
+				if elapsed := time.Since(begin); elapsed != tc.budget {
+					t.Fatalf("elapsed = %v, want %v", elapsed, tc.budget)
+				}
+			})
+		})
+	}
+}
+
+func TestRecreationAcceptsHealthcheckAtFinalDeadlineProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		starting := runningWithHealth("starting")
+		healthy := runningWithHealth("healthy")
+		docker := &recreationProbeDocker{
+			configDocker: configFixture(), healthcheck: []string{"CMD", "check"},
+			states: []types.ContainerState{starting, starting, healthy},
+		}
+		svc := New(docker, nil)
+		svc.recreationProbeInterval = 500 * time.Millisecond
+		begin := time.Now()
+		result, err := svc.SaveConfig(t.Context(), model.ContainerConfigRequest{
+			ContainerID: "original", Revision: ConfigRevision(docker.inspect), ConfirmRecreate: true,
+			Changes:          model.ContainerChanges{Cmd: []string{"new"}},
+			RecreationChecks: model.RecreationChecks{HealthTimeoutSeconds: 1},
+		}, SaveChanges, nil)
+		if err != nil || !result.Recreated || docker.probes < 3 {
+			t.Fatalf("result=%+v err=%v probes=%d events=%v", result, err, docker.probes, docker.events)
+		}
+		if elapsed := time.Since(begin); elapsed != time.Second {
+			t.Fatalf("elapsed = %v, want 1s", elapsed)
+		}
+	})
+}

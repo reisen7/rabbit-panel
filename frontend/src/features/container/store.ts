@@ -2,11 +2,13 @@ import { defineStore } from 'pinia'
 import { getTargetNodeId } from '@/features/node/targetNode'
 import { ref, computed } from 'vue'
 import { containerApi } from './api'
-import type { ContainerInfo, ContainerPruneResult } from './types'
+import type { ContainerInfo, ContainerOverview, ContainerPruneResult } from './types'
+import { containerRowKey, filterContainerRows, overviewRows } from './overview'
 import { getSavedPageSize, savePageSize } from '@/utils/pagination'
 
 export type ContainerAction = 'start' | 'stop' | 'restart' | 'remove'
-export type ContainerState = 'all' | 'running' | 'exited' | 'paused' | 'created' | 'dead'
+export type ContainerFetchResult = 'applied' | 'superseded' | 'failed'
+export type ContainerState = 'all' | ContainerInfo['state']
 export type SortField = 'id' | 'name' | 'image' | 'state' | 'created'
 export type SortOrder = 'asc' | 'desc'
 const PAGE_SIZE_STORAGE_KEY = 'rabbit-page-size-containers'
@@ -24,17 +26,30 @@ export const useContainerStore = defineStore('containers', () => {
   const busyActions = ref(new Map<string, ContainerAction>())
   const actionInProgress = computed(() => busyActions.value.size > 0)
 
-  function actionKey(nodeId: string, containerId: string): string {
-    return JSON.stringify([nodeId, containerId])
-  }
-
-  function getContainerAction(containerId: string): ContainerAction | undefined {
-    return busyActions.value.get(actionKey(getTargetNodeId(), containerId))
+  function getContainerAction(containerId: string, nodeId = getTargetNodeId()): ContainerAction | undefined {
+    return busyActions.value.get(containerRowKey(nodeId, containerId))
   }
   
   // Search and filter state
   const searchQuery = ref('')
   const statusFilter = ref<ContainerState>('all')
+  const allNodes = ref(false)
+  const overview = ref<ContainerOverview>({ containers: [], nodes: [] })
+  const overviewLoading = ref(false)
+  const overviewFailed = ref(false)
+  const nodeFilter = ref<string | null>(null)
+  const imageFilter = ref<string | null>(null)
+  const displayLoading = computed(() => allNodes.value ? overviewLoading.value : loading.value)
+  const overviewWarnings = computed(() => overview.value.nodes.filter(
+    node => node.status !== 'online' || !node.docker_healthy || node.error,
+  ))
+  const displayRows = computed(() => {
+    if (allNodes.value) return overviewRows(overview.value)
+    const nodeId = getTargetNodeId()
+    if (containersNodeId.value !== nodeId) return []
+    return containers.value.map(row => ({ ...row, nodeId, nodeName: '' }))
+  })
+  const overviewImages = computed(() => [...new Set(displayRows.value.map(row => row.image))].filter(Boolean).sort())
   
   // Sort state
   const sortField = ref<SortField>('name')
@@ -50,22 +65,12 @@ export const useContainerStore = defineStore('containers', () => {
    * Filter containers by search query and status
    */
   const filteredContainers = computed(() => {
-    let result = [...containers.value]
-
-    // Filter by search query (name or image)
-    if (searchQuery.value) {
-      const query = searchQuery.value.toLowerCase()
-      result = result.filter(
-        (c) =>
-          c.name.toLowerCase().includes(query) ||
-          c.image.toLowerCase().includes(query)
-      )
-    }
-
-    // Filter by status
-    if (statusFilter.value !== 'all') {
-      result = result.filter((c) => c.state === statusFilter.value)
-    }
+    const result = filterContainerRows(displayRows.value, {
+      keyword: searchQuery.value,
+      status: statusFilter.value,
+      image: allNodes.value ? imageFilter.value : null,
+      includeRow: row => !allNodes.value || nodeFilter.value === null || row.nodeId === nodeFilter.value,
+    })
 
     // Sort
     result.sort((a, b) => {
@@ -135,6 +140,7 @@ export const useContainerStore = defineStore('containers', () => {
   // Actions
 
   let listVersion = 0
+  let overviewVersion = 0
   let nodeGeneration = 0
 
   function prepareNodeSwitch(): void {
@@ -143,27 +149,54 @@ export const useContainerStore = defineStore('containers', () => {
     loading.value = false
     containersNodeId.value = null
     containers.value = []
-    currentPage.value = 1
+    if (!allNodes.value) currentPage.value = 1
     error.value = null
   }
 
-  async function fetchContainers(refresh?: boolean): Promise<void> {
+  async function fetchContainers(refresh?: boolean): Promise<ContainerFetchResult> {
     const version = ++listVersion
     const nodeId = getTargetNodeId()
     try {
       loading.value = true
       error.value = null
       const data = await containerApi.list(refresh, nodeId)
-      if (version === listVersion && nodeId === getTargetNodeId()) {
-        containers.value = data
-        containersNodeId.value = nodeId
-      }
+      if (version !== listVersion || nodeId !== getTargetNodeId()) return 'superseded'
+      containers.value = data
+      containersNodeId.value = nodeId
+      if (!allNodes.value) currentPage.value = Math.min(currentPage.value, totalPages.value)
+      return 'applied'
     } catch (e) {
-      if (version !== listVersion) return
+      if (version !== listVersion || nodeId !== getTargetNodeId()) return 'superseded'
       error.value = e instanceof Error ? e.message : 'Failed to fetch containers'
+      return 'failed'
     } finally {
       if (version === listVersion) loading.value = false
     }
+  }
+
+  async function fetchOverview() {
+    const version = ++overviewVersion
+    overviewLoading.value = true
+    overviewFailed.value = false
+    try {
+      const data = await containerApi.listOverview()
+      if (version !== overviewVersion) return
+      overview.value = data
+      if (allNodes.value) currentPage.value = Math.min(currentPage.value, totalPages.value)
+    } catch {
+      if (version === overviewVersion) overviewFailed.value = true
+    } finally {
+      if (version === overviewVersion) overviewLoading.value = false
+    }
+  }
+
+  function refreshDisplayedList(refresh?: boolean) {
+    return allNodes.value ? fetchOverview() : fetchContainers(refresh)
+  }
+
+  function setOverview(enabled: boolean) {
+    allNodes.value = enabled
+    currentPage.value = 1
   }
 
   /**
@@ -171,15 +204,14 @@ export const useContainerStore = defineStore('containers', () => {
    * @param id Container ID
    * @param action Action to perform
    */
-  async function performAction(id: string, action: ContainerAction): Promise<boolean> {
-    const nodeId = getTargetNodeId()
-    const key = actionKey(nodeId, id)
+  async function performAction(id: string, action: ContainerAction, nodeId = getTargetNodeId()): Promise<boolean> {
+    const key = containerRowKey(nodeId, id)
     if (busyActions.value.has(key)) return false
 
     busyActions.value.set(key, action)
     try {
       await containerApi.action(id, action, nodeId)
-      if (nodeId === getTargetNodeId()) await fetchContainers()
+      if (allNodes.value || nodeId === getTargetNodeId()) await refreshDisplayedList()
       return true
     } finally {
       busyActions.value.delete(key)
@@ -262,6 +294,7 @@ export const useContainerStore = defineStore('containers', () => {
   function resetFilters(): void {
     searchQuery.value = ''
     statusFilter.value = 'all'
+    nodeFilter.value = imageFilter.value = null
     sortField.value = 'name'
     sortOrder.value = 'asc'
     currentPage.value = 1
@@ -280,6 +313,14 @@ export const useContainerStore = defineStore('containers', () => {
     sortOrder,
     currentPage,
     pageSize,
+    allNodes,
+    overviewNodes: computed(() => overview.value.nodes),
+    overviewWarnings,
+    overviewFailed,
+    overviewImages,
+    nodeFilter,
+    imageFilter,
+    displayLoading,
     // Getters
     filteredContainers,
     paginatedContainers,
@@ -299,5 +340,7 @@ export const useContainerStore = defineStore('containers', () => {
     setPage,
     setPageSize,
     resetFilters,
+    setOverview,
+    refreshDisplayedList,
   }
 })

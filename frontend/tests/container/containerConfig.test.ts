@@ -1,7 +1,16 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { buildSaveRequest, makeDraft, mergeEnv, planChanges } from '@/features/container/config'
+import { useI18n } from '@/composables/useI18n'
+import { containerApi } from '@/features/container/api'
+import ContainerConfig from '@/features/container/components/ContainerConfig.vue'
+import RecreateContainerDialog from '@/features/container/components/RecreateContainerDialog.vue'
 import cases from '../../../backend/model/container/testdata/container_changes.json'
-import type { ContainerChanges } from '@/features/container/types'
+import type { ContainerChanges, ContainerConfig as ContainerConfigData } from '@/features/container/types'
+
+vi.mock('@/router', () => ({ default: {} }))
+enableAutoUnmount(afterEach)
+afterEach(() => vi.restoreAllMocks())
 
 function fixture(): Parameters<typeof makeDraft>[0] {
   return {
@@ -107,6 +116,16 @@ describe('recreation contract shared with Go', () => {
 })
 
 describe('editor safeguards', () => {
+  it('omits recreation checks from older Worker requests when support is unknown', () => {
+    const original = fixture()
+    const draft = makeDraft(original)
+    draft.image = 'web:2'
+    const plan = planChanges(original, draft)
+    expect(buildSaveRequest(original, plan, { health_timeout_seconds: 30, stability_seconds: 5 })).toEqual({
+      container_id: 'full-id', revision: 'v1', changes: { image: 'web:2' }, confirm_recreate: true,
+    })
+  })
+
   it('treats a blank number input as invalid rather than a request to remove limits', () => {
     const original = fixture()
     const draft = makeDraft(original)
@@ -123,5 +142,147 @@ describe('editor safeguards', () => {
     expect(planChanges(original, draft).blocked).toBe(false)
     draft.image = 'web:2'
     expect(planChanges(original, draft).blocked).toBe(true)
+  })
+})
+
+describe('recreation confirmation', () => {
+  it.each([
+    { health: true, running: true, defaultSeconds: '60', invalid: '121', seconds: '30', field: 'health_timeout_seconds' },
+    { health: false, running: true, defaultSeconds: '3', invalid: '1.5', seconds: '10', field: 'stability_seconds' },
+    { health: true, running: false, defaultSeconds: '', invalid: '', seconds: '', field: '' },
+  ])('validates and submits the appropriate check with running=$running, health=$health', async (tc) => {
+    const { t } = useI18n()
+    const initial = { ...fixture(), id: 'short-id', running: tc.running, has_healthcheck: tc.health }
+    const inspect = vi.spyOn(containerApi, 'inspect').mockResolvedValue(initial as ContainerConfigData)
+    const save = vi.spyOn(containerApi, 'saveConfig').mockResolvedValue({ container_id: 'new', recreated: true })
+    const wrapper = mount(ContainerConfig, {
+      props: { containerId: 'short-id', containerName: 'web', visible: true, nodeId: 'row-worker' },
+      global: {
+        stubs: {
+          Dialog: { props: ['open'], template: '<div v-if="open"><slot /></div>' },
+          DialogContent: true, DialogDescription: true, DialogTitle: true,
+        },
+        renderStubDefaultSlot: true,
+      },
+    })
+    await flushPromises()
+    expect(inspect).toHaveBeenCalledWith('short-id', 'row-worker')
+    const hostname = wrapper.findAll('input').find(input => input.element.value === initial.hostname)!
+    await hostname.setValue('app-2')
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === t('common.save'))!.trigger('click')
+    const dialog = wrapper.findComponent(RecreateContainerDialog)
+    const confirm = dialog.findAll('button').find(button => button.text() === t('config.confirm'))!
+    if (tc.running) {
+      const input = dialog.get('input[type="number"]')
+      expect(input.element.value).toBe(tc.defaultSeconds)
+      await input.setValue(tc.invalid)
+      await flushPromises()
+      expect(confirm.element.disabled).toBe(true)
+      await dialog.findAll('button').find(button => button.text() === t('config.seconds', { seconds: tc.seconds }))!.trigger('click')
+      expect(confirm.element.disabled).toBe(false)
+    } else {
+      expect(dialog.find('input[type="number"]').exists()).toBe(false)
+    }
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith({
+      container_id: 'full-id', revision: 'v1', confirm_recreate: true, changes: { hostname: 'app-2' },
+      ...(tc.field ? { [tc.field]: Number(tc.seconds) } : {}),
+    }, 'row-worker')
+  })
+
+  it('omits custom recreation checks for older Workers that do not report healthcheck support', async () => {
+    const { t } = useI18n()
+    const initial = { ...fixture(), id: 'short-id', running: true, has_healthcheck: undefined }
+    vi.spyOn(containerApi, 'inspect').mockResolvedValue(initial as ContainerConfigData)
+    const save = vi.spyOn(containerApi, 'saveConfig').mockResolvedValue({ container_id: 'new', recreated: true })
+    const wrapper = mount(ContainerConfig, {
+      props: { containerId: 'short-id', containerName: 'web', visible: true, nodeId: 'row-worker' },
+      global: {
+        stubs: {
+          Dialog: { props: ['open'], template: '<div v-if="open"><slot /></div>' },
+          DialogContent: true, DialogDescription: true, DialogTitle: true,
+        },
+        renderStubDefaultSlot: true,
+      },
+    })
+    await flushPromises()
+    const image = wrapper.findAll('input').find(input => input.element.value === initial.image)!
+    await image.setValue('web:2')
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === t('common.save'))!.trigger('click')
+    const dialog = wrapper.findComponent(RecreateContainerDialog)
+    expect(dialog.text()).toContain(t('config.oldWorkerChecks'))
+    expect(dialog.find('input[type="number"]').exists()).toBe(false)
+    const confirm = dialog.findAll('button').find(button => button.text() === t('config.confirm'))!
+    expect(confirm.element.disabled).toBe(false)
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith({
+      container_id: 'full-id', revision: 'v1', confirm_recreate: true, changes: { image: 'web:2' },
+    }, 'row-worker')
+    const body = save.mock.calls[0]![0]
+    expect('health_timeout_seconds' in body).toBe(false)
+    expect('stability_seconds' in body).toBe(false)
+  })
+
+  it('shows the target node name and short id in the overview config dialog', async () => {
+    const { t } = useI18n()
+    const initial = { ...fixture(), id: 'a1b2c3d4e5f6', running: false, has_healthcheck: true }
+    vi.spyOn(containerApi, 'inspect').mockResolvedValue(initial as ContainerConfigData)
+    const wrapper = mount(ContainerConfig, {
+      props: { containerId: 'a1b2c3d4e5f6', containerName: 'web', visible: true, nodeId: 'worker-1', nodeName: 'Edge Node' },
+      global: {
+        stubs: {
+          Dialog: { props: ['open'], template: '<div v-if="open"><slot /></div>' },
+          DialogContent: true, DialogDescription: true, DialogTitle: true,
+        },
+        renderStubDefaultSlot: true,
+      },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Edge Node')
+    expect(wrapper.text()).toContain('a1b2c3d4e5f6')
+    expect(wrapper.text()).toContain(t('container.targetInfo', { node: 'Edge Node', id: 'a1b2c3d4e5f6' }))
+  })
+
+  it.each([true, false])('submits both health timeout and stability period when changing image (health=%s)', async hasHealthcheck => {
+    const { t } = useI18n()
+    const initial = { ...fixture(), id: 'short-id', running: true, has_healthcheck: hasHealthcheck }
+    vi.spyOn(containerApi, 'inspect').mockResolvedValue(initial as ContainerConfigData)
+    const save = vi.spyOn(containerApi, 'saveConfig').mockResolvedValue({ container_id: 'new', recreated: true })
+    const wrapper = mount(ContainerConfig, {
+      props: { containerId: 'short-id', containerName: 'web', visible: true, nodeId: 'row-worker' },
+      global: {
+        stubs: {
+          Dialog: { props: ['open'], template: '<div v-if="open"><slot /></div>' },
+          DialogContent: true, DialogDescription: true, DialogTitle: true,
+        },
+        renderStubDefaultSlot: true,
+      },
+    })
+    await flushPromises()
+    const image = wrapper.findAll('input').find(input => input.element.value === initial.image)!
+    await image.setValue('web:2')
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === t('common.save'))!.trigger('click')
+    const dialog = wrapper.findComponent(RecreateContainerDialog)
+    expect(dialog.text()).toContain(t('config.imageHealthTip'))
+    const health = dialog.get(`input[aria-label="${t('config.healthTimeout')}"]`)
+    const stability = dialog.get(`input[aria-label="${t('config.stabilityPeriodNoHealth')}"]`)
+    expect(health.element.value).toBe('60')
+    expect(stability.element.value).toBe('3')
+    await health.setValue('45')
+    await stability.setValue('12')
+    await flushPromises()
+    const confirm = dialog.findAll('button').find(button => button.text() === t('config.confirm'))!
+    expect(confirm.element.disabled).toBe(false)
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith({
+      container_id: 'full-id', revision: 'v1', confirm_recreate: true, changes: { image: 'web:2' },
+      health_timeout_seconds: 45, stability_seconds: 12,
+    }, 'row-worker')
   })
 })
