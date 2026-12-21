@@ -2,6 +2,19 @@
 
 For the complete release history, see [CHANGELOG.md](https://github.com/reisen7/rabbit-panel/blob/main/.doc/CHANGELOG.md) and [GitHub Releases](https://github.com/reisen7/rabbit-panel/releases).
 
+## v2.3.12 (2026-12-21)
+
+### New features
+
+- **All-nodes container overview & alert direct jump**: Added a Current Node / All Nodes switch on `/containers` backed by `GET /api/containers/all?with_meta=1`, with real-time node, status, image, and keyword filtering, explicit banners for offline, Docker-unhealthy, or query-failed nodes, and per-row target-node routing for all container actions, logs, terminal, config, files, and visible-page stats. Alert history records can now jump directly to locate the target container or open its logs while cleaning up one-shot query parameters.
+- **Healthcheck-aware container recreation & stability window**: Recreating a running container now waits for the replacement's effective Docker `HEALTHCHECK` to report `healthy` (default 60s, configurable 1–120s) or observes a configurable stability window (default 3s, configurable 1–60s) when no healthcheck is defined. Early exit, restart, `unhealthy`, or timeout triggers immediate rollback; original/backup and replacement containers are protected from concurrent operations or schedules during recreation, inherited old-image healthchecks are cleared when switching images, and older Workers remain compatible.
+
+### Fixes and improvements
+
+- **Data safety & zero-downtime update guards**: Made container files over 1 MiB or binary/non-UTF-8 read-only to prevent silent truncation, and eliminated cross-file read/write races in the editor; serialized container prune (including AI Agent prune) against container recreation so rollback backups cannot be deleted; staged binary self-updates before stopping the service with automatic rollback/restart on any post-stop failure, plus active-task guards, cross-process locking, and stale-state recovery.
+- **Backend reliability & multi-node scheduling**: Switched SFTP edit/upload to atomic same-directory temp writes with `Close()` error checks; unified `.yml`/`.yaml` resolution and atomic writes across Compose read/save/revision/exec and AI Agent tools; deferred WeChat sync cursor commits until batch completion with persisted message-ID deduplication; decoupled Master alert delivery into per-channel bounded async queues so slow webhooks never collide with Worker 8s timeouts; separated node heartbeat reachability from Docker health so unhealthy nodes are excluded from scheduling while keeping last valid metrics, and avoided querying local Docker twice in `/api/containers/all`.
+- **Frontend UX, polling & layout polish**: Fixed lagged search inputs across five resource pages, surfaced HTTP 400 container creation validation errors, fixed mobile concurrent action feedback and minimized-task node targeting, fixed SSH credential bleed and cancelled-connect WebSockets, surfaced offline logout failures, plugged node and WeChat QR polling leaks, and scoped container stats to the visible page with node-switch cancellation. Also resolved 1280×800 table overflows, `/docker-config` floating button overlap, empty dropdown/loading placeholders, and stuck ignored-version banners after a prior failed update.
+
 ## v2.3.11 (2026-12-20)
 
 ### New features
