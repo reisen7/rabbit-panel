@@ -52,6 +52,6 @@ Aim for ~200–400 lines per Go business file, ~200–350 lines per Vue componen
 ## Release & Changelog Workflow
 
 - Releases require explicit user approval and version confirmation; never tag or trigger a release without confirmation.
-- **English-Only Documentation Rule**: Both `.doc/CHANGELOG.md` and `AGENTS.md` (as well as GitHub Release notes) must be written in English. `README.md` defaults to English with a matching Chinese `README.zh-CN.md`.
+- **English-Only Documentation & Commit Rule**: `.doc/CHANGELOG.md`, `AGENTS.md`, GitHub Release notes, and all Git commit messages must be written in English. `README.md` defaults to English with a matching Chinese `README.zh-CN.md`.
 - **Update Changelog Before Tagging**: Before every release, add the new version entry at the top of `.doc/CHANGELOG.md` in English using the heading format `## vX.Y.Z (YYYY-MM-DD)` (required by the release-note extraction scripts), commit and push it to `main`, and only then create an annotated tag (`git tag -a vX.Y.Z -m "Release vX.Y.Z"`) on that commit and push the tag to trigger `release.yml`.
 - Online docs (`docs/`) link directly to GitHub Releases for the changelog; do not maintain duplicate changelog pages under `docs/`.
