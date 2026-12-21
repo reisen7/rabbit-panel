@@ -88,7 +88,28 @@ func (s *Service) IgnoreVersion(version string) error {
 		return err
 	}
 	settings.IgnoredVersion = strings.TrimSpace(version)
-	return s.saveSettings(settings)
+	clearFailure := settings.IgnoredVersion != "" && settings.LastUpdateStatus == "failed" && !s.hasPendingUpdateTask()
+	if clearFailure {
+		settings.LastUpdateStatus = ""
+		settings.LastUpdateError = ""
+		settings.LastUpdateTime = ""
+	}
+	if err := s.saveSettings(settings); err != nil {
+		return err
+	}
+	if clearFailure {
+		for _, path := range []string{s.updateLogPath(), s.updateStatePath(), s.updateResultPath()} {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("remove stale update artifact %q: %v", path, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) hasPendingUpdateTask() bool {
+	state, ok := s.readRuntimeUpdateState()
+	return ok && (state.Status == "downloaded" || updateTaskStillActive(state))
 }
 
 func (s *Service) ClearIgnoredVersion() error {

@@ -11,16 +11,20 @@ export const useUpdateStore = defineStore('update', () => {
   const taskStatus = ref<UpdateTaskStatus | null>(null)
   const minimized = ref(false)
   const dialogOpen = ref(false)
-  const bannerDismissedVersion = ref('')
+  const bannerDismissedVersion = ref<string | null>(null)
   let pollingTimer: ReturnType<typeof setInterval> | null = null
   let autoHideTimer: ReturnType<typeof setTimeout> | null = null
   let updateInfoInflight: Promise<void> | null = null
 
   const canMinimize = computed(() => ['running', 'downloaded', 'applying'].includes(taskStatus.value?.status ?? ''))
-  const hasTaskDetails = computed(() => canMinimize.value || taskStatus.value?.status === 'failed')
+  const hasFailedTask = computed(() => taskStatus.value?.status === 'failed')
+  const hasTaskDetails = computed(() => canMinimize.value || hasFailedTask.value)
   const canRunUpdate = computed(() => !!info.value?.has_update && !!info.value.can_update
     && !running.value && !canMinimize.value)
-  const canDismissNotice = computed(() => !!info.value?.latest_version && info.value.has_update)
+  const canDismissNotice = computed(() => !!info.value?.latest_version && !info.value.ignored
+    && (info.value.has_update || hasFailedTask.value))
+  const noticeVersion = computed(() => info.value?.latest_version ?? '')
+  const isBannerDismissed = computed(() => bannerDismissedVersion.value === noticeVersion.value)
 
   function scheduleAutoHide(): void {
     if (autoHideTimer) clearTimeout(autoHideTimer)
@@ -42,25 +46,21 @@ export const useUpdateStore = defineStore('update', () => {
   }
 
   const shouldShowIndicator = computed(() => {
-    if (hasTaskDetails.value) {
-      return true
-    }
-    if (!info.value) return false
-    if (!info.value.has_update || info.value.ignored) return false
-    return true
+    if (canMinimize.value) return true
+    if (info.value?.ignored) return false
+    if (hasFailedTask.value) return !isBannerDismissed.value
+    return !!info.value?.has_update
   })
 
-  const shouldShowBanner = computed(() => {
-    if (!shouldShowIndicator.value || !info.value) return false
-    return bannerDismissedVersion.value !== info.value.latest_version
-  })
+  const shouldShowBanner = computed(() => shouldShowIndicator.value && !isBannerDismissed.value
+    && (!!info.value || hasFailedTask.value))
 
   async function loadUpdateInfo(options?: { includeTaskStatus?: boolean; force?: boolean }): Promise<void> {
     try {
-      const previousVersion = info.value?.latest_version || ''
+      const previousVersion = noticeVersion.value
       info.value = await updateApi.checkUpdate(options?.force ?? false)
-      if (previousVersion !== info.value.latest_version) {
-        bannerDismissedVersion.value = ''
+      if (previousVersion !== noticeVersion.value) {
+        bannerDismissedVersion.value = null
       }
       if (options?.includeTaskStatus) {
         await fetchTaskStatus({ refreshInfoOnFinish: false })
@@ -126,7 +126,7 @@ export const useUpdateStore = defineStore('update', () => {
       if (options?.refreshInfoOnFinish !== false) {
         await loadUpdateInfo()
       }
-      if (taskStatus.value.status === 'success') {
+      if (taskStatus.value?.status === 'success') {
         scheduleAutoHide()
       }
     }
@@ -156,6 +156,15 @@ export const useUpdateStore = defineStore('update', () => {
     minimized.value = false
   }
 
+  function clearLocalUpdateState(): void {
+    resetTaskState()
+    if (info.value) {
+      info.value.last_update_time = ''
+      info.value.last_update_status = ''
+      info.value.last_update_error = ''
+    }
+  }
+
   function resetAllState(): void {
     resetTaskState()
     info.value = null
@@ -163,6 +172,7 @@ export const useUpdateStore = defineStore('update', () => {
     error.value = null
     loading.value = false
     running.value = false
+    bannerDismissedVersion.value = null
   }
 
   function setMinimized(value: boolean): void {
@@ -174,10 +184,11 @@ export const useUpdateStore = defineStore('update', () => {
     if (!version || !canDismissNotice.value) return false
     await updateApi.ignoreVersion(version)
     if (info.value?.latest_version === version) {
-      bannerDismissedVersion.value = ''
+      bannerDismissedVersion.value = null
       info.value.ignored = true
       info.value.has_update = false
       info.value.ignored_version = version
+      if (hasFailedTask.value) clearLocalUpdateState()
     }
     return true
   }
@@ -191,23 +202,17 @@ export const useUpdateStore = defineStore('update', () => {
         info.value.has_update = true
       }
     }
-    bannerDismissedVersion.value = ''
+    bannerDismissedVersion.value = null
   }
 
   async function clearUpdateState(): Promise<void> {
     await updateApi.clearUpdateState()
-    resetTaskState()
-    if (info.value) {
-      info.value.last_update_time = ''
-      info.value.last_update_status = ''
-      info.value.last_update_error = ''
-    }
+    clearLocalUpdateState()
   }
 
   function remindLater(): boolean {
-    const version = info.value?.latest_version
-    if (!version || !canDismissNotice.value || bannerDismissedVersion.value === version) return false
-    bannerDismissedVersion.value = version
+    if (info.value?.ignored || (!canDismissNotice.value && !hasFailedTask.value) || isBannerDismissed.value) return false
+    bannerDismissedVersion.value = noticeVersion.value
     return true
   }
 
@@ -221,6 +226,7 @@ export const useUpdateStore = defineStore('update', () => {
     dialogOpen,
     openDialog,
     canMinimize,
+    hasFailedTask,
     hasTaskDetails,
     canRunUpdate,
     canDismissNotice,

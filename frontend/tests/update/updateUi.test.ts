@@ -4,13 +4,17 @@ import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { useUpdateStore } from '@/features/update/store'
 import { updateApi } from '@/features/update/api'
+import UpdateBanner from '@/features/update/components/UpdateBanner.vue'
 import UpdateDialog from '@/features/update/components/UpdateDialog.vue'
 import UpdateSettings from '@/features/update/UpdateSettings.vue'
 import { useI18n } from '@/composables/useI18n'
 import type { SystemUpdateInfo, UpdateTaskStatus } from '@/features/update/types'
 
 vi.mock('@/features/update/api', () => ({
-  updateApi: { runUpdate: vi.fn(), getUpdateStatus: vi.fn(), ignoreVersion: vi.fn(), clearIgnoredVersion: vi.fn() },
+  updateApi: {
+    checkUpdate: vi.fn(), runUpdate: vi.fn(), getUpdateStatus: vi.fn(),
+    ignoreVersion: vi.fn(), clearIgnoredVersion: vi.fn(), clearUpdateState: vi.fn(),
+  },
 }))
 const success = vi.hoisted(() => vi.fn())
 vi.mock('@/composables/useToast', () => ({ useToast: () => ({ success }) }))
@@ -50,6 +54,84 @@ it('guards reminder actions and only reports a new dismissal or an actual ignore
   expect(updateApi.ignoreVersion).toHaveBeenCalledWith('2.0.0')
   expect(store.info.ignored).toBe(true)
   await expect(store.ignoreVersion()).resolves.toBe(false)
+})
+
+it('immediately clears the failed task, banner and bell indicator after ignoring the version', async () => {
+  const store = useUpdateStore()
+  store.info = info({
+    latest_version: 'v2.3.11', has_update: false, last_update_status: 'failed',
+    last_update_error: 'Previous download failed', last_update_time: '2026-12-21T00:00:00Z',
+  })
+  store.taskStatus = task('failed')
+  const wrapper = mount(UpdateBanner)
+  expect(store.shouldShowIndicator).toBe(true)
+  const ignore = wrapper.findAll('button').find((button) => button.text() === t('update.ignoreVersion'))!
+  expect(ignore.attributes('disabled')).toBeUndefined()
+  await ignore.trigger('click')
+  await flushPromises()
+  expect(updateApi.ignoreVersion).toHaveBeenCalledExactlyOnceWith('v2.3.11')
+  expect(updateApi.checkUpdate).not.toHaveBeenCalled()
+  expect(store.taskStatus).toBeNull()
+  expect(store.info).toMatchObject({
+    ignored: true, ignored_version: 'v2.3.11', has_update: false,
+    last_update_status: '', last_update_error: '', last_update_time: '',
+  })
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  expect(store.shouldShowIndicator).toBe(false)
+})
+
+it('suppresses stale failed notices returned for a release already ignored on the server', async () => {
+  const store = useUpdateStore()
+  vi.mocked(updateApi.checkUpdate).mockResolvedValue(info({
+    ignored: true, has_update: false, last_update_status: 'failed', message: 'Latest version 2.0.0 is ignored',
+  }))
+  vi.mocked(updateApi.getUpdateStatus).mockResolvedValue(task('failed'))
+  await store.fetchUpdateInfo()
+  const wrapper = mount(UpdateBanner)
+  expect(store.taskStatus?.status).toBe('failed')
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  expect(store.shouldShowIndicator).toBe(false)
+})
+
+it.each([
+  ['Task download failed', 'Task download failed'],
+  ['', 'Saved download failure'],
+])('shows the failure reason and clears the failed banner (%s)', async (lastError, reason) => {
+  const store = useUpdateStore()
+  store.info = info({ last_update_status: 'failed', last_update_error: 'Saved download failure', message: 'Update available' })
+  store.taskStatus = { ...task('failed'), last_error: lastError }
+  const wrapper = mount(UpdateBanner)
+  expect(wrapper.get('[role="alert"]').classes()).toContain('text-destructive')
+  expect(wrapper.text()).toContain(t('update.updateFailed'))
+  expect(wrapper.text()).toContain(reason)
+  expect(wrapper.text()).not.toContain('Update available')
+  expect(wrapper.text()).not.toContain(t('update.binaryDescription'))
+  await wrapper.findAll('button').find((button) => button.text() === t('update.clearState'))!.trigger('click')
+  await flushPromises()
+  expect(updateApi.clearUpdateState).toHaveBeenCalledOnce()
+  expect(success).toHaveBeenCalledWith(t('update.clearStateSuccess'))
+  expect(store.taskStatus).toBeNull()
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  expect(store.shouldShowIndicator).toBe(true) // An unignored version is still available.
+})
+
+it('dismisses the failed banner and its bell indicator without clearing the task', async () => {
+  const store = useUpdateStore()
+  store.info = info({ has_update: false })
+  store.taskStatus = task('failed')
+  const wrapper = mount(UpdateBanner)
+  const close = wrapper.findAll('button').find((button) => button.attributes('aria-label') === t('common.close'))!
+  await close.trigger('click')
+  expect(store.taskStatus?.status).toBe('failed')
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  expect(store.shouldShowIndicator).toBe(false)
+})
+
+it.each(['running', 'downloaded', 'applying'])('keeps the indicator for an ignored release while the task is %s', (status) => {
+  const store = useUpdateStore()
+  store.info = info({ ignored: true, has_update: false })
+  store.taskStatus = task(status)
+  expect(store.shouldShowIndicator).toBe(true)
 })
 
 it('disables unavailable updates and opens progress immediately when starting an update', async () => {
