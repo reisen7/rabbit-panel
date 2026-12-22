@@ -329,3 +329,7 @@ jobs:
           fi
           git push origin gh-pages
 
+      - name: Purge jsDelivr cache
+        run: |
+          curl -fsS --max-time 15 https://purge.jsdelivr.net/gh/${{ github.repository }}@gh-pages/latest.json || true
+

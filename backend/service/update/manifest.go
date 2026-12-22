@@ -44,6 +44,11 @@ type manifestFetch struct {
 	err      error
 }
 
+type manifestSource struct {
+	url    string
+	mirror bool
+}
+
 func (s *Service) getManifest(ctx context.Context, force bool) (*Manifest, error) {
 	s.manifestMu.Lock()
 	if !force && s.manifestCache != nil && time.Now().Before(s.manifestCache.expiresAt) {
@@ -96,7 +101,7 @@ func (s *Service) finishManifestFetch(fetch *manifestFetch, finished bool) {
 
 func (s *Service) fetchManifest(ctx context.Context) (*Manifest, error) {
 	const allowMirrorForCheck = true
-	return s.fetchFirstManifest(ctx, manifestSources(allowMirrorForCheck))
+	return s.fetchManifestSources(ctx, resolveManifestSources(allowMirrorForCheck))
 }
 
 // fetchManifestForUpdate 拉取用于实际二进制更新的 manifest：
@@ -107,67 +112,147 @@ func (s *Service) fetchManifestForUpdate(ctx context.Context) (*Manifest, error)
 	if err != nil {
 		return nil, err
 	}
-	return s.fetchFirstManifest(ctx, manifestSources(hasKey))
+	return s.fetchManifestSources(ctx, resolveManifestSources(hasKey))
 }
 
-func manifestSources(allowMirror bool) []string {
-	primaryURL := getEnv("RABBIT_UPDATE_MANIFEST_URL", updateManifestURL)
-	fallbackURL := getEnv("RABBIT_UPDATE_MANIFEST_FALLBACK_URL", updateManifestFallbackURL)
+func resolveManifestSources(allowMirror bool) []manifestSource {
+	primaryURL := strings.TrimSpace(getEnv("RABBIT_UPDATE_MANIFEST_URL", updateManifestURL))
+	fallbackURL := strings.TrimSpace(getEnv("RABBIT_UPDATE_MANIFEST_FALLBACK_URL", updateManifestFallbackURL))
 	mirrorURL := ""
 	if allowMirror {
-		mirrorURL = getEnv("RABBIT_UPDATE_MANIFEST_MIRROR_URL", updateManifestMirrorURL)
-		if lower := strings.ToLower(strings.TrimSpace(mirrorURL)); lower == "off" || lower == "-" {
+		mirrorURL = strings.TrimSpace(getEnv("RABBIT_UPDATE_MANIFEST_MIRROR_URL", updateManifestMirrorURL))
+		if lower := strings.ToLower(mirrorURL); lower == "off" || lower == "-" {
 			mirrorURL = ""
 		}
 	}
 
-	var urls []string
 	seen := make(map[string]bool)
-	for _, manifestURL := range []string{primaryURL, fallbackURL, mirrorURL} {
-		manifestURL = strings.TrimSpace(manifestURL)
+	sources := make([]manifestSource, 0, 3)
+	for _, manifestURL := range []string{primaryURL, fallbackURL} {
 		if manifestURL == "" || seen[manifestURL] {
 			continue
 		}
 		seen[manifestURL] = true
-		urls = append(urls, manifestURL)
+		sources = append(sources, manifestSource{url: manifestURL})
 	}
-
-	return urls
+	// A mirror that duplicates an official URL is treated as official so it
+	// never delays or shadows the official source.
+	if mirrorURL != "" && !seen[mirrorURL] {
+		sources = append(sources, manifestSource{url: mirrorURL, mirror: true})
+	}
+	return sources
 }
 
-func (s *Service) fetchFirstManifest(ctx context.Context, urls []string) (*Manifest, error) {
-	ctx, cancel := context.WithCancel(ctx)
+func (s *Service) fetchManifestSources(ctx context.Context, sources []manifestSource) (*Manifest, error) {
+	if len(sources) == 0 {
+		return nil, errors.New("failed to fetch update manifest: no manifest sources configured")
+	}
+
+	reqCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
 	type fetchResult struct {
+		source   manifestSource
 		manifest *Manifest
 		err      error
 	}
-	results := make(chan fetchResult, len(urls))
-	for _, manifestURL := range urls {
-		go func(url string) {
-			manifest, err := s.fetchManifestFromURL(ctx, url)
+	results := make(chan fetchResult, len(sources))
+	officialRemaining := 0
+	for _, source := range sources {
+		if !source.mirror {
+			officialRemaining++
+		}
+		go func(source manifestSource) {
+			manifest, err := s.fetchManifestFromURL(reqCtx, source.url)
 			select {
-			case results <- fetchResult{manifest: manifest, err: err}:
-			case <-ctx.Done():
+			case results <- fetchResult{source: source, manifest: manifest, err: err}:
+			case <-reqCtx.Done():
 			}
-		}(manifestURL)
+		}(source)
 	}
 
-	var errs []string
-	for range urls {
+	var (
+		errs           []string
+		bestManifest   *Manifest
+		bestIsOfficial bool
+		mirrorManifest *Manifest
+		mirrorReceived bool
+		graceTimer     *time.Timer
+		graceC         <-chan time.Time
+	)
+	defer func() {
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+	}()
+
+	for received := 0; received < len(sources); {
 		select {
 		case res := <-results:
-			if res.err == nil {
-				cancel()
-				return res.manifest, nil
+			received++
+			if !res.source.mirror {
+				officialRemaining--
 			}
-			errs = append(errs, res.err.Error())
+			if res.err != nil {
+				errs = append(errs, res.err.Error())
+				if bestManifest != nil && officialRemaining == 0 {
+					return bestManifest, nil
+				}
+				continue
+			}
+
+			bestManifest, bestIsOfficial = pickBetterManifest(bestManifest, bestIsOfficial, res.manifest, !res.source.mirror)
+			if !res.source.mirror {
+				if !mirrorReceived || officialRemaining == 0 {
+					return bestManifest, nil
+				}
+				if cmp, err := compareVersions(res.manifest.Version, mirrorManifest.Version); err == nil && cmp > 0 {
+					return bestManifest, nil
+				}
+				continue
+			}
+
+			mirrorManifest = res.manifest
+			mirrorReceived = true
+			if officialRemaining == 0 || s.mirrorGraceTimeout <= 0 {
+				return bestManifest, nil
+			}
+			if graceTimer == nil {
+				graceTimer = time.NewTimer(s.mirrorGraceTimeout)
+				graceC = graceTimer.C
+			}
+		case <-graceC:
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("failed to fetch update manifest: %s", ctx.Err())
+			}
+			return bestManifest, nil
 		case <-ctx.Done():
 			return nil, fmt.Errorf("failed to fetch update manifest: %s", ctx.Err())
 		}
 	}
-
+	if bestManifest != nil {
+		return bestManifest, nil
+	}
 	return nil, fmt.Errorf("failed to fetch update manifest: %s", strings.Join(errs, "; "))
+}
+
+func pickBetterManifest(current *Manifest, currentOfficial bool, candidate *Manifest, candidateOfficial bool) (*Manifest, bool) {
+	if current == nil {
+		return candidate, candidateOfficial
+	}
+	comparison, err := compareVersions(candidate.Version, current.Version)
+	if err == nil {
+		if comparison > 0 {
+			return candidate, candidateOfficial
+		}
+		if comparison < 0 {
+			return current, currentOfficial
+		}
+	}
+	if candidateOfficial && !currentOfficial {
+		return candidate, true
+	}
+	return current, currentOfficial
 }
 
 func (s *Service) fetchManifestFromURL(ctx context.Context, manifestURL string) (*Manifest, error) {

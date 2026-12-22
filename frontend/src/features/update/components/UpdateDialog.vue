@@ -4,6 +4,7 @@ import { AlertCircle, AlertTriangle, CheckCircle2, Info, Loader2 } from 'lucide-
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useUpdateStore } from '../store'
+import { formatShortCommit } from '../display'
 import LoadingOverlay from '@/components/common/LoadingOverlay.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -26,6 +27,11 @@ const emit = defineEmits<{ (e: 'update:modelValue', value: boolean): void }>()
 const visible = computed({
   get: () => props.modelValue,
   set: (value: boolean) => emit('update:modelValue', value),
+})
+
+const imageReference = computed(() => {
+  const info = updateStore.info
+  return info ? `${info.image}:${info.image_tag}` : ''
 })
 
 const deployModeLabel = computed(() => {
@@ -131,29 +137,29 @@ function restore() {
           <LoadingOverlay :loading="updateStore.loading" />
           <template v-if="updateStore.info">
             <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-              <div class="rounded-lg border bg-muted/40 p-3.5 flex flex-col gap-1">
+              <div class="rounded-lg border bg-muted/40 p-3.5 flex flex-col gap-1 min-w-0">
                 <span class="text-xs text-muted-foreground">{{ t('update.currentVersion') }}</span>
                 <strong class="text-sm font-semibold tabular-nums">{{ updateStore.info.current_version || 'dev' }}</strong>
               </div>
-              <div class="rounded-lg border bg-muted/40 p-3.5 flex flex-col gap-1">
+              <div class="rounded-lg border bg-muted/40 p-3.5 flex flex-col gap-1 min-w-0">
                 <span class="text-xs text-muted-foreground">{{ t('update.currentCommit') }}</span>
-                <strong class="text-sm font-semibold font-mono">{{ updateStore.info.current_commit || '-' }}</strong>
+                <strong class="block truncate text-sm font-semibold font-mono" :title="updateStore.info.current_commit">{{ formatShortCommit(updateStore.info.current_commit) }}</strong>
               </div>
-              <div class="rounded-lg border bg-muted/40 p-3.5 flex flex-col gap-1">
+              <div class="rounded-lg border bg-muted/40 p-3.5 flex flex-col gap-1 min-w-0">
                 <span class="text-xs text-muted-foreground">{{ t('update.currentBuildTime') }}</span>
                 <strong class="text-sm font-semibold tabular-nums">{{ formatTime(updateStore.info.current_build_time) }}</strong>
               </div>
-              <div class="rounded-lg border bg-muted/40 p-3.5 flex flex-col gap-1">
+              <div class="rounded-lg border bg-muted/40 p-3.5 flex flex-col gap-1 min-w-0">
                 <span class="text-xs text-muted-foreground">{{ t('update.latestVersion') }}</span>
                 <strong class="text-sm font-semibold tabular-nums">{{ updateStore.info.latest_version || '-' }}</strong>
               </div>
-              <div class="rounded-lg border bg-muted/40 p-3.5 flex flex-col gap-1">
+              <div class="rounded-lg border bg-muted/40 p-3.5 flex flex-col gap-1 min-w-0">
                 <span class="text-xs text-muted-foreground">{{ t('update.deployMode') }}</span>
                 <strong class="text-sm font-semibold">{{ deployModeLabel }}</strong>
               </div>
-              <div v-if="updateStore.info.deploy_mode === 'docker'" class="rounded-lg border bg-muted/40 p-3.5 flex flex-col gap-1">
+              <div v-if="updateStore.info.deploy_mode === 'docker'" class="rounded-lg border bg-muted/40 p-3.5 flex flex-col gap-1 min-w-0">
                 <span class="text-xs text-muted-foreground">{{ t('update.imageInfo') }}</span>
-                <strong class="text-sm font-semibold font-mono break-all">{{ updateStore.info.image }}:{{ updateStore.info.image_tag }}</strong>
+                <strong class="block truncate text-sm font-semibold font-mono" :title="imageReference">{{ imageReference }}</strong>
               </div>
             </div>
 

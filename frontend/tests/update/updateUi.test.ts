@@ -191,6 +191,40 @@ it.each([UpdateDialog, UpdateSettings])('restores reminders without an update ta
   expect(store.info.ignored).toBe(false)
 })
 
+it.each([UpdateDialog, UpdateSettings])('renders a short commit with the full title and truncation classes in %s', (component) => {
+  const store = useUpdateStore()
+  const commit = '0123456789abcdef0123456789abcdef01234567'
+  store.info = info({
+    current_commit: commit,
+    deploy_mode: 'docker',
+    image: 'reisen7/rabbit-panel',
+    image_tag: 'latest',
+  })
+  const wrapper = mount(component, {
+    props: { modelValue: true },
+    global: { stubs: { ...dialogStubs, UpdateBanner: true } },
+  })
+  const commitText = wrapper.get(`strong[title="${commit}"]`)
+  expect(commitText.text()).toBe(commit.slice(0, 12))
+  expect(commitText.classes()).toEqual(expect.arrayContaining(['block', 'truncate']))
+  expect(commitText.element.parentElement?.classList.contains('min-w-0')).toBe(true)
+  expect(wrapper.text()).not.toContain(commit)
+
+  const imageText = wrapper.get('strong[title="reisen7/rabbit-panel:latest"]')
+  expect(imageText.text()).toBe('reisen7/rabbit-panel:latest')
+  expect(imageText.classes()).toEqual(expect.arrayContaining(['block', 'truncate']))
+  expect(imageText.classes()).not.toContain('break-all')
+  expect(imageText.element.parentElement?.classList.contains('min-w-0')).toBe(true)
+})
+
+it('trims blank and padded commits cleanly in formatShortCommit', async () => {
+  const { formatShortCommit } = await import('@/features/update/display')
+  expect(formatShortCommit('')).toBe('-')
+  expect(formatShortCommit('   ')).toBe('-')
+  expect(formatShortCommit('  dev  ')).toBe('dev')
+  expect(formatShortCommit('  0123456789abcdef  ')).toBe('0123456789ab')
+})
+
 it('keeps a successful task visible while the update dialog is open', async () => {
   vi.useFakeTimers()
   try {

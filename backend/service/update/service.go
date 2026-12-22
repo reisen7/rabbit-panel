@@ -47,6 +47,7 @@ type Service struct {
 	manifestFetchTimeout time.Duration
 	manifestSuccessTTL   time.Duration
 	manifestFailureTTL   time.Duration
+	mirrorGraceTimeout   time.Duration
 }
 
 func New(fileRepo filerepo.Repository, buildInfo BuildInfo, manifestPublicKey string) *Service {
@@ -75,6 +76,7 @@ func New(fileRepo filerepo.Repository, buildInfo BuildInfo, manifestPublicKey st
 		manifestFetchTimeout: 10 * time.Second,
 		manifestSuccessTTL:   10 * time.Minute,
 		manifestFailureTTL:   time.Minute,
+		mirrorGraceTimeout:   3 * time.Second,
 	}
 }
 
@@ -133,9 +135,15 @@ func (s *Service) PrepareUpdate(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		s.stateMu.Lock()
 		defer s.stateMu.Unlock()
 		return s.prepareBinaryUpdate(manifest)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()

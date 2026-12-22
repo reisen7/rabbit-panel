@@ -4,6 +4,7 @@ import { ExternalLink, Loader2, RefreshCw } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useUpdateStore } from './store'
+import { formatShortCommit } from './display'
 import UpdateBanner from './components/UpdateBanner.vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -74,35 +75,35 @@ onMounted(() => {
 
       <CardContent class="space-y-5">
         <div v-if="updateStore.info" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1">
+          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1 min-w-0">
             <span class="text-xs text-muted-foreground block">{{ t('update.currentVersion') }}</span>
             <strong class="text-sm font-semibold tabular-nums">{{ updateStore.info.current_version || 'dev' }}</strong>
           </div>
-          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1">
+          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1 min-w-0">
             <span class="text-xs text-muted-foreground block">{{ t('update.currentCommit') }}</span>
-            <strong class="text-sm font-semibold font-mono">{{ updateStore.info.current_commit || '-' }}</strong>
+            <strong class="block truncate text-sm font-semibold font-mono" :title="updateStore.info.current_commit">{{ formatShortCommit(updateStore.info.current_commit) }}</strong>
           </div>
-          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1">
+          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1 min-w-0">
             <span class="text-xs text-muted-foreground block">{{ t('update.currentBuildTime') }}</span>
             <strong class="text-sm font-semibold tabular-nums">{{ formatTime(updateStore.info.current_build_time) }}</strong>
           </div>
-          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1">
+          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1 min-w-0">
             <span class="text-xs text-muted-foreground block">{{ t('update.latestVersion') }}</span>
             <strong class="text-sm font-semibold tabular-nums">{{ updateStore.info.latest_version || '-' }}</strong>
           </div>
-          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1">
+          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1 min-w-0">
             <span class="text-xs text-muted-foreground block">{{ t('update.deployMode') }}</span>
             <strong class="text-sm font-semibold">{{ updateStore.info.deploy_mode }}</strong>
           </div>
-          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1">
+          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1 min-w-0">
             <span class="text-xs text-muted-foreground block">{{ t('update.imageInfo') }}</span>
             <strong class="block truncate text-sm font-semibold font-mono" :title="imageReference">{{ imageReference }}</strong>
           </div>
-          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1">
+          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1 min-w-0">
             <span class="text-xs text-muted-foreground block">{{ t('update.lastCheckTime') }}</span>
             <strong class="text-sm font-semibold tabular-nums">{{ formatTime(updateStore.info.last_check_time) }}</strong>
           </div>
-          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1">
+          <div class="rounded-lg border bg-muted/30 p-3.5 space-y-1 min-w-0">
             <span class="text-xs text-muted-foreground block">{{ t('update.lastUpdateStatus') }}</span>
             <strong class="text-sm font-semibold">{{ updateStore.info.last_update_status || '-' }}</strong>
           </div>
