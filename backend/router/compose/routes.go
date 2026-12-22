@@ -71,14 +71,17 @@ func (r *handlers) handleComposeFile(c *gin.Context) {
 			respond.Error(c, http.StatusInternalServerError, err.Error())
 			return
 		}
+		revision := compose.FileETag(content)
 		c.Header("Cache-Control", "private, no-store")
-		c.Header("ETag", compose.FileETag(content))
+		c.Header("ETag", revision)
+		// Custom headers survive proxy gzip, which may weaken or strip ETag.
+		c.Header("X-Compose-Revision", revision)
 		c.String(http.StatusOK, "%s", content)
 	} else if c.Request.Method == http.MethodPost {
 		var reqBody struct {
 			Project      string  `json:"project"`
 			Content      string  `json:"content"`
-			BaseRevision string  `json:"base_revision"`
+			BaseRevision *string `json:"base_revision"`
 			BaseContent  *string `json:"base_content"`
 		}
 		if err := c.ShouldBindJSON(&reqBody); err != nil {
@@ -93,13 +96,14 @@ func (r *handlers) handleComposeFile(c *gin.Context) {
 			respond.Error(c, http.StatusBadRequest, err.Error())
 			return
 		}
-		expected := c.GetHeader("If-Match")
-		// Proxies can omit If-Match on writes or ETag on reads. Empty content is a valid baseline.
-		if expected == "" {
-			expected = reqBody.BaseRevision
-		}
-		if expected == "" && reqBody.BaseContent != nil {
-			expected = compose.FileETag(*reqBody.BaseContent)
+		expected, invalidPrecondition := resolveExpectedRevision(
+			c.Request.Header.Values("If-Match"),
+			reqBody.BaseRevision,
+			reqBody.BaseContent,
+		)
+		if invalidPrecondition {
+			c.JSON(http.StatusPreconditionFailed, gin.H{"code": "compose_changed", "error": compose.ErrFileChanged.Error()})
+			return
 		}
 		err := r.service.SaveProjectFile(targetProject, reqBody.Content, expected)
 		if errors.Is(err, compose.ErrFileChanged) {
@@ -110,9 +114,43 @@ func (r *handlers) handleComposeFile(c *gin.Context) {
 			respond.Error(c, http.StatusInternalServerError, err.Error())
 			return
 		}
-		c.Header("ETag", compose.FileETag(reqBody.Content))
-		respond.OK(c)
+		revision := compose.FileETag(reqBody.Content)
+		c.Header("ETag", revision)
+		c.Header("X-Compose-Revision", revision)
+		c.JSON(http.StatusOK, struct {
+			Status   string `json:"status"`
+			Revision string `json:"revision"`
+		}{Status: "success", Revision: revision})
 	}
+}
+
+// resolveExpectedRevision distinguishes omitted preconditions (legacy clients)
+// from explicitly supplied blank or conflicting preconditions (rejected with 412).
+func resolveExpectedRevision(ifMatchHeaders []string, baseRevision, baseContent *string) (string, bool) {
+	var nonEmptyHeaders []string
+	for _, raw := range ifMatchHeaders {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			nonEmptyHeaders = append(nonEmptyHeaders, trimmed)
+		}
+	}
+	if len(nonEmptyHeaders) > 1 {
+		return "", true
+	}
+	expected := ""
+	if len(nonEmptyHeaders) == 1 {
+		expected = nonEmptyHeaders[0]
+	}
+	// Proxies can omit If-Match on writes or ETag on reads. Empty content is a valid baseline.
+	if expected == "" && baseRevision != nil {
+		expected = strings.TrimSpace(*baseRevision)
+	}
+	if expected == "" && baseContent != nil {
+		expected = compose.FileETag(*baseContent)
+	}
+	if expected == "" && (len(ifMatchHeaders) > 0 || baseRevision != nil) {
+		return "", true
+	}
+	return expected, false
 }
 
 func (r *handlers) handleComposeSaveFile(c *gin.Context) {

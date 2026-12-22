@@ -13,6 +13,38 @@ function nodeHeaders() {
   return { 'X-Target-Node': getTargetNodeId() }
 }
 
+const weakQuotedRevisionPattern = /^W\/("[^"]+")$/i
+
+function readHeader(headers: unknown, name: string): unknown {
+  if (!headers || typeof headers !== 'object') return undefined
+  const record = headers as Record<string, unknown> & { get?: (key: string) => unknown }
+  let raw: unknown
+  if (typeof record.get === 'function') {
+    raw = record.get(name)
+  } else {
+    const target = name.toLowerCase()
+    for (const [key, value] of Object.entries(record)) {
+      if (key.toLowerCase() === target) {
+        raw = value
+        break
+      }
+    }
+  }
+  if (Array.isArray(raw)) {
+    return raw.length === 1 ? raw[0] : undefined
+  }
+  return raw
+}
+
+function normalizeRevision(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  // Strip proxy-added weak ETag prefix ("W/") so older Workers using strict ETag matching still accept saves.
+  const weakMatch = weakQuotedRevisionPattern.exec(trimmed)
+  return weakMatch ? weakMatch[1] : trimmed
+}
+
 /**
  * Compose API service
  * Handles Docker Compose project management operations
@@ -54,11 +86,13 @@ export const composeApi = {
       params: { project },
       transformResponse: [(data) => data], // Return raw string
     })
-    const contentType = String(response.headers?.['content-type'] ?? '').toLowerCase()
+    const contentType = String(readHeader(response.headers, 'content-type') ?? '').toLowerCase()
     if (typeof response.data !== 'string' || contentType.includes('text/html')) {
       throw new Error('Invalid Compose file response')
     }
-    return { content: response.data, revision: response.headers?.etag as string | undefined }
+    const revision = normalizeRevision(readHeader(response.headers, 'x-compose-revision'))
+      ?? normalizeRevision(readHeader(response.headers, 'etag'))
+    return { content: response.data, revision }
   },
 
   /**
@@ -67,17 +101,19 @@ export const composeApi = {
    * @param content File content
    */
   async saveFile(project: string, content: string, base: { content: string; revision?: string }) {
-    const { revision } = base
+    const revision = normalizeRevision(base.revision)
     const body = revision
       ? { project, content, base_revision: revision }
       : { project, content, base_content: base.content }
     try {
-      const response = await request.post<{ status: string }>('/compose/save', body, {
+      const response = await request.post<{ status: string; revision?: string }>('/compose/save', body, {
         headers: { ...nodeHeaders(), ...(revision ? { 'If-Match': revision } : {}) },
         suppressErrorMessage: true,
       })
       if (response.data?.status !== 'success') throw new ComposeSaveUnconfirmed()
-      return response.headers?.etag as string | undefined
+      return normalizeRevision(response.data?.revision)
+        ?? normalizeRevision(readHeader(response.headers, 'x-compose-revision'))
+        ?? normalizeRevision(readHeader(response.headers, 'etag'))
     } catch (error) {
       if (!isAxiosError<{ error?: string }>(error)) throw error
       const response = error.response

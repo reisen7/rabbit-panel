@@ -2,6 +2,7 @@ package compose
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -60,6 +61,55 @@ func TestComposeListProjectsSingleContainerList(t *testing.T) {
 	}
 	if statusByName["app-a"] != "running" || statusByName["app-b"] != "partial" || statusByName["app-c"] != "stopped" || statusByName["app-d"] != "stopped" {
 		t.Fatalf("unexpected compose statuses: %+v", statusByName)
+	}
+}
+
+func TestSaveProjectFileAcceptsWeakETagValidators(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := filerepo.New()
+	if err := repo.EnsureComposeDir(); err != nil {
+		t.Fatal(err)
+	}
+	content := "services: {}\n"
+	if err := repo.CreateComposeProject("demo", content); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(&countingDockerRepo{}, repo)
+	for _, weak := range []string{"W/", "w/"} {
+		next := content + "# edited\n"
+		if err := svc.SaveProjectFile("demo", next, weak+FileETag(content)); err != nil {
+			t.Fatalf("weak prefix %q rejected: %v", weak, err)
+		}
+		content = next
+	}
+	if err := svc.SaveProjectFile("demo", "spaced", "  W/ "+FileETag(content)+"  "); err != nil {
+		t.Fatalf("padded weak validator rejected: %v", err)
+	}
+	got, err := svc.GetProjectFile("demo")
+	if err != nil || got != "spaced" {
+		t.Fatalf("file=%q err=%v", got, err)
+	}
+}
+
+func TestSaveProjectFileRejectsMalformedETagValidators(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := filerepo.New()
+	if err := repo.EnsureComposeDir(); err != nil {
+		t.Fatal(err)
+	}
+	const content = "services: {}\n"
+	if err := repo.CreateComposeProject("demo", content); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(&countingDockerRepo{}, repo)
+	for _, tag := range []string{"W/", "w/", "   ", `W/"bad"`, `w/"bad"`, `W/"` + FileETag(content) + `" extra`} {
+		if err := svc.SaveProjectFile("demo", "overwrite", tag); !errors.Is(err, ErrFileChanged) {
+			t.Fatalf("malformed validator %q: err=%v", tag, err)
+		}
+	}
+	got, err := svc.GetProjectFile("demo")
+	if err != nil || got != content {
+		t.Fatalf("file changed: %q err=%v", got, err)
 	}
 }
 

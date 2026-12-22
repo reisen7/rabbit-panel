@@ -114,6 +114,72 @@ it('sends the loaded revision and keeps the baseline after a conflict', async ()
   expect(store.fileSaving).toBe(false)
 })
 
+it('prefers proxy-safe revision headers and save revisions over rewritten ETags', async () => {
+  const store = openedProject()
+  vi.mocked(request.get).mockResolvedValueOnce({
+    data: 'before',
+    headers: { etag: 'W/"weak-r1"', 'x-compose-revision': '  "r1"  ' },
+  })
+  await store.loadFileContent('app')
+  vi.mocked(request.post).mockResolvedValueOnce({
+    data: { status: 'success', revision: ' "r2" ' },
+    headers: { etag: 'W/"weak-r2"', 'x-compose-revision': '"r2-header"' },
+  })
+  await store.saveFileContent('app', 'second')
+  expect(vi.mocked(request.post).mock.calls[0][1]).toMatchObject({ base_revision: '"r1"' })
+  expect(vi.mocked(request.post).mock.calls[0][2]?.headers?.['If-Match']).toBe('"r1"')
+
+  vi.mocked(request.post).mockResolvedValueOnce({
+    data: { status: 'success' },
+    headers: { etag: 'W/"weak-r3"', 'x-compose-revision': ' "r3" ' },
+  })
+  await store.saveFileContent('app', 'third')
+  expect(vi.mocked(request.post).mock.calls[1][1]).toMatchObject({ base_revision: '"r2"' })
+  expect(vi.mocked(request.post).mock.calls[1][2]?.headers?.['If-Match']).toBe('"r2"')
+
+  vi.mocked(request.post).mockResolvedValueOnce({ data: { status: 'success' }, headers: { etag: '"r4"' } })
+  await store.saveFileContent('app', 'fourth')
+  expect(vi.mocked(request.post).mock.calls[2][1]).toMatchObject({ base_revision: '"r3"' })
+  expect(vi.mocked(request.post).mock.calls[2][2]?.headers?.['If-Match']).toBe('"r3"')
+  expect(store.fileContent).toBe('fourth')
+})
+
+it('treats blank revision headers as absent and falls back to the content baseline', async () => {
+  const store = openedProject()
+  vi.mocked(request.get).mockResolvedValueOnce({
+    data: '',
+    headers: { etag: '   ', 'x-compose-revision': '  ' },
+  })
+  await store.loadFileContent('app')
+  vi.mocked(request.post).mockResolvedValueOnce({ data: { status: 'success' } })
+  await store.saveFileContent('app', 'draft')
+  expect(vi.mocked(request.post).mock.calls[0][1]).toEqual({ project: 'app', content: 'draft', base_content: '' })
+})
+
+it('strips weak ETag prefixes for older workers and reads mixed-case or AxiosHeaders responses', async () => {
+  const store = openedProject()
+  vi.mocked(request.get).mockResolvedValueOnce({
+    data: 'legacy',
+    headers: { ETag: ['W/"legacy-r1"'] },
+  })
+  await store.loadFileContent('app')
+  const axiosHeadersLike = {
+    get: (name: string) => (name.toLowerCase() === 'x-compose-revision' ? '"legacy-r2"' : undefined),
+  }
+  vi.mocked(request.post).mockResolvedValueOnce({
+    data: { status: 'success' },
+    headers: axiosHeadersLike,
+  })
+  await store.saveFileContent('app', 'updated')
+  expect(vi.mocked(request.post).mock.calls[0][1]).toMatchObject({ base_revision: '"legacy-r1"' })
+  expect(vi.mocked(request.post).mock.calls[0][2]?.headers?.['If-Match']).toBe('"legacy-r1"')
+
+  vi.mocked(request.post).mockResolvedValueOnce({ data: { status: 'success' }, headers: { ETag: 'w/"legacy-r3"' } })
+  await store.saveFileContent('app', 'third')
+  expect(vi.mocked(request.post).mock.calls[1][1]).toMatchObject({ base_revision: '"legacy-r2"' })
+  expect(vi.mocked(request.post).mock.calls[1][2]?.headers?.['If-Match']).toBe('"legacy-r2"')
+})
+
 it('waits for an earlier write before reopening the same project', async () => {
   const store = openedProject()
   let finish!: () => void
