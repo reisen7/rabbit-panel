@@ -35,7 +35,7 @@ Aim for ~200–400 lines per Go business file, ~200–350 lines per Vue componen
 ## Subagent Division of Labor
 
 - **Planner / Foreman & First-Pass Reviewer**: Automatically delegate complex feature design, read-only implementation plans before high-risk changes, and first-pass code reviews to `codex/gpt-6.3-astra` (`reasoningEffort: high`).
-- **Implementation & Live Frontend QA**: Automatically delegate coding from plans, batch refactoring, review-finding fixes, and live browser UI/interaction acceptance testing to `pi/deepseek/deepseek-flash` (`thinking: max`; fallback `opencode/deepseek-v4.1-flash-free`, `variant: max`).
+- **Implementation & Live Frontend QA**: Automatically delegate coding from plans, batch refactoring, review-finding fixes, and live browser UI/interaction acceptance testing to `pi/ds/deepseek-flash` (`thinking: high`, highest supported level; fallback `opencode/deepseek-v4.1-flash-free`, `variant: max`).
 - **Anti-Loop Circuit Breaker & Escalation**:
   - If an implementation agent fails to resolve the same compile/test error or race after 2 consecutive attempts, or hits a conflict with existing architectural/protocol invariants, it must stop immediately and escalate (reporting completed items, raw errors, ruled-out approaches, and the exact blocker)—never keep guessing or weaken/delete tests to force a pass.
   - On escalation or unresolved first-pass rework, the coordinator hands the context and errors to `codex/gpt-6.3-astra` (`reasoningEffort: high`) for read-only root-cause diagnosis and an exact file-by-file fix guide, then passes that guide back to the implementation agent.
