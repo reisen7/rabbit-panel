@@ -2,6 +2,7 @@
 import { ref, reactive, computed, watch, nextTick } from 'vue'
 import { Loader2, Plus, Trash2 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
+import { renderLogLine } from '@/utils/logHighlight'
 import { useContainerCreateStore, type ContainerCreateForm } from '../createStore'
 import { prepareContainerCreate } from '../createForm'
 import { getTargetNodeId } from '@/features/node/targetNode'
@@ -302,9 +303,8 @@ function handleSubmit() {
                 'text-red-400': line.type === 'error',
                 'text-emerald-400': line.type === 'success',
               }"
-            >
-              {{ line.message }}
-            </div>
+              v-html="renderLogLine(line.message, { colorize: true })"
+            />
           </div>
         </div>
       </div>

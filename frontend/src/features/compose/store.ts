@@ -1,5 +1,6 @@
 import { getTargetNodeId } from '@/features/node/targetNode'
 import { useNodeList } from '@/features/node/useNodeList'
+import { useI18n } from '@/composables/useI18n'
 import { defineStore } from 'pinia'
 import { ref, shallowRef, computed, watch } from 'vue'
 import { runComposeAction, type ComposeAction, type ActionResult } from './action'
@@ -17,6 +18,8 @@ function projectKey(project: string): string {
 }
 
 export const useComposeStore = defineStore('compose', () => {
+  const { t } = useI18n()
+
   // State
   const list = useNodeList<ComposeProject>('Failed to fetch projects')
   const { items: projects, loading, error } = list
@@ -180,6 +183,7 @@ export const useComposeStore = defineStore('compose', () => {
 
   async function executeAction(project: string, action: ComposeAction): Promise<void> {
     if (project !== selectedProject.value) return
+    const targetNode = getTargetNodeId()
     const key = projectKey(project)
     if (running.has(key) || writes.has(key)) return
 
@@ -191,6 +195,17 @@ export const useComposeStore = defineStore('compose', () => {
     const result = await runComposeAction(project, action, controller.signal, line => {
       task.output += line + '\n'
       if (visibleTask.value === task) actionOutput.value = task.output
+    }, {
+      startedAt: task.startedAt,
+      targetNode,
+      syncOutput: output => {
+        task.output = output
+        if (visibleTask.value === task) actionOutput.value = task.output
+      },
+      onReconnecting: () => {
+        task.output += t('compose.actionReconnecting') + '\n'
+        if (visibleTask.value === task) actionOutput.value = task.output
+      },
     })
     controller.abort()
     running.delete(key)

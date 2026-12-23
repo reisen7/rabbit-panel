@@ -2,6 +2,7 @@
 import { ref, watch, nextTick } from 'vue'
 import { Download, Loader2, Play, RotateCw, Square, Terminal, X } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
+import { renderLogBlock } from '@/utils/logHighlight'
 import { Badge } from '@/components/ui/badge'
 import type { ComposeAction, ActionResult } from '../action'
 import { Button } from '@/components/ui/button'
@@ -156,7 +157,8 @@ function handleAction(action: ComposeAction) {
           <pre
             v-if="output"
             class="m-0 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all"
-          >{{ output }}</pre>
+            v-html="renderLogBlock(output, { colorize: true })"
+          />
           <div v-else-if="loading" class="flex items-center justify-center gap-2 p-4 text-xs text-zinc-400">
             <Loader2 class="size-4 animate-spin" />
             <span>{{ t('compose.executing') }}</span>

@@ -3,9 +3,7 @@ package compose
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,14 +20,35 @@ type Service struct {
 	filesMu    sync.RWMutex
 	dockerRepo dockerrepo.Repository
 	fileRepo   filerepo.Repository
+
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
+	actionWG   sync.WaitGroup
+	actionMu   sync.Mutex
+	actions    map[string]*actionTask
+	closing    bool
+	runCommand CommandRunner
+	timeouts   actionTimeouts
 }
 
 // New 创建 Compose 服务
-func New(dr dockerrepo.Repository, fr filerepo.Repository) *Service {
-	return &Service{
+func New(dr dockerrepo.Repository, fr filerepo.Repository, opts ...Option) *Service {
+	baseCtx, baseCancel := context.WithCancel(context.Background())
+	s := &Service{
 		dockerRepo: dr,
 		fileRepo:   fr,
+		baseCtx:    baseCtx,
+		baseCancel: baseCancel,
+		actions:    make(map[string]*actionTask),
+		runCommand: runDockerComposeCommand,
+		timeouts:   defaultActionTimeouts(),
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 // ListProjects 列出 Compose 项目
@@ -111,44 +130,21 @@ func (s *Service) GetProjectFile(name string) (string, error) {
 
 // DeleteProject 删除项目
 func (s *Service) DeleteProject(name string) error {
-	s.filesMu.Lock()
-	defer s.filesMu.Unlock()
-	return s.fileRepo.DeleteComposeProject(name)
-}
-
-// ExecuteAction 执行 Compose 操作（up, down, restart, pull, logs）
-// ctx 取消时终止命令；writer 实时接收 stdout/stderr 输出
-func (s *Service) ExecuteAction(ctx context.Context, name, action string, writer io.Writer) error {
 	if err := filerepo.ValidateComposeProjectName(name); err != nil {
 		return err
 	}
-	dir := s.fileRepo.GetComposeProjectDir(name)
-	filePath, err := filerepo.ResolveComposeFile(dir)
-	if err != nil {
+	s.filesMu.Lock()
+	defer s.filesMu.Unlock()
+	s.actionMu.Lock()
+	defer s.actionMu.Unlock()
+	if task := s.actions[name]; task != nil && task.isRunning() {
+		return ErrActionRunning
+	}
+	if err := s.fileRepo.DeleteComposeProject(name); err != nil {
 		return err
 	}
-	composeFile := filepath.Base(filePath)
-	var cmd *exec.Cmd
-
-	switch action {
-	case "up":
-		cmd = exec.CommandContext(ctx, "docker", "compose", "-f", composeFile, "up", "-d")
-	case "down":
-		cmd = exec.CommandContext(ctx, "docker", "compose", "-f", composeFile, "down")
-	case "restart":
-		cmd = exec.CommandContext(ctx, "docker", "compose", "-f", composeFile, "restart")
-	case "pull":
-		cmd = exec.CommandContext(ctx, "docker", "compose", "-f", composeFile, "pull")
-	case "logs":
-		cmd = exec.CommandContext(ctx, "docker", "compose", "-f", composeFile, "logs", "--tail=50")
-	default:
-		return fmt.Errorf("unknown action: %s", action)
-	}
-
-	cmd.Dir = dir
-	cmd.Stdout = writer
-	cmd.Stderr = writer
-	return cmd.Run()
+	delete(s.actions, name)
+	return nil
 }
 
 func groupComposeContainers(containers []types.Container) map[string][]types.Container {

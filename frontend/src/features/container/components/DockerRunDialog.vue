@@ -3,6 +3,7 @@ import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import { ChevronDown, ChevronRight, Loader2 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
+import { renderLogLine } from '@/utils/logHighlight'
 import { containerApi } from '../api'
 import { Button } from '@/components/ui/button'
 import {
@@ -394,9 +395,8 @@ async function handleExecute() {
                 'text-red-400': line.type === 'error',
                 'text-emerald-400': line.type === 'success',
               }"
-            >
-              {{ line.message }}
-            </div>
+              v-html="renderLogLine(line.message, { colorize: true })"
+            />
           </div>
         </div>
       </div>

@@ -292,6 +292,9 @@ func (app *App) Close(ctx context.Context) {
 		if app.WeChatService != nil {
 			app.WeChatService.Close(ctx)
 		}
+		if app.ComposeService != nil {
+			app.ComposeService.Close(ctx)
+		}
 		middleware.StopCaptcha()
 		node.CloseNodeTransportIdleConnections()
 		if app.SQLiteRepo != nil {

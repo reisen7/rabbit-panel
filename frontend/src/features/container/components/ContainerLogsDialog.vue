@@ -2,6 +2,7 @@
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import { CheckCircle2, Search, Trash2, XCircle } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
+import { renderLogLine, stripAnsi } from '@/utils/logHighlight'
 import { containerApi } from '../api'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -41,6 +42,7 @@ const dialogVisible = computed({
 const logs = ref<string[]>([])
 const searchQuery = ref('')
 const autoScroll = ref(true)
+const colorizeLogs = ref(true)
 const isConnected = ref(false)
 const logsRef = ref<HTMLElement>()
 const showAllLogs = ref(false)
@@ -52,31 +54,8 @@ const filteredLogs = computed(() => {
     return logs.value
   }
   const query = searchQuery.value.toLowerCase()
-  return logs.value.filter((log) => log.toLowerCase().includes(query))
+  return logs.value.filter((log) => stripAnsi(log).toLowerCase().includes(query))
 })
-
-function highlightSearch(text: string): string {
-  if (!searchQuery.value) {
-    return escapeHtml(text)
-  }
-
-  const query = searchQuery.value
-  const escapedText = escapeHtml(text)
-  const escapedQuery = escapeHtml(query)
-
-  const regex = new RegExp(`(${escapeRegex(escapedQuery)})`, 'gi')
-  return escapedText.replace(regex, '<mark class="highlight">$1</mark>')
-}
-
-function escapeHtml(text: string): string {
-  const div = document.createElement('div')
-  div.textContent = text
-  return div.innerHTML
-}
-
-function escapeRegex(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
 
 async function scrollToBottom() {
   if (autoScroll.value && logsRef.value) {
@@ -183,21 +162,28 @@ onUnmounted(() => {
 
           <div class="flex flex-wrap items-center gap-4">
             <div class="flex items-center gap-2">
-              <span class="text-xs text-muted-foreground">实时日志</span>
+              <span class="text-xs text-muted-foreground">{{ t('container.liveLogs') }}</span>
               <Switch v-model="showAllLogs" @update:model-value="handleModeChange" />
-              <span class="text-xs text-muted-foreground">全部日志</span>
+              <span class="text-xs text-muted-foreground">{{ t('container.allLogs') }}</span>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <Checkbox id="logs-colorize" v-model="colorizeLogs" />
+              <Label for="logs-colorize" class="text-xs font-normal cursor-pointer">
+                {{ t('container.colorizeLogs') }}
+              </Label>
             </div>
 
             <div class="flex items-center gap-2">
               <Checkbox id="logs-auto-scroll" v-model="autoScroll" :disabled="showAllLogs" />
               <Label for="logs-auto-scroll" class="text-xs font-normal cursor-pointer">
-                Auto-scroll
+                {{ t('container.autoScroll') }}
               </Label>
             </div>
 
             <Button variant="outline" size="sm" @click="clearLogs">
               <Trash2 />
-              Clear
+              {{ t('container.clearLogs') }}
             </Button>
           </div>
         </div>
@@ -213,7 +199,7 @@ onUnmounted(() => {
             v-for="(log, index) in filteredLogs"
             :key="index"
             class="whitespace-pre-wrap break-all px-1 py-0.5 rounded hover:bg-zinc-900/80"
-            v-html="highlightSearch(log)"
+            v-html="renderLogLine(log, { colorize: colorizeLogs, searchQuery })"
           />
         </div>
 
@@ -223,21 +209,21 @@ onUnmounted(() => {
             class="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400"
           >
             <CheckCircle2 class="size-3.5" />
-            History Loaded
+            {{ t('container.historyLoaded') }}
           </span>
           <span
             v-else-if="isConnected"
             class="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400"
           >
             <CheckCircle2 class="size-3.5" />
-            Connected
+            {{ t('container.connected') }}
           </span>
           <span v-else class="inline-flex items-center gap-1.5 text-destructive">
             <XCircle class="size-3.5" />
-            Disconnected
+            {{ t('container.disconnected') }}
           </span>
 
-          <span class="tabular-nums">{{ logs.length }} lines</span>
+          <span class="tabular-nums">{{ t('container.lineCount', { count: logs.length }) }}</span>
         </div>
       </div>
 
@@ -247,12 +233,3 @@ onUnmounted(() => {
     </DialogContent>
   </Dialog>
 </template>
-
-<style scoped>
-:deep(.highlight) {
-  background: rgba(245, 158, 11, 0.35);
-  color: #fde68a;
-  padding: 0 2px;
-  border-radius: 2px;
-}
-</style>

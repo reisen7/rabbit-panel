@@ -129,20 +129,19 @@ func TestComposeEndpointsAcceptValidProjectName(t *testing.T) {
 		t.Fatalf("status code = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
-	// action 对合法项目名不得 400。用未知 action 保持测试闭环：
-	// 项目名通过校验后进入 SSE 流（200 + event-stream），错误在流内而非状态码，
-	// 且不依赖测试机上是否存在 docker 二进制。
+	// 未知 action 必须在写 SSE 响应头之前返回 400 JSON，
+	// 且错误来自 action 校验而不是项目名校验。
 	rec = httptest.NewRecorder()
 	engine.ServeHTTP(rec, composeAuthRequest(t, http.MethodPost, "/api/compose/action",
 		map[string]any{"project": "valid-proj", "action": "bogus"}))
-	if rec.Code == http.StatusBadRequest {
-		t.Fatalf("action 对合法项目名返回 400: %s", rec.Body.String())
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown action code = %d, want 400; body = %s", rec.Code, rec.Body.String())
 	}
-	if rec.Code != http.StatusOK {
-		t.Fatalf("action code = %d, want 200(SSE); body = %s", rec.Code, rec.Body.String())
+	if ct := rec.Header().Get("Content-Type"); strings.Contains(ct, "event-stream") {
+		t.Fatalf("invalid action must not use SSE, content-type = %s", ct)
 	}
-	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "event-stream") {
-		t.Fatalf("合法项目名 action 应进入 SSE 流, content-type = %s", ct)
+	if !strings.Contains(rec.Body.String(), compose.ErrInvalidAction.Error()) {
+		t.Fatalf("invalid action body = %s", rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()

@@ -8,6 +8,17 @@ export class ComposeUnauthorized extends Error {}
 export class ComposeFileChanged extends Error {}
 export class ComposeSaveUnconfirmed extends Error {}
 
+export interface ComposeActionStatus {
+  task_id: string
+  project: string
+  action: string
+  status: 'idle' | 'running' | 'success' | 'failed'
+  output: string
+  error?: string
+  started_at?: string
+  finished_at?: string
+}
+
 // Capture even the local target before Axios schedules its asynchronous interceptors.
 function nodeHeaders() {
   return { 'X-Target-Node': getTargetNodeId() }
@@ -126,6 +137,20 @@ export const composeApi = {
       if (response.status >= 500 && !response.data?.error) throw new ComposeSaveUnconfirmed()
       throw new Error(response.data?.error || error.message)
     }
+  },
+
+  /**
+   * Get the latest background Compose action status for a project.
+   * The explicit target node prevents polling a different node after a switch.
+   */
+  async actionStatus(project: string, targetNode?: string, signal?: AbortSignal): Promise<ComposeActionStatus> {
+    const response = await request.get<ComposeActionStatus>('/compose/action/status', {
+      headers: { 'X-Target-Node': targetNode ?? getTargetNodeId() },
+      params: { project },
+      signal,
+      suppressErrorMessage: true,
+    })
+    return response.data
   },
 
   /**

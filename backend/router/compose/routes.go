@@ -23,6 +23,7 @@ func Register(api *gin.RouterGroup, svc *compose.Service) {
 	api.GET("/compose/file", r.handleComposeFile)
 	api.POST("/compose/file", r.handleComposeFile)
 	api.POST("/compose/action", r.handleComposeAction)
+	api.GET("/compose/action/status", r.handleComposeActionStatus)
 	api.POST("/compose/delete", r.handleComposeDelete)
 	api.GET("/compose/status", r.handleComposeStatus)
 	api.POST("/compose/save", r.handleComposeSaveFile)
@@ -173,6 +174,57 @@ func (r *handlers) handleComposeAction(c *gin.Context) {
 		return
 	}
 
+	if reqBody.Action == "logs" {
+		r.handleComposeLogs(c, reqBody.Project, reqBody.Action)
+		return
+	}
+
+	flusher, ok := c.Writer.(http.Flusher)
+	if !ok {
+		respond.Error(c, http.StatusInternalServerError, "streaming not supported")
+		return
+	}
+	sub, err := r.service.StartMutatingAction(reqBody.Project, reqBody.Action)
+	if err != nil {
+		switch {
+		case errors.Is(err, compose.ErrInvalidAction):
+			respond.Error(c, http.StatusBadRequest, err.Error())
+		case errors.Is(err, compose.ErrActionRunning):
+			respond.Error(c, http.StatusConflict, err.Error())
+		default:
+			respond.Error(c, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+
+	c.Header("X-Compose-Task-Id", sub.TaskID())
+	stream.SetSSEHeaders(c.Writer)
+	fmt.Fprintf(c.Writer, "event: task\n")
+	fmt.Fprintf(c.Writer, "data: %s\n\n", sub.TaskID())
+	flusher.Flush()
+
+	status, finalErr, disconnected := sub.Stream(c.Request.Context(), func(line string) {
+		fmt.Fprintf(c.Writer, "event: log\n")
+		fmt.Fprintf(c.Writer, "data: %s\n\n", sanitizeSSEData(line))
+		flusher.Flush()
+	})
+	if disconnected {
+		return
+	}
+	if status == "failed" {
+		fmt.Fprintf(c.Writer, "event: error\n")
+		fmt.Fprintf(c.Writer, "data: %s\n\n", sanitizeSSEData(finalErr))
+		fmt.Fprintf(c.Writer, "event: done\n")
+		fmt.Fprintf(c.Writer, "data: failed\n\n")
+		flusher.Flush()
+		return
+	}
+	fmt.Fprintf(c.Writer, "event: done\n")
+	fmt.Fprintf(c.Writer, "data: success\n\n")
+	flusher.Flush()
+}
+
+func (r *handlers) handleComposeLogs(c *gin.Context, project, action string) {
 	stream.SetSSEHeaders(c.Writer)
 
 	flusher, ok := c.Writer.(http.Flusher)
@@ -182,11 +234,11 @@ func (r *handlers) handleComposeAction(c *gin.Context) {
 	}
 
 	writer := &sseLogWriter{w: c.Writer, flusher: flusher}
-	err := r.service.ExecuteAction(c.Request.Context(), reqBody.Project, reqBody.Action, writer)
+	err := r.service.ExecuteAction(c.Request.Context(), project, action, writer)
 	writer.flushPending()
 	if err != nil {
 		fmt.Fprintf(c.Writer, "event: error\n")
-		fmt.Fprintf(c.Writer, "data: %s\n\n", err.Error())
+		fmt.Fprintf(c.Writer, "data: %s\n\n", sanitizeSSEData(err.Error()))
 		fmt.Fprintf(c.Writer, "event: done\n")
 		fmt.Fprintf(c.Writer, "data: failed\n\n")
 		flusher.Flush()
@@ -195,6 +247,27 @@ func (r *handlers) handleComposeAction(c *gin.Context) {
 	fmt.Fprintf(c.Writer, "event: done\n")
 	fmt.Fprintf(c.Writer, "data: success\n\n")
 	flusher.Flush()
+}
+
+func sanitizeSSEData(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", " ")
+	text = strings.ReplaceAll(text, "\n", " ")
+	text = strings.ReplaceAll(text, "\r", " ")
+	return strings.TrimSpace(text)
+}
+
+func (r *handlers) handleComposeActionStatus(c *gin.Context) {
+	name := c.Query("project")
+	if err := filerepo.ValidateComposeProjectName(name); err != nil {
+		respond.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	state, err := r.service.GetActionStatus(name)
+	if err != nil {
+		respond.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, state)
 }
 
 func (r *handlers) handleComposeDelete(c *gin.Context) {
@@ -212,6 +285,10 @@ func (r *handlers) handleComposeDelete(c *gin.Context) {
 
 	err := r.service.DeleteProject(reqBody.Project)
 	if err != nil {
+		if errors.Is(err, compose.ErrActionRunning) {
+			respond.Error(c, http.StatusConflict, err.Error())
+			return
+		}
 		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
