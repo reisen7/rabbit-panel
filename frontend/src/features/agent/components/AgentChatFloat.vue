@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, nextTick, onMounted, watch } from 'vue'
+import { computed, ref, nextTick, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   Bot,
@@ -8,22 +8,34 @@ import {
   MessageSquare,
   Minimize2,
   Send,
+  Sparkles,
   Trash2,
   User,
   X,
 } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
 import { useAgentChat } from '../useAgentChat'
+import { useAgentStore } from '../store'
+import { renderDiagnosisMarkdown } from '../diagnosis'
 import { useFloatWindowsStore } from '@/layouts/floatWindows'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import AgentConfirmCard from './AgentConfirmCard.vue'
 
 const { t } = useI18n()
 const router = useRouter()
 const floatWindows = useFloatWindowsStore()
+const agentStore = useAgentStore()
 
 const isOpen = ref(false)
 const isExpanded = ref(false)
@@ -91,7 +103,8 @@ const {
 
 const goAgentSettings = () => {
   isOpen.value = false
-  router.push('/settings/agent')
+  if (agentStore.diagnosisOpen) agentStore.closeDiagnosis()
+  router.push({ name: 'agentSettings' })
 }
 
 const clearMessages = clearHistory
@@ -99,11 +112,22 @@ const clearMessages = clearHistory
 const sendMessage = async () => {
   const userMsg = inputMessage.value.trim()
   if (!userMsg) return
-  inputMessage.value = ''
-  focusInput()
-  await sendChatMessage(userMsg)
+  await sendChatMessage(userMsg, () => {
+    inputMessage.value = ''
+    focusInput()
+  })
   focusInput()
 }
+
+const diagnosisOpen = computed({
+  get: () => agentStore.diagnosisOpen,
+  set: (open: boolean) => {
+    if (!open) agentStore.closeDiagnosis()
+  },
+})
+
+const cancelDiagnosis = () => agentStore.cancelDiagnosis()
+const closeDiagnosis = () => agentStore.closeDiagnosis()
 
 onMounted(() => {
   refreshAgentStatus()
@@ -139,6 +163,7 @@ onMounted(() => {
             <span>{{ t('agent.chatTitle') }}</span>
             <Badge v-if="agentStatus === 'ready'" variant="success">{{ t('agent.connected') }}</Badge>
             <Badge v-else-if="agentStatus === 'disabled'" variant="secondary">{{ t('agent.disabled') }}</Badge>
+            <Badge v-else-if="agentStatus === 'error'" variant="destructive">{{ t('agent.disconnected') }}</Badge>
             <Badge v-else variant="warning">{{ t('agent.unconfigured') }}</Badge>
           </div>
           <div class="flex items-center gap-1">
@@ -151,7 +176,7 @@ onMounted(() => {
               <Minimize2 v-if="isExpanded" class="size-4" />
               <Maximize2 v-else class="size-4" />
             </Button>
-            <Button variant="ghost" size="icon-sm" @click="clearMessages">
+            <Button variant="ghost" size="icon-sm" :disabled="agentStore.isBusy" @click="clearMessages">
               <Trash2 class="size-4" />
             </Button>
             <Button variant="ghost" size="icon-sm" @click="isOpen = false">
@@ -164,7 +189,7 @@ onMounted(() => {
           v-if="agentStatus !== 'ready'"
           class="flex items-center justify-between gap-2 px-3.5 py-2 border-b bg-amber-500/10 text-xs text-amber-600 dark:text-amber-400"
         >
-          <span>{{ agentStatus === 'disabled' ? t('agent.disabledHint') : t('agent.incompleteHint') }}</span>
+          <span>{{ agentStatus === 'disabled' ? t('agent.disabledHint') : agentStatus === 'error' ? t('agent.connectionError') : t('agent.incompleteHint') }}</span>
           <Button variant="outline" size="sm" class="h-6 px-2 text-xs shrink-0" @click="goAgentSettings">
             {{ t('agent.goSettings') }}
           </Button>
@@ -243,16 +268,105 @@ onMounted(() => {
           <Input
             v-model="inputMessage"
             :placeholder="t('agent.inputPlaceholder')"
-            :disabled="isThinking"
+            :disabled="isThinking || agentStore.isBusy"
             class="h-8 text-sm"
             @keydown.enter.prevent="sendMessage"
           />
-          <Button size="icon-sm" :disabled="isThinking" @click="sendMessage">
+          <Button size="icon-sm" :disabled="isThinking || agentStore.isBusy" @click="sendMessage">
             <Send class="size-3.5" />
           </Button>
         </div>
       </div>
     </transition>
+
+    <Dialog v-model:open="diagnosisOpen">
+      <DialogContent
+        class="sm:max-w-[720px] max-h-[85vh] flex flex-col gap-0 p-0 overflow-hidden"
+        data-testid="diagnosis-dialog"
+      >
+        <DialogHeader class="px-5 pt-4 pb-3 border-b space-y-2">
+          <div class="flex items-center gap-2 pr-8">
+            <Sparkles class="size-4 text-primary shrink-0" />
+            <DialogTitle class="text-base">{{ agentStore.diagnosisTitle || t('agent.diagnosisTitle') }}</DialogTitle>
+            <Badge variant="secondary" class="text-[11px] shrink-0">{{ t('agent.diagnosisReadOnly') }}</Badge>
+          </div>
+          <DialogDescription
+            v-if="agentStore.diagnosisTargetLabel"
+            class="font-mono text-xs break-all"
+          >
+            {{ t('agent.diagnosisTarget', { target: agentStore.diagnosisTargetLabel }) }}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div class="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
+          <div
+            v-if="agentStore.diagnosisNeedsSettings"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400"
+          >
+            <span>{{ agentStore.diagnosisError || t('agent.incompleteHint') }}</span>
+            <Button variant="outline" size="sm" class="h-7 px-2.5 text-xs shrink-0" @click="goAgentSettings">
+              {{ t('agent.goSettings') }}
+            </Button>
+          </div>
+          <div v-else-if="agentStore.diagnosisNotices.length" class="space-y-1.5">
+            <div
+              v-for="notice in agentStore.diagnosisNotices"
+              :key="notice"
+              class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-700 dark:text-amber-400"
+            >
+              {{ notice }}
+            </div>
+          </div>
+
+          <div
+            v-if="agentStore.diagnosisSummary"
+            class="rounded-lg border bg-muted/30 px-3 py-2 text-xs"
+          >
+            <p class="whitespace-pre-wrap break-words">{{ agentStore.diagnosisSummary }}</p>
+          </div>
+
+          <div
+            v-if="agentStore.diagnosisStatus === 'preparing' || agentStore.diagnosisStatus === 'streaming'"
+            class="flex items-center gap-2 text-sm text-muted-foreground"
+          >
+            <Loader2 class="size-4 animate-spin" />
+            <span>
+              {{ agentStore.diagnosisStatus === 'preparing' ? t('agent.diagnosisPreparing') : t('agent.thinking') }}
+            </span>
+          </div>
+
+          <div
+            v-if="agentStore.diagnosisReply"
+            class="content-markdown text-sm leading-relaxed"
+            v-html="renderDiagnosisMarkdown(agentStore.diagnosisReply)"
+          />
+
+          <p
+            v-if="agentStore.diagnosisStatus === 'error' && !agentStore.diagnosisNeedsSettings && agentStore.diagnosisError"
+            class="text-sm text-destructive break-words"
+          >
+            {{ agentStore.diagnosisError }}
+          </p>
+          <p
+            v-else-if="agentStore.diagnosisStatus === 'cancelled'"
+            class="text-sm text-muted-foreground"
+          >
+            {{ t('agent.diagnosisCancelled') }}
+          </p>
+        </div>
+
+        <DialogFooter class="px-5 py-3 border-t sm:justify-end gap-2">
+          <Button
+            v-if="agentStore.diagnosisStatus === 'preparing' || agentStore.diagnosisStatus === 'streaming'"
+            variant="outline"
+            @click="cancelDiagnosis"
+          >
+            {{ t('common.cancel') }}
+          </Button>
+          <Button @click="closeDiagnosis">{{ t('common.close') }}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>
 

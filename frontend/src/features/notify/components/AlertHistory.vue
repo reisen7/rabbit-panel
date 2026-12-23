@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { History, RefreshCw, Trash2 } from 'lucide-vue-next'
+import { History, RefreshCw, Sparkles, Trash2 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
@@ -10,10 +10,14 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { clearNotifyHistory, getNotifyHistory, type NotifyAlertRecord, errorText } from '../api'
 import { containerLocation } from '@/features/container/location'
+import { useAgentStore } from '@/features/agent/store'
+import { useDiagnosis } from '@/features/agent/useDiagnosis'
 
 const { t } = useI18n()
 const toast = useToast()
 const { confirm } = useConfirm()
+const agentStore = useAgentStore()
+const { diagnoseAlert, cancelPreparation } = useDiagnosis()
 const historyLoading = ref(false)
 const clearingHistory = ref(false)
 const alertHistory = ref<NotifyAlertRecord[]>([])
@@ -89,6 +93,7 @@ function formatAlertTime(raw: string): string {
 }
 
 onMounted(loadHistory)
+onUnmounted(cancelPreparation)
 </script>
 
 <template>
@@ -169,6 +174,16 @@ onMounted(loadHistory)
               <RouterLink :to="containerLocation(item.node_id || '', item.container_id, item.container_name, action)">
                 {{ t(action === 'locate' ? 'notify.locateContainer' : 'notify.viewContainerLogs') }}
               </RouterLink>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="diagnose-alert"
+              :disabled="agentStore.isBusy"
+              @click="diagnoseAlert(item)"
+            >
+              <Sparkles class="size-3.5" />
+              {{ t('agent.diagnose') }}
             </Button>
           </div>
         </div>

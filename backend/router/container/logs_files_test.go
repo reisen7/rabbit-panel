@@ -27,6 +27,7 @@ type streamDocker struct {
 	tty       bool
 	logStream func() io.ReadCloser
 	copyResp  func() (io.ReadCloser, types.ContainerPathStat, error)
+	logsOpts  *container.LogsOptions
 }
 
 func (m *streamDocker) ContainerInspect(context.Context, string) (types.ContainerJSON, error) {
@@ -35,7 +36,10 @@ func (m *streamDocker) ContainerInspect(context.Context, string) (types.Containe
 	}, nil
 }
 
-func (m *streamDocker) ContainerLogs(context.Context, string, container.LogsOptions) (io.ReadCloser, error) {
+func (m *streamDocker) ContainerLogs(_ context.Context, _ string, opts container.LogsOptions) (io.ReadCloser, error) {
+	if m.logsOpts != nil {
+		*m.logsOpts = opts
+	}
 	return m.logStream(), nil
 }
 
@@ -121,6 +125,85 @@ func TestHandleContainerLogs_TTYRawStream(t *testing.T) {
 	body := rec.Body.String()
 	if !strings.Contains(body, "data: tty-line-1\n\n") || !strings.Contains(body, "data: tty-line-2\n\n") {
 		t.Fatalf("TTY raw log lines corrupted: %q", body)
+	}
+}
+
+func TestHandleContainerLogs_TimestampsParameterAndHeader(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, tc := range []struct {
+		query      string
+		wantTS     bool
+		wantHeader string
+	}{
+		{"", true, "true"},
+		{"&timestamps=true", true, "true"},
+		{"&timestamps=TRUE", true, "true"},
+		{"&timestamps=1", true, "true"},
+		{"&timestamps=false", false, "false"},
+		{"&timestamps=FALSE", false, "false"},
+		{"&timestamps=0", false, "false"},
+	} {
+		var got container.LogsOptions
+		mock := &streamDocker{
+			tty:      true,
+			logsOpts: &got,
+			logStream: func() io.ReadCloser {
+				return io.NopCloser(strings.NewReader("line\n"))
+			},
+		}
+		app := &config.App{
+			DockerRepo:       mock,
+			CacheRepo:        cacherepo.New(),
+			ContainerService: containers.New(mock, cacherepo.New()),
+		}
+		r := &handlers{app: app}
+		engine := gin.New()
+		engine.GET("/api/containers/logs", r.handleContainerLogs)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/containers/logs?id=c1&follow=true"+tc.query, nil)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("query %q: expected 200, got %d: %s", tc.query, rec.Code, rec.Body.String())
+		}
+		if got.Timestamps != tc.wantTS {
+			t.Fatalf("query %q: Timestamps = %v, want %v", tc.query, got.Timestamps, tc.wantTS)
+		}
+		if rec.Header().Get("X-Log-Timestamps") != tc.wantHeader {
+			t.Fatalf("query %q: X-Log-Timestamps = %q, want %q", tc.query, rec.Header().Get("X-Log-Timestamps"), tc.wantHeader)
+		}
+	}
+}
+
+func TestHandleContainerLogs_InvalidTimestampsReturnsBadRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	mock := &streamDocker{
+		tty: true,
+		logStream: func() io.ReadCloser {
+			return io.NopCloser(strings.NewReader("line\n"))
+		},
+	}
+	app := &config.App{
+		DockerRepo:       mock,
+		CacheRepo:        cacherepo.New(),
+		ContainerService: containers.New(mock, cacherepo.New()),
+	}
+	r := &handlers{app: app}
+	engine := gin.New()
+	engine.GET("/api/containers/logs", r.handleContainerLogs)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/containers/logs?id=c1&timestamps=maybe", nil)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Header().Get("Content-Type"), "application/json") || !strings.Contains(rec.Body.String(), `"error"`) {
+		t.Fatalf("expected JSON error, got header=%q body=%q", rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 }
 

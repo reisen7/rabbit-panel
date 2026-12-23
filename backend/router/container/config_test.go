@@ -45,13 +45,20 @@ func TestLegacyRecreate_EmptyFormValuesPreserveExistingConfig(t *testing.T) {
 
 type inspectHealthDocker struct {
 	dockerrepo.Repository
-	config *container.HealthConfig
+	config       *container.HealthConfig
+	oomKilled    bool
+	restartCount int
 }
 
 func (d inspectHealthDocker) ContainerInspect(context.Context, string) (types.ContainerJSON, error) {
 	return types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{ID: "original", State: &types.ContainerState{}, HostConfig: &container.HostConfig{}},
-		Config:            &container.Config{Healthcheck: d.config},
+		ContainerJSONBase: &types.ContainerJSONBase{
+			ID:           "original",
+			State:        &types.ContainerState{OOMKilled: d.oomKilled},
+			HostConfig:   &container.HostConfig{},
+			RestartCount: d.restartCount,
+		},
+		Config: &container.Config{Healthcheck: d.config},
 	}, nil
 }
 
@@ -79,6 +86,52 @@ func TestInspectReturnsEffectiveHealthcheckFlag(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &data); rec.Code != http.StatusOK || err != nil ||
 				data.HasHealthcheck == nil || *data.HasHealthcheck != tc.want {
 				t.Fatalf("status=%d body=%s error=%v", rec.Code, rec.Body, err)
+			}
+		})
+	}
+}
+
+func TestInspectReturnsRuntimeStateFields(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name         string
+		oomKilled    bool
+		restartCount int
+	}{
+		{"false-and-zero", false, 0},
+		{"true-and-nonzero", true, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := gin.New()
+			r := handlers{app: &config.App{TerminalService: exec.NewTerminalService(inspectHealthDocker{
+				oomKilled:    tc.oomKilled,
+				restartCount: tc.restartCount,
+			})}}
+			engine.GET("/inspect", r.handleContainerInspect)
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/inspect?id=original", nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body)
+			}
+			var raw map[string]json.RawMessage
+			if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := raw["oomKilled"]; !ok {
+				t.Fatalf("missing oomKilled in %s", rec.Body.String())
+			}
+			if _, ok := raw["restartCount"]; !ok {
+				t.Fatalf("missing restartCount in %s", rec.Body.String())
+			}
+			var data struct {
+				OOMKilled    bool `json:"oomKilled"`
+				RestartCount int  `json:"restartCount"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &data); err != nil {
+				t.Fatal(err)
+			}
+			if data.OOMKilled != tc.oomKilled || data.RestartCount != tc.restartCount {
+				t.Fatalf("got oomKilled=%v restartCount=%d, want %v/%d", data.OOMKilled, data.RestartCount, tc.oomKilled, tc.restartCount)
 			}
 		})
 	}

@@ -129,6 +129,83 @@ it('sends an explicit log stream header and never uses the selected Worker for a
 })
 
 
+it('supports explicit tail, timestamps, and Master empty node headers for log streams', async () => {
+  setTargetNodeId('selected-worker')
+  const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response('data: line\n\n')))
+  vi.stubGlobal('fetch', fetch)
+  const onLine = vi.fn()
+  await containerApi.streamLogs('test', {
+    nodeId: '', follow: false, tail: 250, timestamps: true,
+    signal: new AbortController().signal, onLine, onOpen: vi.fn(),
+  })
+  expect(onLine).toHaveBeenCalledWith('line')
+  expect(fetch).toHaveBeenLastCalledWith(
+    '/api/containers/logs?id=test&tail=250&follow=false&timestamps=true',
+    expect.objectContaining({ headers: { 'X-Target-Node': '', Accept: 'text/event-stream' } }),
+  )
+
+  await containerApi.streamLogs('test', {
+    nodeId: 'worker-1', follow: false, timestamps: false,
+    signal: new AbortController().signal, onLine, onOpen: vi.fn(),
+  })
+  expect(fetch).toHaveBeenLastCalledWith(
+    '/api/containers/logs?id=test&tail=all&follow=false&timestamps=false',
+    expect.objectContaining({ headers: { 'X-Target-Node': 'worker-1', Accept: 'text/event-stream' } }),
+  )
+})
+
+it('strips Docker timestamps from old Worker responses only when timestamps are disabled', async () => {
+  const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response(
+    'data: 2026-12-23T10:15:30.123456789Z 2026-12-23 10:15:30 INFO app\n\n',
+  )))
+  vi.stubGlobal('fetch', fetch)
+
+  const legacyLines: string[] = []
+  await containerApi.streamLogs('test', {
+    nodeId: 'worker-1', follow: true, timestamps: false,
+    signal: new AbortController().signal, onOpen: vi.fn(), onLine: line => legacyLines.push(line),
+  })
+  expect(legacyLines).toEqual(['2026-12-23 10:15:30 INFO app'])
+
+  fetch.mockImplementation(() => Promise.resolve(new Response(
+    'data: 2026-12-23T10:15:30.123456789Z 2026-12-23 10:15:30 INFO app\n\n',
+    { headers: { 'X-Log-Timestamps': '1' } },
+  )))
+  const newWorkerLines: string[] = []
+  await containerApi.streamLogs('test', {
+    nodeId: 'worker-1', follow: true, timestamps: false,
+    signal: new AbortController().signal, onOpen: vi.fn(), onLine: line => newWorkerLines.push(line),
+  })
+  expect(newWorkerLines).toEqual(['2026-12-23T10:15:30.123456789Z 2026-12-23 10:15:30 INFO app'])
+
+  fetch.mockImplementation(() => Promise.resolve(new Response(
+    'data: 2026-12-23T10:15:30.123456789Z hello\n\n',
+  )))
+  const enabledLines: string[] = []
+  await containerApi.streamLogs('test', {
+    nodeId: 'worker-1', follow: true, timestamps: true,
+    signal: new AbortController().signal, onOpen: vi.fn(), onLine: line => enabledLines.push(line),
+  })
+  expect(enabledLines).toEqual(['2026-12-23T10:15:30.123456789Z hello'])
+})
+
+it('forwards inspect options without breaking the default call', async () => {
+  setTargetNodeId('worker-1')
+  const get = vi.spyOn(request, 'get').mockResolvedValue({ data: { id: 'a1b2c3' } } as never)
+  await containerApi.inspect('a1b2c3')
+  expect(get).toHaveBeenLastCalledWith('/containers/inspect', {
+    params: { id: 'a1b2c3' }, headers: { 'X-Target-Node': 'worker-1' },
+  })
+  const controller = new AbortController()
+  await containerApi.inspect('a1b2c3', '', {
+    signal: controller.signal, timeout: 1500, suppressErrorMessage: true,
+  })
+  expect(get).toHaveBeenLastCalledWith('/containers/inspect', {
+    params: { id: 'a1b2c3' }, headers: { 'X-Target-Node': '' },
+    signal: controller.signal, timeout: 1500, suppressErrorMessage: true,
+  })
+})
+
 it('constrains long node names in the overview node filter', async () => {
   const longName = 'production-edge-node-with-a-very-long-identifier'
   const pinia = createPinia()

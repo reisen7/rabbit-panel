@@ -2,6 +2,7 @@ import request, { getErrorMessage, handleUnauthorized } from '@/utils/request'
 import type { AxiosRequestConfig } from 'axios'
 import { targetNodeHeaders, withTargetNode, getTargetNodeId } from '@/features/node/targetNode'
 import { consumeSSEStream, isAbortError } from '@/utils/sse'
+import { stripDockerTimestamp } from './logs'
 import type {
   ContainerInfo,
   ContainerOverview,
@@ -14,6 +15,16 @@ import type {
 import type { FileInfo } from '@/types'
 
 type ContainerRunEvent = { type: string; message?: string; container_id?: string; id?: string }
+
+export interface ContainerLogStreamOptions {
+  follow: boolean
+  tail?: number | 'all'
+  timestamps?: boolean
+  nodeId?: string
+  signal: AbortSignal
+  onOpen: () => void
+  onLine: (line: string) => void
+}
 type ContainerFileReadResult = { content: string; truncated?: boolean; binary?: boolean; max_bytes?: number }
 
 /**
@@ -192,26 +203,34 @@ export const containerApi = {
     }
   },
 
-  async streamLogs(containerId: string, options: {
-    follow: boolean
-    nodeId?: string
-    signal: AbortSignal
-    onOpen: () => void
-    onLine: (line: string) => void
-  }): Promise<void> {
-    const { follow, nodeId = getTargetNodeId(), signal, onOpen, onLine } = options
-    const tail = follow ? '100' : 'all'
-    const response = await fetch(`/api/containers/logs?id=${encodeURIComponent(containerId)}&tail=${tail}&follow=${follow}`, {
+  async streamLogs(containerId: string, options: ContainerLogStreamOptions): Promise<void> {
+    const { follow, timestamps, signal, onOpen, onLine } = options
+    const nodeId = options.nodeId ?? getTargetNodeId()
+    const tail = options.tail ?? (follow ? 100 : 'all')
+    const params = new URLSearchParams({
+      id: containerId,
+      tail: String(tail),
+      follow: String(follow),
+    })
+    if (timestamps !== undefined) params.set('timestamps', String(timestamps))
+    const response = await fetch(`/api/containers/logs?${params.toString()}`, {
       headers: { 'X-Target-Node': nodeId, Accept: 'text/event-stream' },
       signal,
     })
-    if (response.status === 401) handleUnauthorized()
-    if (!response.ok || !response.body) {
-      throw new Error(await response.text() || `HTTP ${response.status}`)
+    if (response.status === 401) {
+      handleUnauthorized()
+      throw Object.assign(new Error('HTTP 401'), { status: 401, handled: true })
     }
+    if (!response.ok || !response.body) {
+      const message = (await response.text().catch(() => '')) || `HTTP ${response.status}`
+      throw Object.assign(new Error(message), { status: response.status })
+    }
+    const needsLegacyTimestampStrip = timestamps === false && !response.headers.get('X-Log-Timestamps')
     signal.throwIfAborted()
     onOpen()
-    await consumeSSEStream(response.body, ({ data }) => onLine(data), signal)
+    await consumeSSEStream(response.body, ({ data }) => {
+      onLine(needsLegacyTimestampStrip ? stripDockerTimestamp(data) : data)
+    }, signal)
   },
 
   /**
@@ -219,10 +238,15 @@ export const containerApi = {
    * @param containerId Container ID
    * @returns Container configuration details
    */
-  async inspect(containerId: string, nodeId = getTargetNodeId()): Promise<ContainerConfig> {
+  async inspect(
+    containerId: string,
+    nodeId = getTargetNodeId(),
+    options: { signal?: AbortSignal; timeout?: number; suppressErrorMessage?: boolean } = {},
+  ): Promise<ContainerConfig> {
     const response = await request.get<ContainerConfig>('/containers/inspect', {
       params: { id: containerId },
       headers: { 'X-Target-Node': nodeId },
+      ...options,
     })
     return response.data
   },

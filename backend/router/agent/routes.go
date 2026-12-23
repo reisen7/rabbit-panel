@@ -19,6 +19,7 @@ type handlers struct{ service *chat.Service }
 func Register(api *gin.RouterGroup, svc *chat.Service) {
 	r := handlers{service: svc}
 	api.POST("/agent/chat", r.handleAgentChat)
+	api.POST("/agent/diagnose", r.handleAgentDiagnosis)
 	api.POST("/agent/confirm", r.handleAgentConfirm)
 	api.GET("/agent/history", r.handleAgentHistory)
 	api.POST("/agent/history", r.handleAgentHistory)

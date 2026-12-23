@@ -210,22 +210,29 @@ func (s *Service) PruneContainers(ctx context.Context) (*model.PruneResult, erro
 	}, nil
 }
 
+// LogOptions 控制容器日志读取选项。
+type LogOptions struct {
+	Tail       string
+	Follow     bool
+	Timestamps bool
+}
+
 // GetContainerLogs 获取容器日志
-func (s *Service) GetContainerLogs(ctx context.Context, id, tail string, follow bool) (io.ReadCloser, error) {
+func (s *Service) GetContainerLogs(ctx context.Context, id string, opts LogOptions) (io.ReadCloser, error) {
 	tailValue := "100"
-	if strings.EqualFold(strings.TrimSpace(tail), "all") {
+	if strings.EqualFold(strings.TrimSpace(opts.Tail), "all") {
 		tailValue = "all"
-	} else if strings.TrimSpace(tail) != "" {
+	} else if strings.TrimSpace(opts.Tail) != "" {
 		var tailOpt int64 = 100
-		fmt.Sscanf(tail, "%d", &tailOpt)
+		fmt.Sscanf(opts.Tail, "%d", &tailOpt)
 		tailValue = fmt.Sprintf("%d", tailOpt)
 	}
 	return s.dockerRepo.ContainerLogs(ctx, id, container.LogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
 		Tail:       tailValue,
-		Timestamps: true,
-		Follow:     follow,
+		Timestamps: opts.Timestamps,
+		Follow:     opts.Follow,
 	})
 }
 

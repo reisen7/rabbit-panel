@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
+  classifyHttpStatusLevel,
+  findHttpStatusCodes,
   hasAnsiSgr,
   renderLogBlock,
   renderLogLine,
@@ -328,6 +330,34 @@ describe('search highlighting', () => {
     const ansiRoot = parseHtml(ansiHtml)
     expect(ansiRoot.textContent).toBe('ERROR occurred')
     expect(Array.from(ansiRoot.querySelectorAll('mark')).map((m) => m.textContent).join('')).toBe('ERROR')
+  })
+})
+
+describe('shared HTTP status code context matcher', () => {
+  it('recognizes status codes only in explicit HTTP, JSON, table and key-value contexts', () => {
+    expect(findHttpStatusCodes('GET / HTTP/1.1" 503 Service Unavailable').map((match) => match.code)).toEqual([503])
+    expect(findHttpStatusCodes('| 404 | Not Found').map((match) => match.code)).toEqual([404])
+    expect(findHttpStatusCodes('{"statusCode": 502}').map((match) => match.code)).toEqual([502])
+    expect(findHttpStatusCodes('status=418 teapot').map((match) => match.code)).toEqual([418])
+    expect(findHttpStatusCodes('port 8080 timeout 500ms 4040 bytes size=500 status 503')).toEqual([])
+  })
+
+  it('classifies 4xx as warn, 5xx as error, and leaves other codes unclassified', () => {
+    expect(classifyHttpStatusLevel('HTTP/1.1" 503 Service Unavailable')).toBe('error')
+    expect(classifyHttpStatusLevel('| 404 | Not Found')).toBe('warn')
+    expect(classifyHttpStatusLevel('HTTP/1.1" 204 No Content')).toBeNull()
+    expect(classifyHttpStatusLevel('port 8080 timeout 500ms')).toBeNull()
+  })
+
+  it('keeps highlighting, escaping and cross-ANSI search intact through the shared matcher', () => {
+    const html = renderLogLine('HTTP/1.1" 500 <script>alert(1)</script>', { searchQuery: '500' })
+    expect(html).toContain('<span class="text-red-400">')
+    expect(html).toContain('<mark class="rounded-xs bg-amber-400/35 px-0.5 text-amber-100">500</mark>')
+    expect(html).not.toContain('<script')
+    expect(parseHtml(html).querySelector('script')).toBeNull()
+
+    const ansiHtml = renderLogLine('\x1b[31mERR\x1b[0mOR occurred', { searchQuery: 'ERROR' })
+    expect(Array.from(parseHtml(ansiHtml).querySelectorAll('mark')).map((mark) => mark.textContent).join('')).toBe('ERROR')
   })
 })
 

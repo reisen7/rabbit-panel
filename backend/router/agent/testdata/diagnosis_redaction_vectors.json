@@ -1,0 +1,118 @@
+{
+  "mustRedactAndBackendReject": [
+    {
+      "name": "url_empty_username_password",
+      "input": "connect failed: redis://:FIXTURE_REDIS_SECRET@cache:6379/0",
+      "redacted": "connect failed: redis://[REDACTED]@cache:6379/0",
+      "forbidden": ["FIXTURE_REDIS_SECRET"]
+    },
+    {
+      "name": "url_user_and_password",
+      "input": "dial postgres://appuser:FIXTURE_PG_SECRET@db.internal:5432/app",
+      "redacted": "dial postgres://[REDACTED]@db.internal:5432/app",
+      "forbidden": ["FIXTURE_PG_SECRET"]
+    },
+    {
+      "name": "database_dsn_env_with_url_credentials",
+      "input": "2026-12-23T10:15:30.123456789Z DATABASE_DSN=postgres://appuser:FIXTURE_DSN_PASS@db:5432/app",
+      "redacted": "2026-12-23T10:15:30.123456789Z DATABASE_DSN=[REDACTED]",
+      "forbidden": ["FIXTURE_DSN_PASS"]
+    },
+    {
+      "name": "docker_timestamped_env_pass",
+      "input": "2026-12-23T10:15:30.123456789Z REDIS_PASS=FIXTURE_ENV_PASS",
+      "redacted": "2026-12-23T10:15:30.123456789Z REDIS_PASS=[REDACTED]",
+      "forbidden": ["FIXTURE_ENV_PASS"]
+    },
+    {
+      "name": "docker_timestamped_env_signing_key",
+      "input": "2026-12-23T10:15:30.123456789Z SIGNING_KEY=FIXTURE_SIGNING_KEY",
+      "redacted": "2026-12-23T10:15:30.123456789Z SIGNING_KEY=[REDACTED]",
+      "forbidden": ["FIXTURE_SIGNING_KEY"]
+    },
+    {
+      "name": "camel_case_key_segments",
+      "input": "dbPassword=FIXTURE_CAMEL_PASS APIKey=FIXTURE_ACRONYM_KEY service.authToken=FIXTURE_CAMEL_TOKEN",
+      "redacted": "dbPassword=[REDACTED] APIKey=[REDACTED] service.authToken=[REDACTED]",
+      "forbidden": ["FIXTURE_CAMEL_PASS", "FIXTURE_ACRONYM_KEY", "FIXTURE_CAMEL_TOKEN"]
+    },
+    {
+      "name": "json_password_with_escaped_quote",
+      "input": "{\"password\":\"abc\\\"FIXTURE_ESCAPED_TAIL\",\"ok\":true}",
+      "redacted": "{\"password\":\"[REDACTED]\",\"ok\":true}",
+      "forbidden": ["FIXTURE_ESCAPED_TAIL"]
+    },
+    {
+      "name": "nested_serialized_json_password",
+      "input": "{\"msg\":\"payload\",\"body\":\"{\\\"password\\\":\\\"FIXTURE_NESTED_SECRET\\\",\\\"user\\\":\\\"bob\\\"}\"}",
+      "redacted": "{\"msg\":\"payload\",\"body\":\"{\\\"password\\\":\\\"[REDACTED]\\\",\\\"user\\\":\\\"bob\\\"}\"}",
+      "forbidden": ["FIXTURE_NESTED_SECRET"]
+    },
+    {
+      "name": "key_value_with_comma_inside",
+      "input": "config error: password=foo,FIXTURE_AFTER_COMMA next=ok",
+      "redacted": "config error: password=[REDACTED] next=ok",
+      "forbidden": ["FIXTURE_AFTER_COMMA"]
+    },
+    {
+      "name": "json_numeric_token",
+      "input": "{\"token\": 1234567890, \"user\": \"alice\"}",
+      "redacted": "{\"token\": \"[REDACTED]\", \"user\": \"alice\"}",
+      "forbidden": ["1234567890"]
+    },
+    {
+      "name": "jwt_in_parentheses",
+      "input": "auth failed (token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.FIXTURE_JWT_SIG)",
+      "redacted": "auth failed (token=[REDACTED])",
+      "forbidden": ["FIXTURE_JWT_SIG", "eyJhbGciOiJIUzI1NiJ9"]
+    },
+    {
+      "name": "pem_complete_block",
+      "input": "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAFIXTURE_PEM_LINE1\nMIIEpAIBAAKCAQEAFIXTURE_PEM_LINE2\n-----END RSA PRIVATE KEY-----\nafter pem",
+      "redacted": "[REDACTED]\nafter pem",
+      "forbidden": ["FIXTURE_PEM_LINE1", "FIXTURE_PEM_LINE2"]
+    },
+    {
+      "name": "pem_unclosed_block",
+      "input": "loading key\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAAFIXTURE_UNCLOSED",
+      "redacted": "loading key\n[REDACTED]",
+      "forbidden": ["FIXTURE_UNCLOSED"]
+    },
+    {
+      "name": "pem_orphan_end_block",
+      "input": "MIIEvQIBADANBgkqhkiG9w0BAQEFAAFIXTURE_ORPHAN_1\nMIIEvQIBADANBgkqhkiG9w0BAQEFAAFIXTURE_ORPHAN_2\n-----END PRIVATE KEY-----\nnormal log after end",
+      "redacted": "[REDACTED]\nnormal log after end",
+      "forbidden": ["FIXTURE_ORPHAN_1", "FIXTURE_ORPHAN_2"]
+    },
+    {
+      "name": "pem_timestamped_orphan_end_with_short_tail",
+      "input": "2026-12-23T10:15:30.123456789Z MIIEpAIBAAKCAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n2026-12-23T10:15:30.123456790Z BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n2026-12-23T10:15:30.123456791Z CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC\n2026-12-23T10:15:30.123456792Z ABCD\n2026-12-23T10:15:30.123456793Z -----END PRIVATE KEY-----\n2026-12-23T10:15:30.123456794Z server started",
+      "redacted": "[REDACTED]\n2026-12-23T10:15:30.123456794Z server started",
+      "forbidden": ["MIIEpAIBAAKCAQEA", "BBBBBBBBBBBBBBBB", "CCCCCCCCCCCCCCCC"]
+    },
+    {
+      "name": "known_provider_token_prefixes",
+      "input": "upstream rejected sk-proj-FIXTURE_OPENAI_KEY1234567890 and ghp_FIXTURE_GH_TOKEN1234567890",
+      "redacted": "upstream rejected [REDACTED] and [REDACTED]",
+      "forbidden": ["FIXTURE_OPENAI_KEY1234567890", "FIXTURE_GH_TOKEN1234567890"]
+    },
+    {
+      "name": "cookie_and_authorization_headers",
+      "input": "Authorization: Bearer FIXTURE_BEARER_TOK\nCookie: sid=FIXTURE_COOKIE_VAL; theme=dark",
+      "redacted": "Authorization: [REDACTED]\nCookie: [REDACTED]",
+      "forbidden": ["FIXTURE_BEARER_TOK", "FIXTURE_COOKIE_VAL"]
+    }
+  ],
+  "mustPassBackendAfterRedaction": [
+    "auth failed (token=[REDACTED])",
+    "config error: password=[REDACTED] next=ok",
+    "{\"password\":\"[REDACTED]\",\"ok\":true}",
+    "{\"token\":[REDACTED],\"user\":\"alice\"}",
+    "Authorization: [REDACTED]\nCookie: [REDACTED]",
+    "connect failed: redis://[REDACTED]@cache:6379/0",
+    "2026-12-23T10:15:30.123456789Z DATABASE_DSN=[REDACTED]",
+    "2026-12-23T10:15:30.123456789Z REDIS_PASS=[REDACTED]",
+    "2026-12-23T10:15:30.123456789Z SIGNING_KEY=[REDACTED]",
+    "keyboard=en bypass=true author=alice compass=north"
+  ]
+}

@@ -1,9 +1,32 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
-import { CheckCircle2, Search, Trash2, XCircle } from 'lucide-vue-next'
+import {
+  CheckCircle2,
+  Download,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Search,
+  Sparkles,
+  Trash2,
+  XCircle,
+} from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
-import { renderLogLine, stripAnsi } from '@/utils/logHighlight'
+import { useToast } from '@/composables/useToast'
+import { renderLogLine } from '@/utils/logHighlight'
+import { getTargetNodeId } from '@/features/node/targetNode'
+import { useAgentStore } from '@/features/agent/store'
+import { useDiagnosis } from '@/features/agent/useDiagnosis'
 import { containerApi } from '../api'
+import {
+  buildLogFilename,
+  buildLogText,
+  countLogLevels,
+  filterLogEntries,
+  makeLogEntry,
+  type LogEntry,
+  type LogFilter,
+} from '../logs'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -19,6 +42,9 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 
 const { t } = useI18n()
+const toast = useToast()
+const agentStore = useAgentStore()
+const { diagnoseLogs, cancelPreparation } = useDiagnosis()
 
 const props = defineProps<{
   visible: boolean
@@ -39,22 +65,28 @@ const dialogVisible = computed({
   set: (val) => emit('update:visible', val),
 })
 
-const logs = ref<string[]>([])
+const logs = ref<LogEntry[]>([])
 const searchQuery = ref('')
 const autoScroll = ref(true)
 const colorizeLogs = ref(true)
 const isConnected = ref(false)
 const logsRef = ref<HTMLElement>()
 const showAllLogs = ref(false)
+const levelFilter = ref<LogFilter>('all')
+const showTimestamps = ref(true)
+const fullscreen = ref(false)
+const historyLoading = ref(false)
+const historyLoadFailed = ref(false)
 
 let connection: AbortController | undefined
+let generation = 0
 
-const filteredLogs = computed(() => {
-  if (!searchQuery.value) {
-    return logs.value
-  }
-  const query = searchQuery.value.toLowerCase()
-  return logs.value.filter((log) => stripAnsi(log).toLowerCase().includes(query))
+const filteredLogs = computed(() => filterLogEntries(logs.value, levelFilter.value, searchQuery.value))
+const levelCounts = computed(() => countLogLevels(logs.value))
+const dialogContentClass = computed(() => {
+  const base = 'sm:max-w-[900px] max-h-[90vh] flex flex-col'
+  if (!fullscreen.value) return base
+  return `${base} w-screen h-[100dvh] max-h-none max-w-none sm:max-w-none rounded-none`
 })
 
 async function scrollToBottom() {
@@ -72,40 +104,69 @@ function handleOpen() {
   connectLogs()
 }
 
-async function connectLogs() {
+function connectLogs() {
   cleanupLogs()
-  const { signal } = (connection = new AbortController())
+  const gen = ++generation
+  const controller = new AbortController()
+  connection = controller
+  const { signal } = controller
   const follow = !showAllLogs.value
-  const entries: string[] = []
+  const entries: LogEntry[] = []
   logs.value = []
-  try {
-    await containerApi.streamLogs(props.containerId, {
-      follow, signal, nodeId: props.nodeId,
-      onOpen: () => { if (!signal.aborted) isConnected.value = true },
-      onLine: line => {
-        if (signal.aborted || !line) return
-        const entry = line.replace(/\\n/g, '\n').replace(/\\r/g, '\r')
-        if (follow) {
-          logs.value.push(entry)
-          if (logs.value.length > 10000) logs.value = logs.value.slice(-5000)
-        } else {
-          entries.push(entry)
-        }
-      },
-    })
-    if (signal.aborted) return
-    if (follow) isConnected.value = false
-    else logs.value = entries
-  } catch {
-    if (!signal.aborted) isConnected.value = false
-  }
+  isConnected.value = false
+  historyLoading.value = !follow
+  historyLoadFailed.value = false
+
+  const isCurrent = () => !signal.aborted && gen === generation
+
+  void (async () => {
+    try {
+      await containerApi.streamLogs(props.containerId, {
+        follow,
+        timestamps: showTimestamps.value,
+        nodeId: props.nodeId,
+        signal,
+        onOpen: () => {
+          if (isCurrent()) isConnected.value = true
+        },
+        onLine: (line) => {
+          if (!isCurrent() || !line) return
+          const entry = line.replace(/\\n/g, '\n').replace(/\\r/g, '\r')
+          const logEntry = makeLogEntry(entry)
+          if (follow) {
+            logs.value.push(logEntry)
+            if (logs.value.length > 10000) logs.value = logs.value.slice(-5000)
+          } else {
+            entries.push(logEntry)
+          }
+        },
+      })
+      if (!isCurrent()) return
+      if (follow) {
+        isConnected.value = false
+      } else {
+        logs.value = entries
+        historyLoading.value = false
+      }
+    } catch {
+      if (!isCurrent()) return
+      isConnected.value = false
+      historyLoading.value = false
+      if (!follow) historyLoadFailed.value = true
+    }
+  })()
 }
 
 function handleModeChange() {
   connectLogs()
 }
 
+watch(showTimestamps, () => {
+  if (props.visible && props.containerId) connectLogs()
+})
+
 function cleanupLogs() {
+  generation++
   connection?.abort()
   connection = undefined
   isConnected.value = false
@@ -113,44 +174,100 @@ function cleanupLogs() {
 
 function handleClose() {
   cleanupLogs()
+  cancelPreparation()
+  fullscreen.value = false
   dialogVisible.value = false
+}
+
+function diagnoseContainerLogs() {
+  // Preserve an explicit empty nodeId (Master in All-Nodes view); only fall back when omitted.
+  const nodeId = props.nodeId ?? getTargetNodeId()
+  const snapshot = logs.value.map((entry) => entry.raw)
+  void diagnoseLogs(
+    {
+      nodeId,
+      nodeName: props.nodeName,
+      containerId: props.containerId,
+      containerName: props.containerName,
+    },
+    snapshot,
+  )
 }
 
 function clearLogs() {
   logs.value = []
 }
 
+function exportLogs() {
+  if (filteredLogs.value.length === 0 || historyLoading.value) return
+  try {
+    const text = buildLogText(filteredLogs.value)
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    try {
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = buildLogFilename(props.containerName || props.containerId, new Date())
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  } catch {
+    toast.error(t('container.exportLogsFailed'))
+  }
+}
+
 watch(
   [() => props.visible, () => props.containerId, () => props.nodeId],
   ([visible]) => {
-    if (visible) {
+    cancelPreparation()
+    if (visible && props.containerId) {
       handleOpen()
     } else {
       cleanupLogs()
+      fullscreen.value = false
     }
   },
-  { immediate: true }
+  { immediate: true },
 )
 
 onUnmounted(() => {
   cleanupLogs()
+  cancelPreparation()
 })
 </script>
 
 <template>
   <Dialog v-model:open="dialogVisible">
-    <DialogContent class="sm:max-w-[900px] max-h-[90vh] flex flex-col" @interact-outside.prevent>
-      <DialogHeader>
-        <div class="min-w-0">
-          <DialogTitle class="truncate">{{ `${t('container.logs')} - ${containerName}` }}<template v-if="nodeName"> ({{ shortId }})</template></DialogTitle>
-          <DialogDescription v-if="nodeName" class="mt-1 font-mono text-xs">
-            {{ t('container.targetInfo', { node: nodeName, id: shortId }) }}
-          </DialogDescription>
+    <DialogContent :class="dialogContentClass" data-testid="logs-dialog-content" @interact-outside.prevent>
+      <DialogHeader class="pr-8">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <DialogTitle class="truncate">{{ `${t('container.logs')} - ${containerName}` }}<template v-if="nodeName"> ({{ shortId }})</template></DialogTitle>
+            <DialogDescription v-if="nodeName" class="mt-1 font-mono text-xs">
+              {{ t('container.targetInfo', { node: nodeName, id: shortId }) }}
+            </DialogDescription>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            class="shrink-0"
+            data-testid="toggle-fullscreen"
+            :aria-label="fullscreen ? t('container.logsRestore') : t('container.logsFullscreen')"
+            :title="fullscreen ? t('container.logsRestore') : t('container.logsFullscreen')"
+            @click="fullscreen = !fullscreen"
+          >
+            <Minimize2 v-if="fullscreen" />
+            <Maximize2 v-else />
+          </Button>
         </div>
       </DialogHeader>
 
       <div class="flex flex-col gap-3 flex-1 min-h-0">
-        <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2">
           <div class="relative w-full sm:w-64">
             <Search class="absolute left-2.5 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
             <Input
@@ -160,11 +277,50 @@ onUnmounted(() => {
             />
           </div>
 
+          <div class="flex flex-wrap items-center gap-1" role="group">
+            <Button
+              type="button"
+              size="sm"
+              :variant="levelFilter === 'all' ? 'default' : 'outline'"
+              :aria-pressed="levelFilter === 'all'"
+              @click="levelFilter = 'all'"
+            >
+              {{ t('container.logFilterAll', { count: logs.length }) }}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              :variant="levelFilter === 'error' ? 'default' : 'outline'"
+              :aria-pressed="levelFilter === 'error'"
+              @click="levelFilter = 'error'"
+            >
+              {{ t('container.logFilterError', { count: levelCounts.error }) }}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              :variant="levelFilter === 'warnPlus' ? 'default' : 'outline'"
+              :aria-pressed="levelFilter === 'warnPlus'"
+              @click="levelFilter = 'warnPlus'"
+            >
+              {{ t('container.logFilterWarnPlus', { count: levelCounts.error + levelCounts.warn }) }}
+            </Button>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="flex flex-wrap items-center gap-4">
             <div class="flex items-center gap-2">
               <span class="text-xs text-muted-foreground">{{ t('container.liveLogs') }}</span>
               <Switch v-model="showAllLogs" @update:model-value="handleModeChange" />
               <span class="text-xs text-muted-foreground">{{ t('container.allLogs') }}</span>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <Checkbox id="logs-timestamps" v-model="showTimestamps" />
+              <Label for="logs-timestamps" class="text-xs font-normal cursor-pointer">
+                {{ t('container.logTimestamps') }}
+              </Label>
             </div>
 
             <div class="flex items-center gap-2">
@@ -180,32 +336,40 @@ onUnmounted(() => {
                 {{ t('container.autoScroll') }}
               </Label>
             </div>
-
-            <Button variant="outline" size="sm" @click="clearLogs">
-              <Trash2 />
-              {{ t('container.clearLogs') }}
-            </Button>
           </div>
+
+          <Button variant="outline" size="sm" data-testid="clear-logs" @click="clearLogs">
+            <Trash2 />
+            {{ t('container.clearLogs') }}
+          </Button>
         </div>
 
         <div
           ref="logsRef"
-          class="h-[420px] overflow-y-auto rounded-lg border bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-200"
+          class="flex-1 min-h-0 overflow-auto rounded-lg border bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-200"
         >
           <div v-if="filteredLogs.length === 0" class="py-16 text-center text-zinc-500">
             {{ t('container.noLogs') }}
           </div>
           <div
-            v-for="(log, index) in filteredLogs"
+            v-for="(entry, index) in filteredLogs"
             :key="index"
             class="whitespace-pre-wrap break-all px-1 py-0.5 rounded hover:bg-zinc-900/80"
-            v-html="renderLogLine(log, { colorize: colorizeLogs, searchQuery })"
+            v-html="renderLogLine(entry.raw, { colorize: colorizeLogs, searchQuery })"
           />
         </div>
 
-        <div class="flex items-center justify-between text-xs text-muted-foreground">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span v-if="showAllLogs && historyLoading" class="inline-flex items-center gap-1.5">
+            <Loader2 class="size-3.5 animate-spin" />
+            {{ t('container.historyLoading') }}
+          </span>
+          <span v-else-if="showAllLogs && historyLoadFailed" class="inline-flex items-center gap-1.5 text-destructive">
+            <XCircle class="size-3.5" />
+            {{ t('container.historyLoadFailed') }}
+          </span>
           <span
-            v-if="showAllLogs"
+            v-else-if="showAllLogs"
             class="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400"
           >
             <CheckCircle2 class="size-3.5" />
@@ -223,11 +387,35 @@ onUnmounted(() => {
             {{ t('container.disconnected') }}
           </span>
 
-          <span class="tabular-nums">{{ t('container.lineCount', { count: logs.length }) }}</span>
+          <span class="flex flex-wrap items-center gap-2 tabular-nums">
+            <span>{{ t('container.logLevelCounts', { error: levelCounts.error, warn: levelCounts.warn }) }}</span>
+            <span>·</span>
+            <span>{{ t('container.filteredLineCount', { shown: filteredLogs.length, total: logs.length }) }}</span>
+          </span>
         </div>
       </div>
 
-      <DialogFooter>
+      <DialogFooter class="sm:justify-between">
+        <div class="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            :disabled="filteredLogs.length === 0 || historyLoading"
+            data-testid="export-logs"
+            @click="exportLogs"
+          >
+            <Download />
+            {{ t('container.exportLogs') }}
+          </Button>
+          <Button
+            variant="outline"
+            data-testid="diagnose-logs"
+            :disabled="historyLoading || agentStore.isBusy"
+            @click="diagnoseContainerLogs"
+          >
+            <Sparkles />
+            {{ t('agent.diagnose') }}
+          </Button>
+        </div>
         <Button variant="outline" @click="handleClose">{{ t('common.close') }}</Button>
       </DialogFooter>
     </DialogContent>

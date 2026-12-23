@@ -50,6 +50,8 @@ export interface ContainerConfig {
   state: string
   running: boolean
   has_healthcheck?: boolean
+  oomKilled?: boolean
+  restartCount?: number
   paused: boolean
   pid: number
   exitCode: number

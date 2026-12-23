@@ -38,8 +38,8 @@ export const nodesApi = {
    * Get list of all registered nodes
    * @returns Array of node information
    */
-  async list(): Promise<NodeInfo[]> {
-    const response = await request.get<NodeInfo[]>('/nodes', { suppressErrorMessage: true })
+  async list(options?: { signal?: AbortSignal }): Promise<NodeInfo[]> {
+    const response = await request.get<NodeInfo[]>('/nodes', { suppressErrorMessage: true, signal: options?.signal })
     return response.data
   },
 

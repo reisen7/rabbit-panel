@@ -42,6 +42,12 @@ type AgentChatRequest struct {
 	NodeID  string        `json:"node_id"`
 }
 
+// DiagnosisRequest 只读诊断请求。
+type DiagnosisRequest struct {
+	Message string `json:"message"`
+	NodeID  string `json:"node_id"`
+}
+
 // ChatHistoryMessage 聊天历史记录
 type ChatHistoryMessage struct {
 	ID        int64  `json:"id"`

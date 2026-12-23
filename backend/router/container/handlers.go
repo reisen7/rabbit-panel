@@ -148,6 +148,8 @@ func (r *handlers) handleContainerInspect(c *gin.Context) {
 		"paused":          inspect.State.Paused,
 		"pid":             inspect.State.Pid,
 		"exitCode":        inspect.State.ExitCode,
+		"oomKilled":       inspect.State.OOMKilled,
+		"restartCount":    inspect.RestartCount,
 		"platform":        inspect.Platform,
 		"hostname":        inspect.Config.Hostname,
 		"domainname":      inspect.Config.Domainname,

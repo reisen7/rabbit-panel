@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import {
   Bell,
   BookOpen,
@@ -191,6 +192,12 @@ async function close() {
   if (dirty.value && !await confirm({ description: t('notify.discard'), destructive: true })) return
   emit('close')
 }
+
+// Navigating away unmounts the host route and would silently drop unsaved edits.
+onBeforeRouteLeave(async () => {
+  if (!dirty.value) return true
+  return await confirm({ description: t('notify.discard'), destructive: true })
+})
 
 onMounted(() => {
   loadSettings()

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/docker/docker/api/types"
@@ -14,12 +16,29 @@ import (
 	model "rabbit-panel/model/container"
 	"rabbit-panel/router/respond"
 	"rabbit-panel/router/stream"
+	containers "rabbit-panel/service/container"
 )
+
+func parseLogTimestamps(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "true", "1":
+		return true, true
+	case "false", "0":
+		return false, true
+	default:
+		return false, false
+	}
+}
 
 func (r *handlers) handleContainerLogs(c *gin.Context) {
 	id := c.Query("id")
 	tail := c.DefaultQuery("tail", "100")
 	follow := c.Query("follow") != "false"
+	timestamps, valid := parseLogTimestamps(c.Query("timestamps"))
+	if !valid {
+		respond.Error(c, http.StatusBadRequest, "invalid timestamps value")
+		return
+	}
 
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
@@ -32,13 +51,18 @@ func (r *handlers) handleContainerLogs(c *gin.Context) {
 	}
 	inspectCancel()
 
-	reader, err := r.app.ContainerService.GetContainerLogs(ctx, id, tail, follow)
+	reader, err := r.app.ContainerService.GetContainerLogs(ctx, id, containers.LogOptions{
+		Tail:       tail,
+		Follow:     follow,
+		Timestamps: timestamps,
+	})
 	if err != nil {
 		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	defer reader.Close()
 
+	c.Header("X-Log-Timestamps", strconv.FormatBool(timestamps))
 	stream.SetSSEHeaders(c.Writer)
 
 	flusher, ok := c.Writer.(http.Flusher)

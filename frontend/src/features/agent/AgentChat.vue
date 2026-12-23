@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { Bot, Loader2, Send, User } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
 import { useAgentChat } from './useAgentChat'
+import { useAgentStore } from './store'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -13,6 +14,7 @@ import AgentConfirmCard from './components/AgentConfirmCard.vue'
 
 const { t } = useI18n()
 const router = useRouter()
+const agentStore = useAgentStore()
 
 const inputMessage = ref('')
 const messagesRef = ref<HTMLElement>()
@@ -39,7 +41,7 @@ const {
 } = useAgentChat(scrollToBottom)
 
 const goAgentSettings = () => {
-  router.push('/settings/agent')
+  router.push({ name: 'agentSettings' })
 }
 
 const setInput = (text: string) => {
@@ -49,8 +51,9 @@ const setInput = (text: string) => {
 const sendMessage = async () => {
   const userMsg = inputMessage.value.trim()
   if (!userMsg) return
-  inputMessage.value = ''
-  await sendChatMessage(userMsg)
+  await sendChatMessage(userMsg, () => {
+    inputMessage.value = ''
+  })
 }
 
 onMounted(() => {
@@ -73,6 +76,7 @@ onUpdated(() => {
         </div>
         <Badge v-if="agentStatus === 'ready'" variant="success">{{ t('agent.connected') }}</Badge>
         <Badge v-else-if="agentStatus === 'disabled'" variant="secondary">{{ t('agent.disabled') }}</Badge>
+        <Badge v-else-if="agentStatus === 'error'" variant="destructive">{{ t('agent.disconnected') }}</Badge>
         <Badge v-else variant="warning">{{ t('agent.unconfigured') }}</Badge>
       </CardHeader>
 
@@ -80,7 +84,7 @@ onUpdated(() => {
         v-if="agentStatus !== 'ready'"
         class="flex items-center justify-between gap-3 px-5 py-2.5 border-b bg-amber-500/10 text-xs text-amber-600 dark:text-amber-400"
       >
-        <span>{{ agentStatus === 'disabled' ? t('agent.disabledHint') : t('agent.incompleteHint') }}</span>
+        <span>{{ agentStatus === 'disabled' ? t('agent.disabledHint') : agentStatus === 'error' ? t('agent.connectionError') : t('agent.incompleteHint') }}</span>
         <Button variant="outline" size="sm" class="h-7 px-2.5 text-xs shrink-0" @click="goAgentSettings">
           {{ t('agent.goSettings') }}
         </Button>
@@ -164,12 +168,12 @@ onUpdated(() => {
             v-model="inputMessage"
             rows="3"
             :placeholder="t('agent.inputPlaceholder')"
-            :disabled="isThinking"
+            :disabled="isThinking || agentStore.isBusy"
             class="resize-none"
             @keydown.enter.prevent="sendMessage"
           />
           <div class="flex justify-end">
-            <Button :disabled="isThinking" @click="sendMessage">
+            <Button :disabled="isThinking || agentStore.isBusy" @click="sendMessage">
               <Loader2 v-if="isThinking" class="animate-spin" />
               <Send v-else />
               {{ t('agent.send') }}

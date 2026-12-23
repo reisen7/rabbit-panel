@@ -127,6 +127,42 @@ export function hasAnsiSgr(text: string): boolean {
   return SGR_TEST_RE.test(text)
 }
 
+export interface HttpStatusMatch {
+  code: number
+  start: number
+  end: number
+}
+
+/**
+ * Finds HTTP status codes only in explicit HTTP/JSON/table contexts so ports,
+ * durations and byte sizes are never mistaken for status codes.
+ */
+export function findHttpStatusCodes(line: string): HttpStatusMatch[] {
+  const matches: HttpStatusMatch[] = []
+  for (const regex of STATUS_PATTERNS) {
+    regex.lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = regex.exec(line)) !== null) {
+      const code = match[1]
+      if (!code) continue
+      const status = Number(code)
+      if (status < 100 || status > 599) continue
+      const start = match.index + match[0].lastIndexOf(code)
+      matches.push({ code: status, start, end: start + code.length })
+    }
+  }
+  return matches.sort((a, b) => a.start - b.start)
+}
+
+export function classifyHttpStatusLevel(line: string): 'error' | 'warn' | null {
+  let warn = false
+  for (const { code } of findHttpStatusCodes(line)) {
+    if (code >= 500 && code <= 599) return 'error'
+    if (code >= 400 && code <= 499) warn = true
+  }
+  return warn ? 'warn' : null
+}
+
 function stripNonSgrControls(text: string): string {
   return text.replace(ANSI_ESCAPE_RE, (sequence) => (SGR_FULL_RE.test(sequence) ? sequence : ''))
 }
@@ -322,22 +358,13 @@ function collectRegexMatches(
 }
 
 function collectStatusMatches(line: string, matches: SemanticMatch[]): void {
-  for (const regex of STATUS_PATTERNS) {
-    regex.lastIndex = 0
-    let match: RegExpExecArray | null
-    while ((match = regex.exec(line)) !== null) {
-      const code = match[1]
-      if (!code) continue
-      const status = Number(code)
-      if (status < 100 || status > 599) continue
-      const start = match.index + match[0].lastIndexOf(code)
-      matches.push({
-        start,
-        end: start + code.length,
-        className: statusClassName(status),
-        priority: 90,
-      })
-    }
+  for (const status of findHttpStatusCodes(line)) {
+    matches.push({
+      start: status.start,
+      end: status.end,
+      className: statusClassName(status.code),
+      priority: 90,
+    })
   }
 }
 
