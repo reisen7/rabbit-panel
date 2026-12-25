@@ -281,7 +281,8 @@ onMounted(() => {
 
     <Dialog v-model:open="diagnosisOpen">
       <DialogContent
-        class="sm:max-w-[720px] max-h-[85vh] flex flex-col gap-0 p-0 overflow-hidden"
+        overlay-class="z-[55]"
+        class="z-[55] sm:max-w-[720px] max-h-[85vh] flex flex-col gap-0 p-0 overflow-hidden"
         data-testid="diagnosis-dialog"
       >
         <DialogHeader class="px-5 pt-4 pb-3 border-b space-y-2">

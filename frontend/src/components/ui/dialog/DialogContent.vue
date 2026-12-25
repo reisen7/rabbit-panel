@@ -19,12 +19,18 @@ defineOptions({ inheritAttrs: false })
 const { t } = useI18n()
 
 const props = withDefaults(
-  defineProps<DialogContentProps & { class?: HTMLAttributes['class']; showCloseButton?: boolean }>(),
+  defineProps<
+    DialogContentProps & {
+      class?: HTMLAttributes['class']
+      overlayClass?: HTMLAttributes['class']
+      showCloseButton?: boolean
+    }
+  >(),
   { showCloseButton: true }
 )
 const emits = defineEmits<DialogContentEmits>()
 
-const delegatedProps = reactiveOmit(props, ['class', 'showCloseButton'])
+const delegatedProps = reactiveOmit(props, ['class', 'overlayClass', 'showCloseButton'])
 
 const forwarded = useForwardPropsEmits(delegatedProps, emits)
 </script>
@@ -33,7 +39,10 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
   <DialogPortal>
     <DialogOverlay
       data-slot="dialog-overlay"
-      class="fixed inset-0 z-50 bg-black/80 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0"
+      :class="cn(
+        'fixed inset-0 z-50 bg-black/80 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
+        props.overlayClass,
+      )"
     />
     <DialogContent
       data-slot="dialog-content"

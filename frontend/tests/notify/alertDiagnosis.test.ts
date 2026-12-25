@@ -275,6 +275,12 @@ describe('AlertHistory AI diagnosis', () => {
       await flushPromises()
       expect(document.querySelectorAll('[role="dialog"][data-state="open"]')).toHaveLength(2)
       expect(diagnosis()?.getAttribute('role')).toBe('dialog')
+      expect(diagnosis()?.className).toContain('z-[55]')
+      expect(
+        Array.from(document.querySelectorAll('[data-slot="dialog-overlay"]')).some((el) =>
+          el.className.includes('z-[55]'),
+        ),
+      ).toBe(true)
       expect(wrapper.element.contains(diagnosis())).toBe(false)
     }
     const expectDirtySettings = async () => {
