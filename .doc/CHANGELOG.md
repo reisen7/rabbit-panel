@@ -1,5 +1,23 @@
 # Changelog
 
+## v2.3.13 (2026-12-25)
+
+### New Features
+
+- **Container Logs Pro & Colored Log Highlighting**: Added ANSI 16/256/RGB and plain-text semantic color highlighting with XSS-safe cross-token search across container logs, Compose actions, and container creation streams. Upgraded the Container Logs dialog with quick level filter pills (`All` / `Error` / `Warn+` with full-buffer counts), ANSI-stripped `.log` plain-text export, a Docker timestamp toggle (`?timestamps=` with `X-Log-Timestamps` header and legacy Worker fallback), and a fullscreen modal toggle.
+- **One-Click Read-Only AI Troubleshooting Diagnosis**: Added a dedicated read-only `POST /api/agent/diagnose` endpoint (single LLM stream call, zero tool execution, zero fallback commands, zero chat history persistence) with strict cross-language client/server secret redaction, whitelisted container/alert summaries, global agent coordination locking, and one-click **AI Diagnose** entry points in both Container Logs and Alert History (`#16`, `#17`).
+- **Container Export to `docker-compose.yml` & `docker run`**: Added additive inspect `exportDetails`, a unified Compose YAML (`yaml` serialization with `$$` interpolation escaping) and POSIX-escaped `docker run` generator with default sensitive-value masking, and an atomic `POST /api/compose/create-exclusive` endpoint (`409 compose_project_exists`) to save exported configurations directly as new Compose projects on the target node without overwriting existing files.
+- **Multi-Select Batch Container Operations**: Added page/row selection checkboxes and a sticky batch action bar on `/containers` (supporting both Current Node and All-Nodes Overview) for bulk Start, Stop, Restart, and Delete with bounded concurrency (`<= 4`), preflight + backend panel self-container protection (`409 panel_container_protected`), per-container failure/skip details, and a compact 1280×800 table layout.
+- **Dashboard Resource Insights & Pure-Rule Health Audit**: Added a **Top 5 Resource Containers** card (`GET /api/containers/top` with a fixed 4-worker pool, 5s TTL cache, hard scan cap, CPU/Memory toggle, and click-to-jump links) and a zero-LLM **Security & Resource Health Audit** card (`GET /api/containers/audit`) checking publicly bound sensitive DB/cache ports, `--privileged` containers, missing memory limits, abnormal exits/OOM/restarts, and unused images, volumes, and stopped containers.
+- **Lightweight SQLite Operation Audit Log**: Added rolling 1,000-row SQLite audit logging (`GET` / `DELETE /api/audit/logs`) recording secret-free route metadata (actor, source, node, resource, target, action, status) for mutating panel and agent operations, accessible from the user menu and mobile drawer.
+
+### Fixes & Improvements
+
+- **Disconnect-Safe Compose Actions (`#15`)**: Decoupled Compose `up`/`down`/`restart`/`pull` execution from HTTP disconnects with per-project concurrency locks, bounded UTF-8 tail buffers, and `GET /api/compose/action/status` polling recovery so refreshing or losing connection mid-restart no longer aborts the action.
+- **Compose Save Proxy Compatibility (`#14`)**: Normalized weak ETags (`W/"..."`) and added an `X-Compose-Revision` header and JSON response revision field so saving Compose files behind gzip or CDN reverse proxies no longer triggers false HTTP 412 conflicts.
+- **Update Modal & Stale Mirror Handling (`#13`)**: Truncated 40-character commit SHAs with full-value tooltips in the update modal/settings to prevent overlap, prioritized official release manifests over stale jsDelivr mirror responses within a grace window, and added automatic jsDelivr cache purging to the release workflow.
+- **English Documentation Standardization**: Translated `AGENTS.md`, `.doc/CHANGELOG.md`, and the default `README.md` to English (with a matching `README.zh-CN.md`), and linked the online docs changelog directly to GitHub Releases.
+
 ## v2.3.12 (2026-12-21)
 
 ### New Features
