@@ -32,15 +32,20 @@ Aim for ~200–400 lines per Go business file, ~200–350 lines per Vue componen
 - Backend checks: `go test ./...`, `go vet ./...`. Frontend checks: `npm run test`, `npm run build`. Run targeted affected tests first, then the relevant full checks; report actual results and anything left unverified.
 - Repo root: `./rabbit.sh build` (`./rabbit.sh build all` for cross-platform builds). Pass `--skip-frontend` if the frontend is already built.
 
-## Subagent Division of Labor
+## Subagent Division of Labor (Tiered Lightweight Workflow)
 
-- **Planner / Foreman & First-Pass Reviewer**: Automatically delegate complex feature design, read-only implementation plans before high-risk changes, and first-pass code reviews to `codex/gpt-6.3-astra` (`reasoningEffort: high`).
-- **Implementation & Live Frontend QA**: Automatically delegate coding from plans, batch refactoring, review-finding fixes, and live browser UI/interaction acceptance testing to `pi/ds/deepseek-flash` (`thinking: high`, highest supported level; fallback `opencode/deepseek-v4.1-flash-free`, `variant: max`).
-- **Anti-Loop Circuit Breaker & Escalation**:
-  - If an implementation agent fails to resolve the same compile/test error or race after 2 consecutive attempts, or hits a conflict with existing architectural/protocol invariants, it must stop immediately and escalate (reporting completed items, raw errors, ruled-out approaches, and the exact blocker)—never keep guessing or weaken/delete tests to force a pass.
-  - On escalation or unresolved first-pass rework, the coordinator hands the context and errors to `codex/gpt-6.3-astra` (`reasoningEffort: high`) for read-only root-cause diagnosis and an exact file-by-file fix guide, then passes that guide back to the implementation agent.
-  - If the same blocker remains unresolved after 1 guided attempt, trigger the circuit breaker and let `codex/gpt-6.3-astra` (`reasoningEffort: high`) take over and implement that specific hard part directly.
-- **Coordinator & Second-Pass Review**: The coordinator orchestrates the workflow, performs a second-pass review after the first-pass review, verifies full test results, and reports back. Tiny review fixes (a few lines) may be applied directly by the coordinator unless the user explicitly asks to delegate.
+Choose the lightest workflow that fits the task risk—do not run heavy multi-pass pipelines on routine changes:
+
+- **L1 — Light Tasks** (small fixes, copy/i18n, routine UI tweaks, unit tests, single-module edits):
+  - Implement directly by the coordinator (or a single focused delegate to `pi/ds/deepseek-flash`, `thinking: high`, max 3–5 files) → run targeted tests immediately → quick coordinator diff check → done. No separate planner or reviewer subagent.
+- **L2 — Standard Features** (multi-file business features, standard UI + API wiring):
+  - Coordinator writes a concise contract (no multi-thousand-word planning report) → implement in small chunks (~5–10 files), running targeted tests after each chunk → at most **1 focused review pass** by `codex/gpt-6.3-astra` (`reasoningEffort: high`) gating **Critical / High** issues only → coordinator applies fixes and verifies full checks. No second full re-review round unless a Critical security/data-loss defect was rewritten.
+- **L3 — High-Risk / Security / Protocol Changes** (auth, secret redaction, cross-node proxy/routing, destructive operations, complex parsers/serializers):
+  - Keep core security/protocol logic directly with the coordinator or `codex/gpt-6.3-astra` (`reasoningEffort: high`) so it is written right the first time instead of iterating with a weaker model → 1 redline review pass + automated regression tests.
+- **Fast Stop-Loss Rules**:
+  - **Gate on Critical / High**: Fix small Medium/Low review findings directly in a few lines; never launch a full rework + re-review cycle for minor nits.
+  - **Small Batches**: Land and verify independent sub-features incrementally (~5–10 files) rather than accumulating 30–40 files before first verification.
+  - **Fast Takeover**: If `pi/ds/deepseek-flash` (`thinking: high`; fallback `opencode/deepseek-v4.1-flash-free`, `variant: max` only with user notice) returns empty once or stalls on the same compile/test error once, the coordinator or `codex/gpt-6.3-astra` (`reasoningEffort: high`) takes over immediately instead of retrying repeatedly.
 - **Model Availability Rule**: If a designated model is unavailable or out of quota, inform the user first; never silently switch or fall back to another model.
 
 ## Bug & Issue Workflow
