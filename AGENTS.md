@@ -50,8 +50,8 @@ Choose the lightest workflow that fits the task risk—do not run heavy multi-pa
 
 ## Bug & Issue Workflow
 
-- When a bug or fixable defect is discovered, create a corresponding GitHub Issue first (documenting symptoms, reproduction steps, and root cause) before starting the fix.
-- Reference `Fixes #<number>` (or `Closes #<number>`) in the fix commit message so pushing/merging to the default branch automatically links and closes the issue.
+- For real bugs in released/pushed code or non-trivial defects, create a corresponding GitHub Issue first (documenting symptoms, reproduction steps, and root cause) before starting the fix, and reference `Fixes #<number>` (or `Closes #<number>`) in the fix commit message.
+- Skip creating GitHub Issues for minor fixes, typos, styling tweaks, or issues found locally during pre-push verification of in-flight changes—fix and commit them directly.
 - If `gh` CLI is not installed or authenticated (no permission to create issues), notify the user instead of silently skipping.
 
 ## Release & Changelog Workflow
