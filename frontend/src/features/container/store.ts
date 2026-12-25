@@ -1,12 +1,29 @@
 import { defineStore } from 'pinia'
+import { isAxiosError } from 'axios'
 import { getTargetNodeId } from '@/features/node/targetNode'
+import { handleUnauthorized } from '@/utils/request'
+import { isGatewayInterruption } from '@/utils/gateway'
 import { ref, computed } from 'vue'
 import { containerApi } from './api'
 import type { ContainerInfo, ContainerOverview, ContainerPruneResult } from './types'
 import { containerRowKey, filterContainerRows, overviewRows } from './overview'
+import {
+  runWithConcurrency,
+  summarizeBatchReport,
+  type BatchAction,
+  type BatchItemResult,
+  type BatchReport,
+  type BatchTarget,
+} from './batch'
 import { getSavedPageSize, savePageSize } from '@/utils/pagination'
 
 export type ContainerAction = 'start' | 'stop' | 'restart' | 'remove'
+export type BatchPhase = 'idle' | 'checking' | 'confirming' | 'running' | 'refreshing'
+export interface BatchExecutionOutcome {
+  report: BatchReport
+  unauthorized: boolean
+  refreshFailed: boolean
+}
 export type ContainerFetchResult = 'applied' | 'superseded' | 'failed'
 export type ContainerState = 'all' | ContainerInfo['state']
 export type SortField = 'id' | 'name' | 'image' | 'state' | 'created'
@@ -25,6 +42,11 @@ export const useContainerStore = defineStore('containers', () => {
   const error = ref<string | null>(null)
   const busyActions = ref(new Map<string, ContainerAction>())
   const actionInProgress = computed(() => busyActions.value.size > 0)
+  const batchPhase = ref<BatchPhase>('idle')
+  const batchAction = ref<BatchAction | null>(null)
+  const batchProgress = ref({ done: 0, total: 0 })
+  const batchNodes = ref(new Set<string>())
+  const isBatchBusy = computed(() => batchPhase.value !== 'idle')
 
   function getContainerAction(containerId: string, nodeId = getTargetNodeId()): ContainerAction | undefined {
     return busyActions.value.get(containerRowKey(nodeId, containerId))
@@ -218,9 +240,166 @@ export const useContainerStore = defineStore('containers', () => {
     }
   }
 
+  function setBatchPhase(phase: BatchPhase, action: BatchAction | null = batchAction.value): void {
+    batchPhase.value = phase
+    batchAction.value = phase === 'idle' ? null : action
+    if (phase === 'idle') {
+      batchProgress.value = { done: 0, total: 0 }
+      batchNodes.value = new Set()
+    }
+  }
+
+  function extractBatchError(error: unknown): {
+    unauthorized?: boolean
+    code?: string
+    unconfirmed?: boolean
+    message: string
+  } {
+    if (isAxiosError<{ code?: string; error?: string; message?: string }>(error)) {
+      const response = error.response
+      if (!response || isGatewayInterruption(response.status)) {
+        return { unconfirmed: true, message: error.message || 'Network interrupted' }
+      }
+      if (response.status === 401) {
+        return { unauthorized: true, message: 'HTTP 401' }
+      }
+      const code = typeof response.data?.code === 'string' ? response.data.code : undefined
+      const rawMsg = response.data?.error || response.data?.message || error.message || `HTTP ${response.status}`
+      if (response.status >= 500 && !response.data?.error && !response.data?.message) {
+        return { unconfirmed: true, message: `HTTP ${response.status}` }
+      }
+      return { code, message: String(rawMsg).slice(0, 240) }
+    }
+    if (error instanceof Error) {
+      const status = (error as { status?: number }).status
+      if (status === 401) return { unauthorized: true, message: 'HTTP 401' }
+      return { message: error.message.slice(0, 240) }
+    }
+    return { message: 'Operation failed' }
+  }
+
+  async function performBatchAction(
+    action: BatchAction,
+    targets: readonly BatchTarget[],
+    preSkipped: readonly BatchItemResult[] = [],
+  ): Promise<BatchExecutionOutcome> {
+    const startAllNodes = allNodes.value
+    const startNodeId = getTargetNodeId()
+    const lockedTargets: BatchTarget[] = []
+    const immediateSkipped: BatchItemResult[] = [...preSkipped]
+    const lockedKeys = new Set<string>()
+    const activeNodes = new Set<string>()
+
+    for (const target of targets) {
+      const rowBusyKey = containerRowKey(target.nodeId, target.rowId)
+      if (busyActions.value.has(rowBusyKey) || lockedKeys.has(rowBusyKey) || pruningNodes.value.has(target.nodeId)) {
+        immediateSkipped.push({ target, status: 'skipped', reason: 'busy' })
+        continue
+      }
+      busyActions.value.set(rowBusyKey, action)
+      lockedKeys.add(rowBusyKey)
+      activeNodes.add(target.nodeId)
+      lockedTargets.push(target)
+    }
+
+    batchPhase.value = 'running'
+    batchAction.value = action
+    batchNodes.value = activeNodes
+    batchProgress.value = { done: 0, total: lockedTargets.length }
+
+    let unauthorized = false
+    const settledResults: BatchItemResult[] = [...immediateSkipped]
+    let refreshFailed = false
+
+    try {
+      const workerResults = await runWithConcurrency(
+        lockedTargets,
+        4,
+        async (target): Promise<BatchItemResult> => {
+          const rowBusyKey = containerRowKey(target.nodeId, target.rowId)
+          try {
+            await containerApi.action(target.fullId || target.rowId, action, target.nodeId, {
+              source: 'batch',
+              suppressErrorMessage: true,
+            })
+            return { target, status: 'success' }
+          } catch (error) {
+            const parsed = extractBatchError(error)
+            if (parsed.unauthorized) {
+              if (!unauthorized) {
+                unauthorized = true
+                handleUnauthorized()
+              }
+              return { target, status: 'skipped', reason: 'unauthorized' }
+            }
+            if (parsed.code === 'panel_container_protected') {
+              return { target, status: 'skipped', reason: 'protected' }
+            }
+            if (parsed.code === 'container_identity_mismatch') {
+              return { target, status: 'skipped', reason: 'identityChanged' }
+            }
+            if (parsed.unconfirmed) {
+              return { target, status: 'unconfirmed', reason: parsed.message }
+            }
+            return { target, status: 'failed', reason: parsed.message }
+          } finally {
+            busyActions.value.delete(rowBusyKey)
+            lockedKeys.delete(rowBusyKey)
+            batchProgress.value = {
+              done: Math.min(batchProgress.value.total, batchProgress.value.done + 1),
+              total: batchProgress.value.total,
+            }
+          }
+        },
+        () => unauthorized,
+      )
+
+      for (let i = 0; i < lockedTargets.length; i += 1) {
+        const res = workerResults[i]
+        if (res) {
+          settledResults.push(res)
+        } else {
+          settledResults.push({
+            target: lockedTargets[i]!,
+            status: 'skipped',
+            reason: unauthorized ? 'unauthorized' : 'unavailable',
+          })
+        }
+      }
+
+      if (!unauthorized && lockedTargets.length > 0) {
+        const stillRelevant = allNodes.value
+          ? startAllNodes || activeNodes.size > 0
+          : getTargetNodeId() === startNodeId || activeNodes.has(getTargetNodeId())
+        if (stillRelevant) {
+          batchPhase.value = 'refreshing'
+          try {
+            const refreshResult = await refreshDisplayedList(true)
+            if (refreshResult === 'failed' || (allNodes.value && overviewFailed.value)) {
+              refreshFailed = true
+            }
+          } catch {
+            refreshFailed = true
+          }
+        }
+      }
+    } finally {
+      for (const key of lockedKeys) {
+        busyActions.value.delete(key)
+      }
+      setBatchPhase('idle', null)
+    }
+
+    return {
+      report: summarizeBatchReport(action, settledResults),
+      unauthorized,
+      refreshFailed,
+    }
+  }
+
   async function pruneContainers(): Promise<ContainerPruneResult | null> {
     const node = getTargetNodeId()
-    if (pruningNodes.value.has(node)) return null
+    if (pruningNodes.value.has(node) || batchNodes.value.has(node)) return null
     const generation = nodeGeneration
     pruningNodes.value.add(node)
     try {
@@ -307,6 +486,11 @@ export const useContainerStore = defineStore('containers', () => {
     loading,
     error,
     actionInProgress,
+    batchPhase,
+    batchAction,
+    batchProgress,
+    isBatchBusy,
+    displayRows,
     searchQuery,
     statusFilter,
     sortField,
@@ -332,6 +516,8 @@ export const useContainerStore = defineStore('containers', () => {
     prepareNodeSwitch,
     fetchContainers,
     performAction,
+    performBatchAction,
+    setBatchPhase,
     getContainerAction,
     pruneContainers,
     setSearch,

@@ -7,6 +7,8 @@ import type { ComposeProject } from './types'
 export class ComposeUnauthorized extends Error {}
 export class ComposeFileChanged extends Error {}
 export class ComposeSaveUnconfirmed extends Error {}
+export class ComposeProjectExists extends Error {}
+export class ComposeExclusiveUnsupported extends Error {}
 
 export interface ComposeActionStatus {
   task_id: string
@@ -76,6 +78,41 @@ export const composeApi = {
    */
   async create(name: string): Promise<void> {
     await request.post('/compose/create', { name }, { headers: nodeHeaders() })
+  },
+
+  /**
+   * Create a Compose project only when the name is free on the target node.
+   * The explicit node id is sent verbatim so an empty string addresses the Master.
+   */
+  async createExclusive(input: { name: string; content: string; nodeId: string }): Promise<void> {
+    try {
+      const response = await request.post<{ status?: string; created?: boolean }>(
+        '/compose/create-exclusive',
+        { name: input.name, content: input.content },
+        {
+          headers: { 'X-Target-Node': input.nodeId },
+          suppressErrorMessage: true,
+        },
+      )
+      if (response.data?.status !== 'success' || response.data?.created !== true) {
+        throw new ComposeSaveUnconfirmed()
+      }
+    } catch (error) {
+      if (error instanceof ComposeSaveUnconfirmed) throw error
+      if (!isAxiosError<{ code?: string; error?: string }>(error)) throw error
+      const response = error.response
+      if (!response || isGatewayInterruption(response.status)) throw new ComposeSaveUnconfirmed()
+      if (response.status === 401) {
+        handleUnauthorized()
+        throw new ComposeUnauthorized()
+      }
+      if (response.status === 409 || response.data?.code === 'compose_project_exists') {
+        throw new ComposeProjectExists(response.data?.error || 'Compose project already exists')
+      }
+      if (response.status === 404 || response.status === 405) throw new ComposeExclusiveUnsupported()
+      if (response.status >= 500 && !response.data?.error) throw new ComposeSaveUnconfirmed()
+      throw new Error(response.data?.error || error.message)
+    }
   },
 
   /**

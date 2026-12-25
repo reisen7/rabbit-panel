@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import {
   ChevronDown,
+  FileCode2,
   FileText,
   FolderOpen,
   Loader2,
@@ -55,6 +56,7 @@ const emit = defineEmits<{
   terminal: [id: string, name: string]
   files: [id: string, name: string]
   config: [id: string, name: string]
+  export: [id: string, name: string]
 }>()
 
 const targetNodeId = computed(() => props.nodeId ?? getTargetNodeId())
@@ -110,6 +112,9 @@ async function handleCommand(command: string) {
     case 'config':
       handleOpenConfig()
       break
+    case 'export':
+      handleOpenExport()
+      break
   }
 }
 
@@ -127,6 +132,10 @@ function handleOpenFiles() {
 
 function handleOpenConfig() {
   emit('config', props.container.id, props.container.name)
+}
+
+function handleOpenExport() {
+  emit('export', props.container.id, props.container.name)
 }
 </script>
 
@@ -170,6 +179,10 @@ function handleOpenConfig() {
           <DropdownMenuItem :disabled="busy" @select="handleCommand('config')">
             <Settings />
             {{ t('container.config') }}
+          </DropdownMenuItem>
+          <DropdownMenuItem :disabled="busy" @select="handleCommand('export')">
+            <FileCode2 />
+            {{ t('container.exportConfig.action') }}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem class="text-destructive focus:text-destructive" :disabled="busy" @select="handleCommand('remove')">
@@ -285,6 +298,15 @@ function handleOpenConfig() {
             </Button>
           </TooltipTrigger>
           <TooltipContent>{{ t('container.config') }}</TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <Button variant="ghost" size="icon" class="rounded-none" :disabled="busy" @click="handleOpenExport">
+              <FileCode2 />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{{ t('container.exportConfig.action') }}</TooltipContent>
         </Tooltip>
 
         <Tooltip>

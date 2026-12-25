@@ -35,7 +35,42 @@ export interface ContainerOverview {
   nodes: ContainerNodeMetadata[]
 }
 
+/** Additive inspect data for exporting a container; mirrors backend/model/container/export.go. */
+export interface ContainerExportDetails {
+  devices: Array<{ hostPath: string; containerPath: string; permissions: string }>
+  networks: Array<{ name: string; aliases: string[]; ipv4Address?: string; ipv6Address?: string }>
+  mounts: Array<{
+    type: string
+    source: string
+    target: string
+    readOnly: boolean
+    propagation?: string
+    selinux?: string
+    noCopy?: boolean
+  }>
+  /** null = no healthcheck configured; test ["NONE"] = explicitly disabled. */
+  healthcheck: {
+    test: string[]
+    interval?: string
+    timeout?: string
+    startPeriod?: string
+    startInterval?: string
+    retries?: number
+  } | null
+  exposedPorts: string[]
+  publishAllPorts: boolean
+  /** Decimal strings so int64 values keep precision; swap "-1" means unlimited. */
+  memoryBytes: string
+  memorySwapBytes: string
+  memoryReservationBytes: string
+  volumesFrom: string[]
+  tmpfs: Record<string, string>
+  warnings?: string[]
+}
+
 export interface ContainerConfig {
+  /** Missing on Workers that predate the export feature. */
+  exportDetails?: ContainerExportDetails
   revision: string
   isSelf: boolean
   autoRemove: boolean

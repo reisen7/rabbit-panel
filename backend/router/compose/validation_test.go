@@ -151,3 +151,66 @@ func TestComposeEndpointsAcceptValidProjectName(t *testing.T) {
 		t.Fatalf("delete code = %d, body = %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestComposeCreateExclusiveEndpointCreatesOnceAndConflicts(t *testing.T) {
+	engine := newComposeTestEngine(t)
+	const content = "services:\n  web:\n    image: nginx\n"
+
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, composeAuthRequest(t, http.MethodPost, "/api/compose/create-exclusive",
+		map[string]any{"name": "exclusive-proj", "content": content}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create-exclusive code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Status  string `json:"status"`
+		Created bool   `json:"created"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created response: %v (%s)", err, rec.Body.String())
+	}
+	if created.Status != "success" || !created.Created {
+		t.Fatalf("created response = %+v, want status=success created=true", created)
+	}
+
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, composeAuthRequest(t, http.MethodGet, "/api/compose/file?project=exclusive-proj", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != content {
+		t.Fatalf("file GET code = %d, body = %q", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, composeAuthRequest(t, http.MethodPost, "/api/compose/create-exclusive",
+		map[string]any{"name": "exclusive-proj", "content": "services: {}\n"}))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate create-exclusive code = %d, want 409; body = %s", rec.Code, rec.Body.String())
+	}
+	var conflict struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &conflict); err != nil {
+		t.Fatalf("decode conflict response: %v (%s)", err, rec.Body.String())
+	}
+	if conflict.Code != "compose_project_exists" {
+		t.Fatalf("conflict code = %q, want compose_project_exists", conflict.Code)
+	}
+	if conflict.Error == "" {
+		t.Fatal("conflict response missing error message")
+	}
+
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, composeAuthRequest(t, http.MethodGet, "/api/compose/file?project=exclusive-proj", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != content {
+		t.Fatalf("conflict overwrote content: code = %d, body = %q", rec.Code, rec.Body.String())
+	}
+
+	for _, name := range []string{"", "../escape", "nested/name", " leading"} {
+		rec = httptest.NewRecorder()
+		engine.ServeHTTP(rec, composeAuthRequest(t, http.MethodPost, "/api/compose/create-exclusive",
+			map[string]any{"name": name, "content": "services: {}\n"}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid name %q code = %d, want 400; body = %s", name, rec.Code, rec.Body.String())
+		}
+	}
+}

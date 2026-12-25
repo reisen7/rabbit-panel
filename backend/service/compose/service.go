@@ -114,11 +114,21 @@ func (s *Service) FetchProjectStatusWithContext(ctx context.Context, name string
 	return buildComposeProject(name, grouped[effectiveName]), nil
 }
 
+// ErrProjectExists mirrors the repository sentinel for the compose HTTP layer.
+var ErrProjectExists = filerepo.ErrProjectExists
+
 // CreateProject 创建 Compose 项目
 func (s *Service) CreateProject(name, content string) error {
 	s.filesMu.Lock()
 	defer s.filesMu.Unlock()
 	return s.fileRepo.CreateComposeProject(name, content)
+}
+
+// CreateProjectExclusive creates a new project, failing if it already exists.
+func (s *Service) CreateProjectExclusive(name, content string) error {
+	s.filesMu.Lock()
+	defer s.filesMu.Unlock()
+	return s.fileRepo.CreateProjectExclusive(name, content)
 }
 
 // GetProjectFile 获取项目 Compose 文件

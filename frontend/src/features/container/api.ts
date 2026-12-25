@@ -61,10 +61,24 @@ export const containerApi = {
    * @param containerId Container ID
    * @param action Action to perform
    */
-  async action(containerId: string, action: 'start' | 'stop' | 'restart' | 'remove', nodeId = getTargetNodeId()): Promise<void> {
-    await request.post('/containers/action', { container_id: containerId, action }, {
+  async action(
+    containerId: string,
+    action: 'start' | 'stop' | 'restart' | 'remove',
+    nodeId = getTargetNodeId(),
+    options?: {
+      source?: 'single' | 'batch'
+      suppressErrorMessage?: boolean
+      signal?: AbortSignal
+    },
+  ): Promise<void> {
+    const payload: Record<string, string> = { container_id: containerId, action }
+    if (options?.source === 'batch') payload.source = 'batch'
+    const config: AxiosRequestConfig = {
       headers: { 'X-Target-Node': nodeId },
-    })
+    }
+    if (options?.suppressErrorMessage) config.suppressErrorMessage = true
+    if (options?.signal) config.signal = options.signal
+    await request.post('/containers/action', payload, config)
   },
 
   async prune(): Promise<ContainerPruneResult> {

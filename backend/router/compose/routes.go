@@ -20,6 +20,7 @@ func Register(api *gin.RouterGroup, svc *compose.Service) {
 	r := handlers{service: svc}
 	api.GET("/compose/list", r.handleComposeList)
 	api.POST("/compose/create", r.handleComposeCreate)
+	api.POST("/compose/create-exclusive", r.handleCreateComposeExclusive)
 	api.GET("/compose/file", r.handleComposeFile)
 	api.POST("/compose/file", r.handleComposeFile)
 	api.POST("/compose/action", r.handleComposeAction)
@@ -58,6 +59,35 @@ func (r *handlers) handleComposeCreate(c *gin.Context) {
 		return
 	}
 	respond.OK(c)
+}
+
+func (r *handlers) handleCreateComposeExclusive(c *gin.Context) {
+	var reqBody struct {
+		Name    string `json:"name"`
+		Content string `json:"content"`
+	}
+	if err := c.ShouldBindJSON(&reqBody); err != nil {
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
+		return
+	}
+	if err := filerepo.ValidateComposeProjectName(reqBody.Name); err != nil {
+		respond.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	err := r.service.CreateProjectExclusive(reqBody.Name, reqBody.Content)
+	if errors.Is(err, compose.ErrProjectExists) {
+		c.JSON(http.StatusConflict, gin.H{
+			"code":  "compose_project_exists",
+			"error": "Compose project already exists",
+		})
+		return
+	}
+	if err != nil {
+		respond.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "success", "created": true})
 }
 
 func (r *handlers) handleComposeFile(c *gin.Context) {

@@ -1,6 +1,7 @@
 package file
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,26 @@ import (
 
 	"rabbit-panel/internal/atomicfile"
 )
+
+// ErrProjectExists is returned when an exclusive project create finds the project directory already present.
+var ErrProjectExists = errors.New("compose project already exists")
+
+// writeNewComposeFile is replaceable in tests to exercise write-failure cleanup.
+var writeNewComposeFile = func(filePath, content string) error {
+	file, err := os.OpenFile(filePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := file.WriteString(content); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
 
 // ValidateComposeProjectName 校验 compose 项目名，防止路径穿越。
 // 项目名会成为 compose_projects 下的目录名，因此拒绝路径分隔符、
@@ -87,6 +108,37 @@ func (r *Store) CreateComposeProject(name, content string) error {
 		return err
 	}
 	return atomicfile.Write(filePath, []byte(content), 0644)
+}
+
+// CreateProjectExclusive creates a project directory only when it does not
+// already exist and writes docker-compose.yml exactly once with restricted permissions.
+func (r *Store) CreateProjectExclusive(name, content string) error {
+	if err := ValidateComposeProjectName(name); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(r.composeBaseDir, 0755); err != nil {
+		return err
+	}
+	dir := r.GetComposeProjectDir(name)
+	if err := os.Mkdir(dir, 0755); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return ErrProjectExists
+		}
+		return err
+	}
+
+	filePath := filepath.Join(dir, "docker-compose.yml")
+	if err := writeNewComposeFile(filePath, content); err != nil {
+		// Remove only artifacts from this call; never RemoveAll a pre-existing directory.
+		if fileErr := os.Remove(filePath); fileErr != nil && !errors.Is(fileErr, os.ErrNotExist) {
+			err = fmt.Errorf("%w；清理 Compose 文件失败: %v", err, fileErr)
+		}
+		if dirErr := os.Remove(dir); dirErr != nil {
+			err = fmt.Errorf("%w；清理项目目录失败: %v", err, dirErr)
+		}
+		return err
+	}
+	return nil
 }
 
 // GetComposeFile 获取 Compose 文件内容

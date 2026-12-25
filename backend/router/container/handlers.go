@@ -2,6 +2,7 @@ package container
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -31,6 +32,7 @@ func (r *handlers) handleContainerAction(c *gin.Context) {
 	var reqBody struct {
 		ContainerID string `json:"container_id"`
 		Action      string `json:"action"`
+		Source      string `json:"source"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
 		respond.Error(c, http.StatusBadRequest, "请求参数错误")
@@ -38,25 +40,42 @@ func (r *handlers) handleContainerAction(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
+	targetID := reqBody.ContainerID
+	if reqBody.Source == "batch" {
+		verifiedID, err := r.app.ContainerService.VerifyBatchActionTarget(ctx, reqBody.ContainerID, reqBody.Action)
+		if err != nil {
+			switch {
+			case errors.Is(err, containers.ErrPanelContainerProtected):
+				c.JSON(http.StatusConflict, gin.H{
+					"code":  "panel_container_protected",
+					"error": containers.ErrPanelContainerProtected.Error(),
+				})
+			case errors.Is(err, containers.ErrContainerIdentityMismatch):
+				c.JSON(http.StatusConflict, gin.H{
+					"code":  "container_identity_mismatch",
+					"error": containers.ErrContainerIdentityMismatch.Error(),
+				})
+			default:
+				respond.Error(c, http.StatusInternalServerError, err.Error())
+			}
+			return
+		}
+		targetID = verifiedID
+	}
+
 	var err error
 	switch reqBody.Action {
 	case "start":
-		err = r.app.ContainerService.StartContainer(ctx, reqBody.ContainerID)
+		err = r.app.ContainerService.StartContainer(ctx, targetID)
 	case "stop":
-		if r.app.NotifyService != nil {
-			r.app.NotifyService.MarkExpectedStop(reqBody.ContainerID)
-		}
-		err = r.app.ContainerService.StopContainer(ctx, reqBody.ContainerID)
+		r.markExpectedStop(targetID)
+		err = r.app.ContainerService.StopContainer(ctx, targetID)
 	case "restart":
-		if r.app.NotifyService != nil {
-			r.app.NotifyService.MarkExpectedStop(reqBody.ContainerID)
-		}
-		err = r.app.ContainerService.RestartContainer(ctx, reqBody.ContainerID)
+		r.markExpectedStop(targetID)
+		err = r.app.ContainerService.RestartContainer(ctx, targetID)
 	case "remove":
-		if r.app.NotifyService != nil {
-			r.app.NotifyService.MarkExpectedStop(reqBody.ContainerID)
-		}
-		err = r.app.ContainerService.RemoveContainer(ctx, reqBody.ContainerID, true)
+		r.markExpectedStop(targetID)
+		err = r.app.ContainerService.RemoveContainer(ctx, targetID, true)
 	default:
 		respond.Error(c, http.StatusBadRequest, "unknown action")
 		return
@@ -68,6 +87,16 @@ func (r *handlers) handleContainerAction(c *gin.Context) {
 	}
 
 	respond.OK(c)
+}
+
+func (r *handlers) markExpectedStop(containerRef string) {
+	if r.markExpectedStopFn != nil {
+		r.markExpectedStopFn(containerRef)
+		return
+	}
+	if r.app.NotifyService != nil {
+		r.app.NotifyService.MarkExpectedStop(containerRef)
+	}
 }
 
 func (r *handlers) handleContainersPrune(c *gin.Context) {
@@ -190,6 +219,7 @@ func (r *handlers) handleContainerInspect(c *gin.Context) {
 		"labels":          inspect.Config.Labels,
 		"logDriver":       inspect.HostConfig.LogConfig.Type,
 		"logOptions":      inspect.HostConfig.LogConfig.Config,
+		"exportDetails":   containers.BuildExportDetails(inspect),
 	})
 }
 

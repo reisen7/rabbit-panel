@@ -143,3 +143,45 @@ func TestComposeRevisionUpdatesOriginalYamlFile(t *testing.T) {
 		t.Fatalf("effective compose name=%s", name)
 	}
 }
+
+func TestCreateProjectExclusiveThroughServiceCreatesOnceAndPreservesExistingContent(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := filerepo.New()
+	if err := repo.EnsureComposeDir(); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(&countingDockerRepo{}, repo)
+
+	if ErrProjectExists != filerepo.ErrProjectExists {
+		t.Fatal("compose ErrProjectExists must mirror the repository sentinel")
+	}
+
+	if err := svc.CreateProject("legacy", "old"); err != nil {
+		t.Fatalf("legacy CreateProject: %v", err)
+	}
+	if err := svc.CreateProject("legacy", "ignored"); err != nil {
+		t.Fatalf("legacy idempotent CreateProject: %v", err)
+	}
+	if got, err := svc.GetProjectFile("legacy"); err != nil || got != "old" {
+		t.Fatalf("legacy CreateProject changed content: %q err=%v", got, err)
+	}
+	if err := svc.CreateProjectExclusive("legacy", "new"); !errors.Is(err, ErrProjectExists) {
+		t.Fatalf("exclusive on existing err=%v, want ErrProjectExists", err)
+	}
+	if got, err := svc.GetProjectFile("legacy"); err != nil || got != "old" {
+		t.Fatalf("exclusive overwrote existing content: %q err=%v", got, err)
+	}
+
+	if err := svc.CreateProjectExclusive("fresh", "fresh-content"); err != nil {
+		t.Fatalf("exclusive create: %v", err)
+	}
+	if got, err := svc.GetProjectFile("fresh"); err != nil || got != "fresh-content" {
+		t.Fatalf("exclusive content=%q err=%v", got, err)
+	}
+	if err := svc.CreateProjectExclusive("fresh", "second-content"); !errors.Is(err, ErrProjectExists) {
+		t.Fatalf("second exclusive err=%v, want ErrProjectExists", err)
+	}
+	if got, err := svc.GetProjectFile("fresh"); err != nil || got != "fresh-content" {
+		t.Fatalf("second exclusive overwrote content: %q err=%v", got, err)
+	}
+}

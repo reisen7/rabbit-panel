@@ -1,8 +1,13 @@
 package file
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -95,5 +100,206 @@ func TestSaveComposeFileResolvesExistingNamesAndDefaults(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(repo.GetComposeProjectDir("fresh"), "docker-compose.yml")); err != nil || string(data) != "new" {
 		t.Fatalf("default=%q %v", data, err)
+	}
+}
+
+func newExclusiveTestStore(t *testing.T) *Store {
+	t.Helper()
+	return &Store{composeBaseDir: filepath.Join(t.TempDir(), "compose_projects")}
+}
+
+const composeFileNamesAll = "docker-compose.yml,docker-compose.yaml,compose.yml,compose.yaml"
+
+func TestCreateProjectExclusiveCreatesProjectWithContent(t *testing.T) {
+	repo := newExclusiveTestStore(t)
+	const content = "services:\n  web:\n    image: nginx\n"
+
+	if err := repo.CreateProjectExclusive("demo", content); err != nil {
+		t.Fatalf("CreateProjectExclusive: %v", err)
+	}
+	dir := repo.GetComposeProjectDir("demo")
+	filePath := filepath.Join(dir, "docker-compose.yml")
+	data, err := os.ReadFile(filePath)
+	if err != nil || string(data) != content {
+		t.Fatalf("docker-compose.yml=%q err=%v", data, err)
+	}
+	info, err := os.Stat(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0600 {
+			t.Fatalf("file perm=%o, want 600", perm)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "docker-compose.yml" {
+		t.Fatalf("unexpected project entries: %v", entries)
+	}
+	if got, err := repo.GetComposeFile("demo"); err != nil || got != content {
+		t.Fatalf("GetComposeFile=%q err=%v", got, err)
+	}
+}
+
+func TestCreateProjectExclusiveRejectsExistingDirectoryWithoutOverwrite(t *testing.T) {
+	fileNames := strings.Split(composeFileNamesAll, ",")
+	for _, fileName := range fileNames {
+		t.Run(fileName, func(t *testing.T) {
+			repo := newExclusiveTestStore(t)
+			dir := repo.GetComposeProjectDir("existing")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(dir, fileName)
+			if err := os.WriteFile(target, []byte("old-"+fileName), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			err := repo.CreateProjectExclusive("existing", "new-content")
+			if !errors.Is(err, ErrProjectExists) {
+				t.Fatalf("err=%v, want ErrProjectExists", err)
+			}
+			data, readErr := os.ReadFile(target)
+			if readErr != nil || string(data) != "old-"+fileName {
+				t.Fatalf("existing %s overwritten: %q err=%v", fileName, data, readErr)
+			}
+			entries, readDirErr := os.ReadDir(dir)
+			if readDirErr != nil {
+				t.Fatal(readDirErr)
+			}
+			if len(entries) != 1 || entries[0].Name() != fileName {
+				t.Fatalf("unexpected files after rejected create: %v", entries)
+			}
+		})
+	}
+
+	t.Run("empty existing directory", func(t *testing.T) {
+		repo := newExclusiveTestStore(t)
+		dir := repo.GetComposeProjectDir("existing")
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.CreateProjectExclusive("existing", "new-content"); !errors.Is(err, ErrProjectExists) {
+			t.Fatalf("err=%v, want ErrProjectExists", err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("empty existing directory gained files: %v", entries)
+		}
+	})
+}
+
+func TestCreateProjectExclusiveRejectsInvalidNameWithoutCreatingBase(t *testing.T) {
+	repo := newExclusiveTestStore(t)
+	if err := repo.CreateProjectExclusive("../evil", "x"); err == nil {
+		t.Fatal("expected invalid name to be rejected")
+	}
+	if _, err := os.Stat(repo.composeBaseDir); !os.IsNotExist(err) {
+		t.Fatalf("invalid name created base dir: %v", err)
+	}
+}
+
+func TestCreateProjectExclusiveConcurrentCallsCreateExactlyOnce(t *testing.T) {
+	repo := newExclusiveTestStore(t)
+	const workers = 16
+
+	start := make(chan struct{})
+	errCh := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			errCh <- repo.CreateProjectExclusive("race", fmt.Sprintf("content-%d\n", i))
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+
+	success, exists := 0, 0
+	for err := range errCh {
+		switch {
+		case err == nil:
+			success++
+		case errors.Is(err, ErrProjectExists):
+			exists++
+		default:
+			t.Fatalf("unexpected concurrent error: %v", err)
+		}
+	}
+	if success != 1 || exists != workers-1 {
+		t.Fatalf("success=%d exists=%d, want 1/%d", success, exists, workers-1)
+	}
+	content, err := repo.GetComposeFile("race")
+	if err != nil || !strings.HasPrefix(content, "content-") {
+		t.Fatalf("winner content=%q err=%v", content, err)
+	}
+	entries, err := os.ReadDir(repo.GetComposeProjectDir("race"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "docker-compose.yml" {
+		t.Fatalf("unexpected concurrent entries: %v", entries)
+	}
+}
+
+func TestCreateProjectExclusiveWriteFailureCleansCreatedArtifacts(t *testing.T) {
+	original := writeNewComposeFile
+	t.Cleanup(func() { writeNewComposeFile = original })
+	writeErr := errors.New("disk full")
+	writeNewComposeFile = func(filePath, content string) error {
+		if err := os.WriteFile(filePath, []byte("partial"), 0600); err != nil {
+			return err
+		}
+		return writeErr
+	}
+
+	repo := newExclusiveTestStore(t)
+	err := repo.CreateProjectExclusive("broken", "content")
+	if !errors.Is(err, writeErr) {
+		t.Fatalf("err=%v, want wrapped write failure", err)
+	}
+	if _, statErr := os.Stat(repo.GetComposeProjectDir("broken")); !os.IsNotExist(statErr) {
+		t.Fatalf("created directory not cleaned up: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(repo.GetComposeProjectDir("broken"), "docker-compose.yml")); !os.IsNotExist(statErr) {
+		t.Fatalf("partial compose file survived cleanup: %v", statErr)
+	}
+}
+
+func TestCreateProjectExclusiveWriteFailureNeverRemovesForeignContent(t *testing.T) {
+	original := writeNewComposeFile
+	t.Cleanup(func() { writeNewComposeFile = original })
+	writeErr := errors.New("disk full")
+	writeNewComposeFile = func(filePath, content string) error {
+		if err := os.WriteFile(filePath, []byte("partial"), 0600); err != nil {
+			return err
+		}
+		dir := filepath.Dir(filePath)
+		if err := os.WriteFile(filepath.Join(dir, "keep.txt"), []byte("foreign"), 0644); err != nil {
+			return err
+		}
+		return writeErr
+	}
+
+	repo := newExclusiveTestStore(t)
+	err := repo.CreateProjectExclusive("partial-failure", "content")
+	if !errors.Is(err, writeErr) {
+		t.Fatalf("err=%v, want wrapped write failure", err)
+	}
+	dir := repo.GetComposeProjectDir("partial-failure")
+	if data, readErr := os.ReadFile(filepath.Join(dir, "keep.txt")); readErr != nil || string(data) != "foreign" {
+		t.Fatalf("foreign content removed: %q err=%v", data, readErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "docker-compose.yml")); !os.IsNotExist(statErr) {
+		t.Fatalf("partial compose file survived cleanup: %v", statErr)
 	}
 }

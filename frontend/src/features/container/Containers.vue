@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isAxiosError } from 'axios'
 import { ref, onMounted, watch, computed, onUnmounted } from 'vue'
 import { Plus, RefreshCw, Search, Monitor, Trash2, Loader2, TriangleAlert } from 'lucide-vue-next'
 import { useContainerStore, type ContainerState, type SortField, type ContainerAction } from './store'
@@ -9,12 +10,28 @@ import { reportPruneError } from '@/features/node/pruneError'
 import { useConfirm } from '@/composables/useConfirm'
 import { getTargetNodeId } from '@/features/node/targetNode'
 import { useNodesStore } from '@/features/node/store'
+import { handleUnauthorized } from '@/utils/request'
 import { useVisibleContainerStats } from './useVisibleContainerStats'
 import { useContainerLocation } from './useContainerLocation'
+import { useContainerSelection } from './useContainerSelection'
+import { containerApi } from './api'
+import {
+  isActionEligible,
+  runWithConcurrency,
+  summarizeBatchReport,
+  summarizeTargetNodes,
+  type BatchAction,
+  type BatchItemResult,
+  type BatchReport,
+  type BatchTarget,
+} from './batch'
 import type { ContainerDialogAction } from './location'
 import { containerRowKey, type ContainerRow } from './overview'
 import { formatBytes } from '@/utils/format'
 import ContainerActions from './components/ContainerActions.vue'
+import ContainerBatchBar from './components/ContainerBatchBar.vue'
+import ContainerBatchResults from './components/ContainerBatchResults.vue'
+import ContainerExportDialog from './components/ContainerExportDialog.vue'
 import CreateContainerDialog from './components/CreateContainerDialog.vue'
 import DockerRunDialog from './components/DockerRunDialog.vue'
 import ContainerLogsDialog from './components/ContainerLogsDialog.vue'
@@ -27,6 +44,7 @@ import LoadingOverlay from '@/components/common/LoadingOverlay.vue'
 import SortableTableHead from '@/components/common/SortableTableHead.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import {
   Select,
@@ -73,6 +91,7 @@ function hasMemoryStats(containerId: string): boolean {
 
 const windowWidth = ref(window.innerWidth)
 const isMobile = computed(() => windowWidth.value < 768)
+const isCompactTable = computed(() => windowWidth.value < 1440)
 
 function handleResize() {
   windowWidth.value = window.innerWidth
@@ -98,15 +117,32 @@ const showLogsDialog = ref(false)
 const showTerminalDialog = ref(false)
 const showFilesDialog = ref(false)
 const showConfigDialog = ref(false)
+const showExportDialog = ref(false)
+const showBatchResults = ref(false)
+const lastBatchReport = ref<BatchReport | null>(null)
 
 const selectedContainer = ref<ContainerRow>()
 const selectedContainerId = computed(() => selectedContainer.value?.id ?? '')
 const selectedContainerName = computed(() => selectedContainer.value?.name ?? '')
 const selectedNodeId = computed(() => selectedContainer.value?.nodeId ?? '')
-const selectedNodeName = computed(() => selectedContainer.value?.nodeName ?? '')
-const dialogs = { logs: showLogsDialog, terminal: showTerminalDialog, files: showFilesDialog, config: showConfigDialog }
+const selectedNodeName = computed(() => {
+  const row = selectedContainer.value
+  if (!row) return ''
+  if (row.nodeName) return row.nodeName
+  if (!row.nodeId) return t('node.master')
+  return nodes.getNodeById(row.nodeId)?.name || row.nodeId
+})
+const dialogs = {
+  logs: showLogsDialog,
+  terminal: showTerminalDialog,
+  files: showFilesDialog,
+  config: showConfigDialog,
+  export: showExportDialog,
+}
 
-function openRowDialog(action: ContainerDialogAction, row: ContainerRow) {
+type LocalRowDialogAction = ContainerDialogAction | 'export'
+
+function openRowDialog(action: LocalRowDialogAction, row: ContainerRow) {
   for (const dialog of Object.values(dialogs)) dialog.value = false
   selectedContainer.value = row
   dialogs[action].value = true
@@ -114,6 +150,238 @@ function openRowDialog(action: ContainerDialogAction, row: ContainerRow) {
 
 const { highlighted } = useContainerLocation(openRowDialog)
 const rowKey = (row: ContainerRow) => containerRowKey(row.nodeId, row.id)
+
+const selection = useContainerSelection(
+  computed(() => containerStore.displayRows),
+  computed(() => containerStore.paginatedContainers),
+)
+
+let batchSeq = 0
+
+function resolveRowNodeName(row: Pick<ContainerRow, 'nodeId' | 'nodeName'>): string {
+  if (row.nodeName) return row.nodeName
+  if (!row.nodeId) return t('node.master')
+  return nodes.getNodeById(row.nodeId)?.name || row.nodeId
+}
+
+const selectedNodeSummaries = computed(() =>
+  summarizeTargetNodes(
+    selection.selectedRows.value.map((row) => ({
+      nodeId: row.nodeId,
+      nodeName: resolveRowNodeName(row),
+    })),
+  ),
+)
+
+const unavailableOverviewNodeIds = computed(() => {
+  if (!containerStore.allNodes) return new Set<string>()
+  const masterId = containerStore.overviewNodes.find((n) => n.mode === 'master')?.node_id
+  const bad = new Set<string>()
+  for (const node of containerStore.overviewWarnings) {
+    bad.add(node.node_id === masterId ? '' : node.node_id)
+  }
+  return bad
+})
+
+function isInspectUnauthorized(error: unknown): boolean {
+  if (isAxiosError(error)) return error.response?.status === 401
+  return (error as { status?: number })?.status === 401
+}
+
+function batchActionLabel(action: BatchAction): string {
+  switch (action) {
+    case 'start':
+      return t('container.start')
+    case 'stop':
+      return t('container.stop')
+    case 'restart':
+      return t('container.restart')
+    case 'remove':
+      return t('common.delete')
+  }
+}
+
+async function handleBatchAction(action: BatchAction) {
+  if (containerStore.isBatchBusy || selection.selectedCount.value === 0) return
+  const runSeq = ++batchSeq
+  const startAllNodes = containerStore.allNodes
+  const startNodeId = getTargetNodeId()
+  const snapshot = [...selection.selectedRows.value]
+
+  containerStore.setBatchPhase('checking', action)
+
+  const preSkipped: BatchItemResult[] = []
+  const candidates: BatchTarget[] = []
+  const unavailableNodes = unavailableOverviewNodeIds.value
+
+  for (const row of snapshot) {
+    const target: BatchTarget = {
+      key: containerRowKey(row.nodeId, row.id),
+      rowId: row.id,
+      fullId: row.id,
+      name: row.name,
+      nodeId: row.nodeId,
+      nodeName: resolveRowNodeName(row),
+      state: row.state,
+    }
+    if (unavailableNodes.has(row.nodeId)) {
+      preSkipped.push({ target, status: 'skipped', reason: 'unavailable' })
+      continue
+    }
+    if (!isActionEligible(row.state, action)) {
+      preSkipped.push({ target, status: 'skipped', reason: 'notApplicable' })
+      continue
+    }
+    if (containerStore.getContainerAction(row.id, row.nodeId) !== undefined) {
+      preSkipped.push({ target, status: 'skipped', reason: 'busy' })
+      continue
+    }
+    candidates.push(target)
+  }
+
+  let executable: BatchTarget[] = []
+  const destructive = action !== 'start'
+
+  if (destructive && candidates.length > 0) {
+    let unauthorized = false
+    const controller = new AbortController()
+    const inspected = await runWithConcurrency(
+      candidates,
+      4,
+      async (target): Promise<
+        | { ok: true; target: BatchTarget }
+        | { ok: false; result: BatchItemResult }
+      > => {
+        try {
+          const config = await containerApi.inspect(target.rowId, target.nodeId, {
+            signal: controller.signal,
+            timeout: 5000,
+            suppressErrorMessage: true,
+          })
+          if (config.isSelf === true) {
+            return { ok: false, result: { target, status: 'skipped', reason: 'protected' } }
+          }
+          if (typeof config.isSelf !== 'boolean') {
+            return { ok: false, result: { target, status: 'skipped', reason: 'unavailable' } }
+          }
+          if (!config.fullId || !config.fullId.startsWith(target.rowId)) {
+            return { ok: false, result: { target, status: 'skipped', reason: 'identityChanged' } }
+          }
+          return { ok: true, target: { ...target, fullId: config.fullId } }
+        } catch (error) {
+          if (isInspectUnauthorized(error)) {
+            if (!unauthorized) {
+              unauthorized = true
+              controller.abort()
+              handleUnauthorized()
+            }
+            return { ok: false, result: { target, status: 'skipped', reason: 'unauthorized' } }
+          }
+          const msg = isAxiosError<{ error?: string }>(error)
+            ? (error.response?.data?.error || error.message)
+            : (error instanceof Error ? error.message : t('container.batch.nodeUnavailable'))
+          return { ok: false, result: { target, status: 'failed', reason: String(msg).slice(0, 240) } }
+        }
+      },
+      () => unauthorized,
+    )
+
+    if (unauthorized || runSeq !== batchSeq) {
+      containerStore.setBatchPhase('idle', null)
+      return
+    }
+
+    for (const item of inspected) {
+      if (!item) continue
+      if (item.ok) executable.push(item.target)
+      else preSkipped.push(item.result)
+    }
+  } else {
+    executable = candidates
+  }
+
+  if (runSeq !== batchSeq || containerStore.allNodes !== startAllNodes || (!startAllNodes && getTargetNodeId() !== startNodeId)) {
+    containerStore.setBatchPhase('idle', null)
+    return
+  }
+
+  if (executable.length === 0) {
+    lastBatchReport.value = summarizeBatchReport(action, preSkipped)
+    toast.warning(t('container.batch.noEligible'))
+    containerStore.setBatchPhase('idle', null)
+    return
+  }
+
+  const nodeSummaryText = summarizeTargetNodes(executable)
+    .map((n) => `${n.displayName}: ${n.count}`)
+    .join(' / ')
+  const hasRunningRemove = action === 'remove' && executable.some((item) => item.state === 'running')
+  const baseConfirmKey =
+    action === 'start'
+      ? 'container.batch.confirmStart'
+      : action === 'stop'
+        ? 'container.batch.confirmStop'
+        : action === 'restart'
+          ? 'container.batch.confirmRestart'
+          : hasRunningRemove
+            ? 'container.batch.confirmDeleteRunning'
+            : 'container.batch.confirmDelete'
+
+  const lines = [
+    t(baseConfirmKey, { count: executable.length }),
+    nodeSummaryText,
+  ]
+  if (preSkipped.length > 0) {
+    lines.push(t('container.batch.confirmExcluded', { count: preSkipped.length }))
+  }
+
+  containerStore.setBatchPhase('confirming', action)
+  const confirmed = await confirm({
+    title: t('common.confirm'),
+    description: lines.join('\n'),
+    confirmText: t('common.confirm'),
+    cancelText: t('common.cancel'),
+    destructive,
+  })
+
+  if (!confirmed || runSeq !== batchSeq || containerStore.allNodes !== startAllNodes || (!startAllNodes && getTargetNodeId() !== startNodeId)) {
+    containerStore.setBatchPhase('idle', null)
+    return
+  }
+
+  const outcome = await containerStore.performBatchAction(action, executable, preSkipped)
+  if (outcome.unauthorized) return
+
+  lastBatchReport.value = outcome.report
+  if (runSeq === batchSeq) {
+    selection.removeKeys(outcome.report.succeededKeys)
+  }
+
+  const hasIssues = outcome.report.failed > 0 || outcome.report.unconfirmed > 0 || outcome.report.skipped > 0
+  if (!hasIssues) {
+    toast.success(
+      t('container.batch.summarySuccess', {
+        action: batchActionLabel(action),
+        count: outcome.report.succeeded,
+      }),
+    )
+  } else {
+    toast.warning(
+      t('container.batch.summaryPartial', {
+        total: outcome.report.total,
+        succeeded: outcome.report.succeeded,
+        failed: outcome.report.failed + outcome.report.unconfirmed,
+        skipped: outcome.report.skipped,
+      }),
+    )
+    if (outcome.report.failed > 0 || outcome.report.unconfirmed > 0) {
+      showBatchResults.value = true
+    }
+  }
+  if (outcome.refreshFailed) {
+    toast.warning(t('container.batch.refreshFailed'))
+  }
+}
 
 watch(() => containerStore.statusFilter, (val) => { statusFilterValue.value = val })
 watch(() => containerStore.currentPage, (val) => { currentPageValue.value = val })
@@ -246,10 +514,39 @@ watch(
 )
 
 watch(getTargetNodeId, () => {
+  batchSeq++
+  selection.clearSelection()
   if (!containerStore.allNodes) {
     for (const dialog of Object.values(dialogs)) dialog.value = false
   }
 })
+
+watch(() => containerStore.allNodes, () => {
+  batchSeq++
+  selection.clearSelection()
+})
+
+watch(
+  [
+    () => containerStore.searchQuery,
+    () => containerStore.statusFilter,
+    () => containerStore.nodeFilter,
+    () => containerStore.imageFilter,
+  ],
+  () => {
+    selection.clearSelection()
+  },
+)
+
+watch(
+  () => containerStore.displayRows,
+  (rows) => {
+    if (containerStore.displayLoading) return
+    if (!containerStore.allNodes && containerStore.error) return
+    if (containerStore.allNodes && containerStore.overviewFailed) return
+    selection.pruneToRows(rows)
+  },
+)
 
 onMounted(() => {
   if (containerCreateStore.restorePending) {
@@ -348,18 +645,40 @@ onMounted(() => {
       <ContainerOverviewFilters v-if="containerStore.allNodes" />
     </div>
 
+    <ContainerBatchBar
+      :selected-count="selection.selectedCount.value"
+      :node-summaries="selectedNodeSummaries"
+      :phase="containerStore.batchPhase"
+      :active-action="containerStore.batchAction"
+      :progress="containerStore.batchProgress"
+      :has-details="lastBatchReport !== null"
+      @action="handleBatchAction"
+      @clear="selection.clearSelection()"
+      @open-details="showBatchResults = true"
+    />
+
     <!-- Container table -->
     <div class="relative rounded-lg border bg-card shadow-2xs overflow-hidden">
       <LoadingOverlay :loading="containerStore.displayLoading && containerStore.paginatedContainers.length === 0" />
-      <Table :class="{ 'table-fixed': containerStore.allNodes }">
+      <Table :class="{ 'table-fixed': containerStore.allNodes || isCompactTable }">
         <TableHeader>
           <TableRow>
+            <TableHead class="w-9 px-2 text-center">
+              <Checkbox
+                :model-value="selection.pageSelectionState.value"
+                :disabled="containerStore.paginatedContainers.length === 0 || containerStore.isBatchBusy"
+                :aria-label="t('container.batch.selectPage')"
+                data-testid="select-page-checkbox"
+                @update:model-value="(val) => selection.togglePage(val === true)"
+              />
+            </TableHead>
             <SortableTableHead
               v-if="!containerStore.allNodes"
               prop="id"
               :sort-field="containerStore.sortField"
               :sort-order="containerStore.sortOrder"
               class="max-[991px]:hidden"
+              :class="{ 'w-[100px]': isCompactTable }"
               @sort="handleSortChange"
             >
               ID
@@ -372,13 +691,13 @@ onMounted(() => {
             >
               {{ t('common.name') }}
             </SortableTableHead>
-            <TableHead v-if="containerStore.allNodes" class="w-1/4 md:w-[15%] overflow-hidden text-ellipsis">{{ t('container.nodeColumn') }}</TableHead>
+            <TableHead v-if="containerStore.allNodes" class="w-1/4 md:w-[14%] overflow-hidden text-ellipsis">{{ t('container.nodeColumn') }}</TableHead>
             <SortableTableHead
               prop="image"
               :sort-field="containerStore.sortField"
               :sort-order="containerStore.sortOrder"
               class="max-[767px]:hidden"
-              :class="{ 'md:w-1/5': containerStore.allNodes }"
+              :class="containerStore.allNodes ? 'md:w-[19%]' : isCompactTable ? 'w-[160px]' : ''"
               @sort="handleSortChange"
             >
               {{ t('container.image') }}
@@ -387,14 +706,14 @@ onMounted(() => {
               prop="state"
               :sort-field="containerStore.sortField"
               :sort-order="containerStore.sortOrder"
-              :class="{ 'w-[23%] md:w-[13%] max-md:[&_svg]:hidden': containerStore.allNodes }"
+              :class="containerStore.allNodes ? 'w-[22%] md:w-[12%] max-md:[&_svg]:hidden' : isCompactTable ? 'w-[104px]' : ''"
               @sort="handleSortChange"
             >
               {{ t('common.status') }}
             </SortableTableHead>
-            <TableHead v-if="!containerStore.allNodes" class="max-[991px]:hidden">{{ t('container.ports') }}</TableHead>
-            <TableHead class="max-[1199px]:hidden" :class="{ 'w-[8%]': containerStore.allNodes }">CPU</TableHead>
-            <TableHead class="max-[1199px]:hidden" :class="{ 'w-[13%]': containerStore.allNodes }">{{ t('system.memory') }}</TableHead>
+            <TableHead v-if="!containerStore.allNodes" class="max-[991px]:hidden" :class="{ 'w-[96px]': isCompactTable }">{{ t('container.ports') }}</TableHead>
+            <TableHead class="max-[1199px]:hidden" :class="containerStore.allNodes ? 'w-[8%]' : isCompactTable ? 'w-[68px]' : ''">CPU</TableHead>
+            <TableHead class="max-[1199px]:hidden" :class="containerStore.allNodes ? 'w-[13%]' : isCompactTable ? 'w-[120px]' : ''">{{ t('system.memory') }}</TableHead>
             <SortableTableHead
               v-if="!containerStore.allNodes"
               prop="created"
@@ -405,26 +724,36 @@ onMounted(() => {
             >
               {{ t('common.time') }}
             </SortableTableHead>
-            <TableHead class="text-center" :class="{ 'w-12 md:w-28': containerStore.allNodes }">
+            <TableHead class="text-center" :class="containerStore.allNodes ? 'w-12 md:w-28' : isCompactTable ? 'w-[104px]' : ''">
               <span :class="{ 'max-md:sr-only': containerStore.allNodes }">{{ t('common.actions') }}</span>
             </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           <TableRow v-if="containerStore.paginatedContainers.length === 0">
-            <TableCell :colspan="containerStore.allNodes ? 7 : 9" class="h-24 text-center text-muted-foreground">
+            <TableCell :colspan="containerStore.allNodes ? 8 : 10" class="h-24 text-center text-muted-foreground">
               <span v-if="!containerStore.displayLoading">{{ t('common.none') }}</span>
             </TableCell>
           </TableRow>
           <TableRow v-for="row in containerStore.paginatedContainers" :key="rowKey(row)" :id="`container-row-${rowKey(row)}`"
+            :data-state="selection.isSelected(row) ? 'selected' : undefined"
             :class="{ 'bg-primary/10 ring-1 ring-inset ring-primary/50': highlighted === rowKey(row) }">
+            <TableCell class="px-2 text-center">
+              <Checkbox
+                :model-value="selection.isSelected(row)"
+                :disabled="containerStore.isBatchBusy"
+                :aria-label="t('container.batch.selectRow', { name: row.name })"
+                :data-testid="`select-row-${row.id}`"
+                @update:model-value="(val) => selection.setRowSelected(row, val === true)"
+              />
+            </TableCell>
             <TableCell v-if="!containerStore.allNodes" class="max-[991px]:hidden">
-              <span class="inline-block truncate align-bottom font-mono text-xs max-w-[88px] 2xl:max-w-[110px] text-muted-foreground" :title="row.id">
+              <span class="block truncate font-mono text-xs text-muted-foreground" :class="{ 'inline-block align-bottom max-w-[88px] 2xl:max-w-[110px]': !isCompactTable }" :title="row.id">
                 {{ row.id }}
               </span>
             </TableCell>
             <TableCell>
-              <span class="truncate font-medium" :class="containerStore.allNodes ? 'block' : 'inline-block align-bottom max-w-[120px] 2xl:max-w-[160px]'" :title="row.name">
+              <span class="truncate font-medium" :class="containerStore.allNodes || isCompactTable ? 'block' : 'inline-block align-bottom max-w-[120px] 2xl:max-w-[160px]'" :title="row.name">
                 {{ row.name }}
               </span>
             </TableCell>
@@ -432,18 +761,18 @@ onMounted(() => {
               <span class="block truncate text-xs" :title="row.nodeName">{{ row.nodeName }}</span>
             </TableCell>
             <TableCell class="max-[767px]:hidden">
-              <span class="truncate font-mono text-xs" :class="containerStore.allNodes ? 'block' : 'inline-block align-bottom max-w-[136px] 2xl:max-w-[240px]'" :title="row.image">
+              <span class="truncate font-mono text-xs" :class="containerStore.allNodes || isCompactTable ? 'block' : 'inline-block align-bottom max-w-[136px] 2xl:max-w-[240px]'" :title="row.image">
                 {{ row.image }}
               </span>
             </TableCell>
             <TableCell>
               <Badge :variant="getStateTagType(row.state)" :title="getStateLabel(row.state)"
-                :class="{ 'max-w-full [&>span]:truncate max-md:px-1': containerStore.allNodes }">
+                :class="{ 'max-w-full [&>span]:truncate max-md:px-1': containerStore.allNodes || isCompactTable }">
                 <span>{{ getStateLabel(row.state) }}</span>
               </Badge>
             </TableCell>
             <TableCell v-if="!containerStore.allNodes" class="max-[991px]:hidden">
-              <span class="inline-block truncate align-bottom font-mono text-xs max-w-20 2xl:max-w-[190px]" :title="row.ports">
+              <span class="truncate font-mono text-xs" :class="isCompactTable ? 'block' : 'inline-block align-bottom max-w-20 2xl:max-w-[190px]'" :title="row.ports">
                 {{ row.ports || '-' }}
               </span>
             </TableCell>
@@ -477,13 +806,14 @@ onMounted(() => {
                 :container="row"
                 :node-id="row.nodeId"
                 :node-name="row.nodeName"
-                :compact="isMobile || containerStore.allNodes"
+                :compact="isMobile || containerStore.allNodes || isCompactTable"
                 :icon-only="isMobile && containerStore.allNodes"
                 @action="(_, action) => handleContainerAction(row, action)"
                 @logs="openRowDialog('logs', row)"
                 @terminal="openRowDialog('terminal', row)"
                 @files="openRowDialog('files', row)"
                 @config="openRowDialog('config', row)"
+                @export="openRowDialog('export', row)"
               />
             </TableCell>
           </TableRow>
@@ -532,6 +862,17 @@ onMounted(() => {
       :node-id="selectedNodeId"
       :node-name="selectedNodeName"
       @updated="handleContainerCreated"
+    />
+    <ContainerExportDialog
+      v-model:visible="showExportDialog"
+      :container-id="selectedContainerId"
+      :container-name="selectedContainerName"
+      :node-id="selectedNodeId"
+      :node-name="selectedNodeName"
+    />
+    <ContainerBatchResults
+      v-model:visible="showBatchResults"
+      :report="lastBatchReport"
     />
   </div>
 </template>

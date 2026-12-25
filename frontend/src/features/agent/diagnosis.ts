@@ -1,6 +1,7 @@
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { stripAnsi } from '@/utils/logHighlight'
+import { isSensitiveKey } from '@/shared/sensitiveKeys'
 import { classifyLogLevel, stripDockerTimestamp } from '@/features/container/logs'
 import type { ContainerConfig } from '@/features/container/types'
 import type { NotifyAlertRecord } from '@/features/notify/api'
@@ -48,20 +49,6 @@ export const DIAGNOSIS_LOG_CHAR_LIMIT = 8000
 export const DIAGNOSIS_PROMPT_CHAR_LIMIT = 12000
 
 const REDACTED_TOKEN = '[REDACTED]'
-
-const SENSITIVE_KEY_SEGMENTS = new Set([
-  'password', 'passwd', 'pwd', 'pass', 'token', 'secret', 'apikey', 'privatekey',
-  'key', 'auth', 'authorization', 'cookie', 'credential', 'dsn', 'session', 'sessionid',
-])
-
-function isSensitiveKey(key: string): boolean {
-  return key
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
-    .toLowerCase()
-    .split(/[_.-]/)
-    .some((segment) => SENSITIVE_KEY_SEGMENTS.has(segment))
-}
 
 function isAsciiLetterCode(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)

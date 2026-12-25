@@ -153,16 +153,21 @@ func ConfigRevision(original types.ContainerJSON) string {
 }
 
 func IsPanel(original types.ContainerJSON) bool {
+	if original.ContainerJSONBase == nil {
+		return false
+	}
 	host, _ := os.Hostname()
 	if len(host) >= 12 && strings.HasPrefix(original.ID, host) || original.Name == "/rabbit-panel" {
 		return true
 	}
-	image, _, _ := strings.Cut(original.Config.Image, "@")
-	if idx := strings.LastIndex(image, ":"); idx > strings.LastIndex(image, "/") {
-		image = image[:idx]
-	}
-	if image == "reisen7/rabbit-panel" || strings.HasSuffix(image, "/reisen7/rabbit-panel") || image != "" && image == os.Getenv("RABBIT_IMAGE") {
-		return true
+	if original.Config != nil {
+		image, _, _ := strings.Cut(original.Config.Image, "@")
+		if idx := strings.LastIndex(image, ":"); idx > strings.LastIndex(image, "/") {
+			image = image[:idx]
+		}
+		if image == "reisen7/rabbit-panel" || strings.HasSuffix(image, "/reisen7/rabbit-panel") || image != "" && image == os.Getenv("RABBIT_IMAGE") {
+			return true
+		}
 	}
 	// Docker bind mounts for /etc/hostname also identify containers with a custom hostname.
 	if len(original.ID) == 64 {

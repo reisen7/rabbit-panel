@@ -14,6 +14,7 @@ type Repository interface {
 	GetComposeProjectDir(name string) string
 	ComposeProjectExists(name string) bool
 	CreateComposeProject(name, content string) error
+	CreateProjectExclusive(name, content string) error
 	GetComposeFile(name string) (string, error)
 	SaveComposeFile(name, content string) error
 	DeleteComposeProject(name string) error

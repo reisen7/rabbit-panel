@@ -6,7 +6,10 @@ import (
 	"rabbit-panel/config"
 )
 
-type handlers struct{ app *config.App }
+type handlers struct {
+	app                *config.App
+	markExpectedStopFn func(string)
+}
 
 func RegisterRead(api *gin.RouterGroup, app *config.App) {
 	r := handlers{app: app}
