@@ -56,6 +56,7 @@ type App struct {
 	// Repositories
 	DockerRepo dockerrepo.Repository
 	SQLiteRepo *sqlite.Store
+	AuditRepo  sqlite.IAuditLogRepository
 	FileRepo   filerepo.Repository
 	CacheRepo  cacherepo.Repository
 
@@ -160,6 +161,7 @@ func NewApp(buildInfo update.BuildInfo) (*App, error) {
 		return nil, err
 	}
 	app.SQLiteRepo = sqliteRepo
+	app.AuditRepo = sqliteRepo
 
 	// 首次启动引导：创建初始管理员（随机密码，日志可见 + secrets.env 备份）。
 	// Worker 只暴露节点内部 API，面板登录在 Master 上，不建本地用户，

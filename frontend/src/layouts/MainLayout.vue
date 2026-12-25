@@ -8,6 +8,7 @@ import {
   CalendarClock,
   ChevronsLeft,
   ChevronsRight,
+  ClipboardList,
   Cpu,
   HardDrive,
   Image as ImageIcon,
@@ -40,6 +41,7 @@ import { useUpdateStore } from '@/features/update/store'
 import SystemMonitor from '@/features/dashboard/components/SystemMonitor.vue'
 import ChangePasswordDialog from '@/features/auth/components/ChangePasswordDialog.vue'
 import SettingsDialog from '@/layouts/components/SettingsDialog.vue'
+import AuditLogDialog from '@/features/audit/components/AuditLogDialog.vue'
 import AgentChatFloat from '@/features/agent/components/AgentChatFloat.vue'
 import ImageSearchFloat from '@/features/image/components/ImageSearchFloat.vue'
 import UpdateDialog from '@/features/update/components/UpdateDialog.vue'
@@ -97,6 +99,7 @@ const isCollapse = ref(false)
 const drawerVisible = ref(false)
 const showPasswordDialog = ref(false)
 const showSettingsDialog = ref(false)
+const showAuditDialog = ref(false)
 const isUpdating = computed(() => ['running', 'applying'].includes(updateStore.taskStatus?.status ?? ''))
 const updateProgressText = computed(() => {
   if (!isUpdating.value) return ''
@@ -394,6 +397,10 @@ onUnmounted(() => {
                 <Settings />
                 {{ t('settings.pageSettings') }}
               </Button>
+              <Button variant="ghost" size="sm" class="justify-start" @click="drawerVisible = false; showAuditDialog = true">
+                <ClipboardList />
+                {{ t('audit.title') }}
+              </Button>
               <Button variant="ghost" size="sm" class="justify-start" @click="handleOpenUpdate">
                 <Bell />
                 {{ t('update.title') }}
@@ -536,6 +543,10 @@ onUnmounted(() => {
                   <Settings />
                   {{ t('settings.pageSettings') }}
                 </DropdownMenuItem>
+                <DropdownMenuItem @click="showAuditDialog = true">
+                  <ClipboardList />
+                  {{ t('audit.title') }}
+                </DropdownMenuItem>
                 <DropdownMenuItem @click="handleChangePassword">
                   <KeyRound />
                   {{ t('header.changePassword') }}
@@ -559,6 +570,7 @@ onUnmounted(() => {
 
   <ChangePasswordDialog v-model="showPasswordDialog" />
   <SettingsDialog v-model="showSettingsDialog" />
+  <AuditLogDialog v-model="showAuditDialog" />
   <UpdateDialog v-model="updateStore.dialogOpen" />
   <AgentChatFloat />
   <ImageSearchFloat />

@@ -28,6 +28,7 @@ type Service struct {
 	recreationProbeInterval     time.Duration
 	recreatingMu                sync.Mutex
 	recreatingIDs               map[string]struct{}
+	topCache                    topStatsCache
 }
 
 // New 创建容器服务

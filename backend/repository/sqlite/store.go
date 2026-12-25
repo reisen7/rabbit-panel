@@ -193,6 +193,10 @@ func (r *Store) initTables() error {
 		return fmt.Errorf("创建告警历史索引失败: %w", err)
 	}
 
+	if err := r.initAuditLogs(); err != nil {
+		return err
+	}
+
 	return r.initSchedules()
 }
 

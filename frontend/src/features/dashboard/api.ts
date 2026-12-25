@@ -1,7 +1,100 @@
 import { isAxiosError } from 'axios'
 import request, { handleUnauthorized } from '@/utils/request'
-import { targetNodeHeaders } from '@/features/node/targetNode'
+import { getTargetNodeId, targetNodeHeaders } from '@/features/node/targetNode'
 import type { SystemStats } from './types'
+
+export interface TopContainerStat {
+  id: string
+  name: string
+  image: string
+  cpu_percent: number
+  memory_usage: number
+  memory_limit: number
+  memory_percent: number
+  has_memory_limit: boolean
+}
+
+export interface TopContainersResponse {
+  items: TopContainerStat[]
+  total_running: number
+  sampled_at: string
+}
+
+export interface HealthAuditFinding {
+  id: string
+  rule: string
+  severity: 'high' | 'medium' | 'low'
+  resource_type: 'container' | 'image' | 'volume'
+  target_id: string
+  target_name: string
+  detail: string
+  meta?: string
+}
+
+export interface HealthAuditResponse {
+  score: number
+  summary: {
+    high: number
+    medium: number
+    low: number
+    total: number
+  }
+  findings: HealthAuditFinding[]
+  scanned_containers: number
+  scanned_at: string
+}
+
+export type TopMetric = 'cpu' | 'memory'
+
+export function sortTopContainers(
+  items: readonly TopContainerStat[],
+  metric: TopMetric,
+  limit = 5,
+): TopContainerStat[] {
+  const sorted = [...items].sort((a, b) => {
+    if (metric === 'memory') {
+      if (b.memory_usage !== a.memory_usage) return b.memory_usage - a.memory_usage
+      if (b.cpu_percent !== a.cpu_percent) return b.cpu_percent - a.cpu_percent
+    } else {
+      if (b.cpu_percent !== a.cpu_percent) return b.cpu_percent - a.cpu_percent
+      if (b.memory_usage !== a.memory_usage) return b.memory_usage - a.memory_usage
+    }
+    return a.name.localeCompare(b.name)
+  })
+  return sorted.slice(0, Math.max(0, limit))
+}
+
+export const insightsApi = {
+  async topContainers(refresh = false, signal?: AbortSignal): Promise<TopContainersResponse> {
+    const { data } = await request.get<TopContainersResponse>('/containers/top', {
+      headers: { 'X-Target-Node': getTargetNodeId() },
+      params: { limit: 20, _t: Date.now(), ...(refresh ? { refresh: 'true' } : {}) },
+      signal,
+      suppressErrorMessage: true,
+    })
+    return {
+      items: Array.isArray(data?.items) ? data.items : [],
+      total_running: Number(data?.total_running ?? 0),
+      sampled_at: String(data?.sampled_at ?? ''),
+    }
+  },
+
+  async healthAudit(signal?: AbortSignal): Promise<HealthAuditResponse> {
+    const { data } = await request.get<HealthAuditResponse>('/containers/audit', {
+      headers: { 'X-Target-Node': getTargetNodeId() },
+      params: { _t: Date.now() },
+      signal,
+      suppressErrorMessage: true,
+    })
+    return {
+      score: Number(data?.score ?? 100),
+      summary: data?.summary ?? { high: 0, medium: 0, low: 0, total: 0 },
+      findings: Array.isArray(data?.findings) ? data.findings : [],
+      scanned_containers: Number(data?.scanned_containers ?? 0),
+      scanned_at: String(data?.scanned_at ?? ''),
+    }
+  },
+}
 
 type StatsResponse = Partial<SystemStats> & Pick<SystemStats, 'cpu' | 'memory' | 'disk' | 'time'> & {
   memory_used?: number

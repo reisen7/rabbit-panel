@@ -10,6 +10,8 @@ import { useI18n } from '@/composables/useI18n'
 import { useUpdateStore } from '@/features/update/store'
 import UpdateBanner from '@/features/update/components/UpdateBanner.vue'
 import NodeTopologyCard from './components/NodeTopologyCard.vue'
+import TopContainersCard from './components/TopContainersCard.vue'
+import HealthAuditCard from './components/HealthAuditCard.vue'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
@@ -376,6 +378,12 @@ watch(theme, () => {
 
     <!-- Cluster Node Topology (Master mode) -->
     <NodeTopologyCard />
+
+    <!-- Top Resource Containers & Health Inspection -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <TopContainersCard />
+      <HealthAuditCard />
+    </div>
 
     <!-- Charts Row 1 -->
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">

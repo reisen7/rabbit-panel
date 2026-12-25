@@ -4,6 +4,7 @@ import (
 	"rabbit-panel/config"
 	"rabbit-panel/middleware"
 	"rabbit-panel/router/agent"
+	"rabbit-panel/router/audit"
 	"rabbit-panel/router/auth"
 	"rabbit-panel/router/compose"
 	"rabbit-panel/router/container"
@@ -51,7 +52,7 @@ func (r *Router) Register() {
 	image.RegisterRead(api, app)
 	system.RegisterRead(api, app)
 
-	apiOps := engine.Group("/api", resourceAuth)
+	apiOps := engine.Group("/api", resourceAuth, audit.Recorder(app))
 	container.RegisterOperations(apiOps, app)
 	image.RegisterOperations(apiOps, app)
 	docker.RegisterResources(apiOps, app)
@@ -60,9 +61,10 @@ func (r *Router) Register() {
 	docker.RegisterRegistries(apiOps, app)
 
 	// 面板设置和凭证在所有部署模式下都只允许用户访问。
-	apiAuth := engine.Group("/api", userAuth)
+	apiAuth := engine.Group("/api", userAuth, audit.Recorder(app))
 	docker.RegisterDaemon(apiAuth, app)
 	auth.RegisterAccount(apiAuth, app)
+	audit.Register(apiAuth, app)
 	ssh.Register(apiAuth, app)
 	image.RegisterFavorites(apiAuth, app)
 	agent.Register(apiAuth, app.AgentService)
