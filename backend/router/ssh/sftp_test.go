@@ -3,6 +3,7 @@ package ssh
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -62,3 +63,46 @@ func TestWriteSftpConnectErrorReturnsStructuredHostKeyMismatch(t *testing.T) {
 type testSftpError struct{ message string }
 
 func (e *testSftpError) Error() string { return e.message }
+
+func TestNormalizeSftpDeletePath_RejectsRootAndRelativeBoundaries(t *testing.T) {
+	for _, raw := range []string{"", "   ", "/", "//", "/.", "/..", "/tmp/..", ".", "..", "../victim", "../../victim", "relative/file", "/tmp/a\x00b"} {
+		if got, ok := normalizeSftpDeletePath(raw); ok {
+			t.Fatalf("normalizeSftpDeletePath(%q) = %q, true; want rejected", raw, got)
+		}
+	}
+	got, ok := normalizeSftpDeletePath("/tmp//demo/")
+	if !ok || got != "/tmp/demo" {
+		t.Fatalf("normalizeSftpDeletePath(/tmp//demo/) = %q, %v; want /tmp/demo, true", got, ok)
+	}
+}
+
+func TestSftpServiceDelete_RejectsRootAndEmptyPathsBeforeSftpCall(t *testing.T) {
+	svc := &sshservice.Service{}
+	for _, raw := range []string{"", "   ", "/", "//", "/.", "/..", "/tmp/..", ".", "..", "../victim", "../../victim", "relative/file", "/tmp/a\x00b"} {
+		if err := svc.SftpDelete(nil, raw); err == nil {
+			t.Fatalf("SftpDelete(nil, %q) = nil; want error", raw)
+		}
+	}
+}
+
+func TestFormatSftpAttachmentDisposition_PreservesSpacesAndEncodesUTF8(t *testing.T) {
+	asciiDisp := formatSftpAttachmentDisposition("my report.txt")
+	if strings.Contains(asciiDisp, "+") || !strings.Contains(asciiDisp, `filename="my report.txt"`) {
+		t.Fatalf("unexpected ASCII Content-Disposition: %q", asciiDisp)
+	}
+
+	utf8Disp := formatSftpAttachmentDisposition("测试 文件.txt")
+	if strings.Contains(utf8Disp, "+") || !strings.Contains(utf8Disp, "%20") || !strings.HasPrefix(utf8Disp, "attachment; filename*=utf-8''") {
+		t.Fatalf("unexpected UTF-8 Content-Disposition: %q", utf8Disp)
+	}
+
+	ctrlDisp := formatSftpAttachmentDisposition("bad\r\nname.txt")
+	if strings.ContainsAny(ctrlDisp, "\r\n") {
+		t.Fatalf("Content-Disposition leaked CR/LF: %q", ctrlDisp)
+	}
+
+	fallbackDisp := formatSftpAttachmentDisposition("/")
+	if fallbackDisp != "attachment; filename=download" {
+		t.Fatalf("fallback Content-Disposition = %q, want attachment; filename=download", fallbackDisp)
+	}
+}

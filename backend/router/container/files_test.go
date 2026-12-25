@@ -1,11 +1,14 @@
 package container
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -131,4 +134,261 @@ func TestHandleContainerFileRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+type fileOpsDocker struct {
+	dockerrepo.Repository
+	t           *testing.T
+	execCalled  bool
+	gotID       string
+	gotCmd      []string
+	copyCalled  bool
+	copyDirPath string
+	copyTarName string
+	copyContent string
+}
+
+func (d *fileOpsDocker) ContainerExecCreate(_ context.Context, id string, cfg types.ExecConfig) (types.IDResponse, error) {
+	d.execCalled = true
+	d.gotID = id
+	d.gotCmd = slices.Clone(cfg.Cmd)
+	return types.IDResponse{ID: "ops-exec"}, nil
+}
+
+func (d *fileOpsDocker) ContainerExecAttach(_ context.Context, _ string, _ types.ExecStartCheck) (types.HijackedResponse, error) {
+	conn, peer := net.Pipe()
+	d.t.Cleanup(func() { peer.Close() })
+	return types.HijackedResponse{Conn: conn, Reader: bufio.NewReader(bytes.NewReader(nil))}, nil
+}
+
+func (d *fileOpsDocker) CopyToContainer(_ context.Context, id, dstPath string, content io.Reader, _ types.CopyToContainerOptions) error {
+	d.copyCalled = true
+	d.gotID = id
+	d.copyDirPath = dstPath
+	tr := tar.NewReader(content)
+	hdr, err := tr.Next()
+	if err != nil {
+		return err
+	}
+	d.copyTarName = hdr.Name
+	data, err := io.ReadAll(tr)
+	if err != nil {
+		return err
+	}
+	d.copyContent = string(data)
+	return nil
+}
+
+func TestHandleContainerFilesList_UsesOptionTerminator(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Run("rejects relative and nul paths", func(t *testing.T) {
+		for _, badQuery := range []string{"-weird-dir", "../etc", "/tmp/a%00b"} {
+			docker := &fileOpsDocker{t: t}
+			r := &handlers{app: &config.App{DockerRepo: docker}}
+			router := gin.New()
+			router.GET("/files/list", r.handleContainerFilesList)
+
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/files/list?id=c1&path="+badQuery, nil))
+			if rec.Code != http.StatusBadRequest || docker.execCalled {
+				t.Fatalf("query %q: status=%d execCalled=%v, want 400 and no exec", badQuery, rec.Code, docker.execCalled)
+			}
+		}
+	})
+
+	t.Run("absolute path uses option terminator", func(t *testing.T) {
+		docker := &fileOpsDocker{t: t}
+		r := &handlers{app: &config.App{DockerRepo: docker}}
+		router := gin.New()
+		router.GET("/files/list", r.handleContainerFilesList)
+
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/files/list?id=c1&path=/tmp//-weird-dir", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		wantCmd := []string{"ls", "-la", "--", "/tmp/-weird-dir"}
+		if !slices.Equal(docker.gotCmd, wantCmd) {
+			t.Fatalf("cmd = %v, want %v", docker.gotCmd, wantCmd)
+		}
+	})
+}
+
+func TestHandleContainerFileMkdir_RejectsEmptyAndUsesOptionTerminator(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, badPath := range []string{"", "   ", "-pdir", "../tmp", "/tmp/a\x00b"} {
+		t.Run("rejects "+badPath, func(t *testing.T) {
+			docker := &fileOpsDocker{t: t}
+			r := &handlers{app: &config.App{DockerRepo: docker}}
+			router := gin.New()
+			router.POST("/files/mkdir", r.handleContainerFileMkdir)
+
+			payload, _ := json.Marshal(map[string]string{"container_id": "c1", "path": badPath})
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/files/mkdir", bytes.NewReader(payload)))
+			if rec.Code != http.StatusBadRequest || docker.execCalled {
+				t.Fatalf("path %q: status=%d execCalled=%v, want 400 and no exec", badPath, rec.Code, docker.execCalled)
+			}
+		})
+	}
+
+	t.Run("absolute path uses option terminator", func(t *testing.T) {
+		docker := &fileOpsDocker{t: t}
+		r := &handlers{app: &config.App{DockerRepo: docker}}
+		router := gin.New()
+		router.POST("/files/mkdir", r.handleContainerFileMkdir)
+
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/files/mkdir", strings.NewReader(`{"container_id":"c1","path":"/tmp//-pdir"}`)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		wantCmd := []string{"mkdir", "-p", "--", "/tmp/-pdir"}
+		if !slices.Equal(docker.gotCmd, wantCmd) {
+			t.Fatalf("cmd = %v, want %v", docker.gotCmd, wantCmd)
+		}
+	})
+}
+
+func TestHandleContainerFileDelete_RejectsInvalidAndProtectedPaths(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name       string
+		path       string
+		wantStatus int
+		wantCmd    []string
+	}{
+		{name: "empty path rejected", path: "", wantStatus: http.StatusBadRequest},
+		{name: "whitespace path rejected", path: "   ", wantStatus: http.StatusBadRequest},
+		{name: "dot path rejected", path: ".", wantStatus: http.StatusBadRequest},
+		{name: "relative path rejected", path: "etc", wantStatus: http.StatusBadRequest},
+		{name: "root rejected", path: "/", wantStatus: http.StatusForbidden},
+		{name: "double slash root rejected", path: "//", wantStatus: http.StatusForbidden},
+		{name: "cleaned protected path rejected", path: "/app/../etc", wantStatus: http.StatusForbidden},
+		{name: "valid path uses option terminator", path: "/tmp//-weird", wantStatus: http.StatusOK, wantCmd: []string{"rm", "-rf", "--", "/tmp/-weird"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docker := &fileOpsDocker{t: t}
+			r := &handlers{app: &config.App{DockerRepo: docker}}
+			router := gin.New()
+			router.POST("/files/delete", r.handleContainerFileDelete)
+
+			payload, _ := json.Marshal(map[string]string{"container_id": "c1", "path": tc.path})
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/files/delete", bytes.NewReader(payload)))
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantStatus != http.StatusOK && docker.execCalled {
+				t.Fatalf("docker exec should not be called for rejected path %q", tc.path)
+			}
+			if tc.wantCmd != nil && !slices.Equal(docker.gotCmd, tc.wantCmd) {
+				t.Fatalf("cmd = %v, want %v", docker.gotCmd, tc.wantCmd)
+			}
+		})
+	}
+}
+
+func TestHandleContainerFileUpload_RejectsTraversalAndWritesSafeTarEntry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	b64 := base64.StdEncoding.EncodeToString([]byte("hello"))
+
+	for _, tc := range []struct {
+		name     string
+		dirPath  string
+		filename string
+	}{
+		{name: "parent traversal filename", dirPath: "/tmp", filename: "../evil.txt"},
+		{name: "absolute filename", dirPath: "/tmp", filename: "/etc/cron.d/pwn"},
+		{name: "nested slash filename", dirPath: "/tmp", filename: "sub/file.txt"},
+		{name: "backslash filename", dirPath: "/tmp", filename: `..\evil.txt`},
+		{name: "dot filename", dirPath: "/tmp", filename: "."},
+		{name: "empty filename", dirPath: "/tmp", filename: "   "},
+		{name: "relative target dir", dirPath: "tmp", filename: "ok.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docker := &fileOpsDocker{t: t}
+			r := &handlers{app: &config.App{DockerRepo: docker}}
+			router := gin.New()
+			router.POST("/files/upload", r.handleContainerFileUpload)
+
+			payload, _ := json.Marshal(map[string]string{
+				"container_id": "c1",
+				"path":         tc.dirPath,
+				"filename":     tc.filename,
+				"content":      b64,
+			})
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/files/upload", bytes.NewReader(payload)))
+			if rec.Code != http.StatusBadRequest || docker.copyCalled {
+				t.Fatalf("status=%d copyCalled=%v, want 400 and no copy", rec.Code, docker.copyCalled)
+			}
+		})
+	}
+
+	t.Run("valid upload writes clean tar entry", func(t *testing.T) {
+		docker := &fileOpsDocker{t: t}
+		r := &handlers{app: &config.App{DockerRepo: docker}}
+		router := gin.New()
+		router.POST("/files/upload", r.handleContainerFileUpload)
+
+		payload, _ := json.Marshal(map[string]string{
+			"container_id": "c1",
+			"path":         "/tmp//uploads/",
+			"filename":     "ok.txt",
+			"content":      b64,
+		})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/files/upload", bytes.NewReader(payload)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		if docker.copyDirPath != "/tmp/uploads" || docker.copyTarName != "ok.txt" || docker.copyContent != "hello" {
+			t.Fatalf("unexpected copy: dir=%q name=%q content=%q", docker.copyDirPath, docker.copyTarName, docker.copyContent)
+		}
+	})
+}
+
+func TestHandleContainerFileWrite_RejectsInvalidPathsAndWritesValidFile(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, badPath := range []string{"", "   ", "/", "//", "/.", "/tmp/", "/tmp/.", "/tmp/foo/..", "relative.txt", "/tmp/a\x00b"} {
+		t.Run("rejects "+badPath, func(t *testing.T) {
+			docker := &fileOpsDocker{t: t}
+			r := &handlers{app: &config.App{DockerRepo: docker}}
+			router := gin.New()
+			router.POST("/files/write", r.handleContainerFileWrite)
+
+			payload, _ := json.Marshal(map[string]string{
+				"container_id": "c1",
+				"path":         badPath,
+				"content":      "abc",
+			})
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/files/write", bytes.NewReader(payload)))
+			if rec.Code != http.StatusBadRequest || docker.copyCalled {
+				t.Fatalf("path %q: status=%d copyCalled=%v, want 400 and no copy", badPath, rec.Code, docker.copyCalled)
+			}
+		})
+	}
+
+	t.Run("valid absolute file path writes tar entry", func(t *testing.T) {
+		docker := &fileOpsDocker{t: t}
+		r := &handlers{app: &config.App{DockerRepo: docker}}
+		router := gin.New()
+		router.POST("/files/write", r.handleContainerFileWrite)
+
+		payload, _ := json.Marshal(map[string]string{
+			"container_id": "c1",
+			"path":         "/app//config.yaml",
+			"content":      "key: val\n",
+		})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/files/write", bytes.NewReader(payload)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		if docker.copyDirPath != "/app" || docker.copyTarName != "config.yaml" || docker.copyContent != "key: val\n" {
+			t.Fatalf("unexpected copy: dir=%q name=%q content=%q", docker.copyDirPath, docker.copyTarName, docker.copyContent)
+		}
+	})
 }

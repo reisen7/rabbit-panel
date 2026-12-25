@@ -3,11 +3,11 @@ package ssh
 import (
 	"encoding/base64"
 	"errors"
-	"fmt"
+	"mime"
 	"net/http"
-	"net/url"
 	"path"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/sftp"
@@ -146,6 +146,29 @@ func (r *handlers) handleSshSftpMkdir(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "已创建"})
 }
 
+func normalizeSftpDeletePath(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') || !path.IsAbs(trimmed) {
+		return "", false
+	}
+	clean := path.Clean(trimmed)
+	if clean == "/" || clean == "." || clean == ".." {
+		return "", false
+	}
+	return clean, true
+}
+
+func formatSftpAttachmentDisposition(fileName string) string {
+	if fileName == "" || fileName == "/" || fileName == "." {
+		fileName = "download"
+	}
+	disp := mime.FormatMediaType("attachment", map[string]string{"filename": fileName})
+	if disp == "" {
+		return `attachment; filename="download"`
+	}
+	return disp
+}
+
 // handleSshSftpDelete POST /api/ssh/sftp/delete  删除文件/目录（目录递归）
 func (r *handlers) handleSshSftpDelete(c *gin.Context) {
 	cl, conn, req, ok := r.openSftp(c)
@@ -154,11 +177,12 @@ func (r *handlers) handleSshSftpDelete(c *gin.Context) {
 	}
 	defer conn.Close()
 	defer cl.Close()
-	if req.Path == "" || req.Path == "/" {
+	cleanPath, valid := normalizeSftpDeletePath(req.Path)
+	if !valid {
 		respond.Error(c, http.StatusBadRequest, "path 无效")
 		return
 	}
-	if err := r.app.SshService.SftpDelete(cl, req.Path); err != nil {
+	if err := r.app.SshService.SftpDelete(cl, cleanPath); err != nil {
 		sftpErr(c, err)
 		return
 	}
@@ -198,8 +222,8 @@ func (r *handlers) handleSshSftpDownload(c *gin.Context) {
 		return
 	}
 	defer f.Close()
-	filename := path.Base(req.Path)
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.QueryEscape(filename)))
+	filename := path.Base(path.Clean(req.Path))
+	c.Header("Content-Disposition", formatSftpAttachmentDisposition(filename))
 	c.Header("Content-Length", strconv.FormatInt(size, 10))
 	c.DataFromReader(http.StatusOK, size, "application/octet-stream", f, nil)
 }

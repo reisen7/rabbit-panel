@@ -30,11 +30,37 @@ const (
 	maxContainerWriteBodyBytes  = 10 << 20 // 10 MiB 文本编辑保存上限
 )
 
+func isValidContainerFileName(name string) bool {
+	if strings.TrimSpace(name) == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, "/\\\x00") {
+		return false
+	}
+	return path.Clean(name) == name && path.Base(name) == name
+}
+
+func normalizeContainerAbsPath(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') || !path.IsAbs(trimmed) {
+		return "", false
+	}
+	return path.Clean(trimmed), true
+}
+
 func (r *handlers) handleContainerFilesList(c *gin.Context) {
-	id := c.Query("id")
-	path := c.DefaultQuery("path", "/")
+	id := strings.TrimSpace(c.Query("id"))
+	rawPath := strings.TrimSpace(c.DefaultQuery("path", "/"))
+	if rawPath == "" {
+		rawPath = "/"
+	}
 	if id == "" {
 		respond.Error(c, http.StatusBadRequest, "container id is required")
+		return
+	}
+	dirPath, ok := normalizeContainerAbsPath(rawPath)
+	if !ok {
+		respond.Error(c, http.StatusBadRequest, "invalid path")
 		return
 	}
 
@@ -44,7 +70,7 @@ func (r *handlers) handleContainerFilesList(c *gin.Context) {
 	execConfig := types.ExecConfig{
 		AttachStdout: true,
 		AttachStderr: true,
-		Cmd:          []string{"ls", "-la", path},
+		Cmd:          []string{"ls", "-la", "--", dirPath},
 	}
 
 	execID, err := r.app.DockerRepo.ContainerExecCreate(ctx, id, execConfig)
@@ -67,7 +93,7 @@ func (r *handlers) handleContainerFilesList(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, parseLsOutput(stdout.String(), path))
+	c.JSON(http.StatusOK, parseLsOutput(stdout.String(), dirPath))
 }
 
 func (r *handlers) handleContainerFileMkdir(c *gin.Context) {
@@ -79,11 +105,17 @@ func (r *handlers) handleContainerFileMkdir(c *gin.Context) {
 		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
+	containerID := strings.TrimSpace(reqBody.ContainerID)
+	dirPath, ok := normalizeContainerAbsPath(reqBody.Path)
+	if containerID == "" || !ok {
+		respond.Error(c, http.StatusBadRequest, "invalid container_id or path")
+		return
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
-	execID, err := r.app.DockerRepo.ContainerExecCreate(ctx, reqBody.ContainerID, types.ExecConfig{
+	execID, err := r.app.DockerRepo.ContainerExecCreate(ctx, containerID, types.ExecConfig{
 		AttachStderr: true,
-		Cmd:          []string{"mkdir", "-p", reqBody.Path},
+		Cmd:          []string{"mkdir", "-p", "--", dirPath},
 	})
 	if err != nil {
 		respond.Error(c, http.StatusInternalServerError, err.Error())
@@ -113,7 +145,12 @@ func (r *handlers) handleContainerFileDelete(c *gin.Context) {
 		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
-	cleanPath := path.Clean(reqBody.Path)
+	containerID := strings.TrimSpace(reqBody.ContainerID)
+	cleanPath, ok := normalizeContainerAbsPath(reqBody.Path)
+	if containerID == "" || !ok {
+		respond.Error(c, http.StatusBadRequest, "invalid container_id or path")
+		return
+	}
 	for _, protected := range []string{"/", "/bin", "/sbin", "/usr", "/lib", "/lib64", "/etc", "/var", "/root", "/home"} {
 		if cleanPath == protected {
 			respond.Error(c, http.StatusForbidden, "cannot delete protected path")
@@ -122,9 +159,9 @@ func (r *handlers) handleContainerFileDelete(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
-	execID, err := r.app.DockerRepo.ContainerExecCreate(ctx, reqBody.ContainerID, types.ExecConfig{
+	execID, err := r.app.DockerRepo.ContainerExecCreate(ctx, containerID, types.ExecConfig{
 		AttachStderr: true,
-		Cmd:          []string{"rm", "-rf", cleanPath},
+		Cmd:          []string{"rm", "-rf", "--", cleanPath},
 	})
 	if err != nil {
 		respond.Error(c, http.StatusInternalServerError, err.Error())
@@ -162,6 +199,12 @@ func (r *handlers) handleContainerFileUpload(c *gin.Context) {
 		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
+	containerID := strings.TrimSpace(reqBody.ContainerID)
+	dirPath, ok := normalizeContainerAbsPath(reqBody.Path)
+	if containerID == "" || !ok || !isValidContainerFileName(reqBody.Filename) {
+		respond.Error(c, http.StatusBadRequest, "invalid container_id, path, or filename")
+		return
+	}
 	fileContent, err := base64.StdEncoding.DecodeString(reqBody.Content)
 	if err != nil {
 		respond.Error(c, http.StatusBadRequest, "invalid base64 content")
@@ -188,7 +231,7 @@ func (r *handlers) handleContainerFileUpload(c *gin.Context) {
 		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := r.app.DockerRepo.CopyToContainer(ctx, reqBody.ContainerID, reqBody.Path, &buf, types.CopyToContainerOptions{}); err != nil {
+	if err := r.app.DockerRepo.CopyToContainer(ctx, containerID, dirPath, &buf, types.CopyToContainerOptions{}); err != nil {
 		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -329,12 +372,23 @@ func (r *handlers) handleContainerFileWrite(c *gin.Context) {
 		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
+	containerID := strings.TrimSpace(reqBody.ContainerID)
+	rawPath := strings.TrimSpace(reqBody.Path)
+	cleanPath, ok := normalizeContainerAbsPath(rawPath)
+	if containerID == "" || !ok || strings.HasSuffix(rawPath, "/") || strings.HasSuffix(rawPath, "/.") || strings.HasSuffix(rawPath, "/..") || cleanPath == "/" {
+		respond.Error(c, http.StatusBadRequest, "invalid container_id or path")
+		return
+	}
+	fileName := path.Base(cleanPath)
+	dirPath := path.Dir(cleanPath)
+	if !isValidContainerFileName(fileName) {
+		respond.Error(c, http.StatusBadRequest, "invalid path")
+		return
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
 	defer cancel()
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	fileName := path.Base(reqBody.Path)
-	dirPath := path.Dir(reqBody.Path)
 	hdr := &tar.Header{
 		Name: fileName,
 		Mode: 0644,
@@ -352,7 +406,7 @@ func (r *handlers) handleContainerFileWrite(c *gin.Context) {
 		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := r.app.DockerRepo.CopyToContainer(ctx, reqBody.ContainerID, dirPath, &buf, types.CopyToContainerOptions{}); err != nil {
+	if err := r.app.DockerRepo.CopyToContainer(ctx, containerID, dirPath, &buf, types.CopyToContainerOptions{}); err != nil {
 		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
