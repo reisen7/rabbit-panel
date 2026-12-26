@@ -60,17 +60,21 @@ func (d *fileReadDocker) ContainerExecInspect(_ context.Context, id string) (typ
 func TestHandleContainerFileRead(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const limit = 1048576
+	chineseCut := strings.Repeat("a", limit-1) + "中"
+	chineseWant := strings.Repeat("a", limit-1)
 	for _, tc := range []struct {
-		name       string
-		size       int
-		suffix     string
-		stderr     string
-		running    bool
-		exitCode   int
-		inspectErr error
-		wantStatus int
-		wantError  string
-		wantBinary bool
+		name        string
+		size        int
+		suffix      string
+		raw         string
+		wantContent string
+		stderr      string
+		running     bool
+		exitCode    int
+		inspectErr  error
+		wantStatus  int
+		wantError   string
+		wantBinary  bool
 	}{
 		{name: "empty file is complete", wantStatus: http.StatusOK},
 		{name: "small file is returned in full", size: 25, wantStatus: http.StatusOK},
@@ -79,6 +83,24 @@ func TestHandleContainerFileRead(t *testing.T) {
 		{name: "text containing NUL is binary", suffix: "prefix\x00tail", wantStatus: http.StatusOK, wantBinary: true},
 		{name: "file exactly at limit is complete", size: limit, wantStatus: http.StatusOK},
 		{name: "file over limit is capped and marked truncated", size: limit + 1, wantStatus: http.StatusOK},
+		{
+			name:       "over-limit file containing NUL early is binary",
+			raw:        strings.Repeat("x", limit-1) + "\x00tail",
+			wantStatus: http.StatusOK,
+			wantBinary: true,
+		},
+		{
+			name:       "over-limit file containing invalid UTF-8 early is binary",
+			raw:        strings.Repeat("x", limit-1) + "\xfftail",
+			wantStatus: http.StatusOK,
+			wantBinary: true,
+		},
+		{
+			name:        "over-limit UTF-8 cut inside a 3-byte character is text",
+			raw:         chineseCut,
+			wantContent: chineseWant,
+			wantStatus:  http.StatusOK,
+		},
 		{name: "running exec does not return partial stdout", running: true, size: 25, wantStatus: http.StatusBadGateway, wantError: "file read did not finish"},
 		{name: "running exec takes precedence over exit code", running: true, stderr: "head: file not found", exitCode: 1, wantStatus: http.StatusBadGateway, wantError: "file read did not finish"},
 		{name: "missing file", stderr: "head: No such file or directory\n", exitCode: 1, wantStatus: http.StatusNotFound, wantError: "head: No such file or directory"},
@@ -90,7 +112,10 @@ func TestHandleContainerFileRead(t *testing.T) {
 		{name: "inspect failure is reported", inspectErr: errors.New("exec inspect failed"), wantStatus: http.StatusInternalServerError, wantError: "exec inspect failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			output := strings.Repeat("x", tc.size) + tc.suffix
+			output := tc.raw
+			if output == "" {
+				output = strings.Repeat("x", tc.size) + tc.suffix
+			}
 			var stream bytes.Buffer
 			if _, err := stdcopy.NewStdWriter(&stream, stdcopy.Stdout).Write([]byte(output)); err != nil {
 				t.Fatal(err)
@@ -125,12 +150,44 @@ func TestHandleContainerFileRead(t *testing.T) {
 				return
 			}
 			wantContent := output[:min(len(output), limit)]
+			if tc.wantContent != "" {
+				wantContent = tc.wantContent
+			}
 			if tc.wantBinary {
 				wantContent = ""
 			}
 			if body.Content != wantContent || body.Truncated == nil || *body.Truncated != (len(output) > limit) ||
 				body.Binary == nil || *body.Binary != tc.wantBinary || body.MaxBytes != limit {
 				t.Fatalf("unexpected preview: bytes=%d truncated=%v binary=%v max_bytes=%d", len(body.Content), body.Truncated, body.Binary, body.MaxBytes)
+			}
+		})
+	}
+}
+
+func TestIsBinaryPreview(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		data      []byte
+		truncated bool
+		want      bool
+	}{
+		{name: "plain text", data: []byte("hello"), want: false},
+		{name: "NUL is binary even when truncated", data: []byte("a\x00b"), truncated: true, want: true},
+		{name: "NUL before truncated tail is binary", data: append(bytes.Repeat([]byte("x"), 16), 0), truncated: true, want: true},
+		{name: "invalid byte at end stays binary when truncated", data: []byte("abc\xff"), truncated: true, want: true},
+		{name: "invalid byte inside stays binary when truncated", data: []byte("a\xffbc"), truncated: true, want: true},
+		{name: "incomplete 3-byte char at end is tolerated when truncated", data: []byte("ab\xe4\xb8"), truncated: true, want: false},
+		{name: "incomplete 4-byte char at end is tolerated when truncated", data: []byte("ab\xf0\x9f\x98"), truncated: true, want: false},
+		{name: "overlong prefix stays binary when truncated", data: []byte("ab\xe0\x80"), truncated: true, want: true},
+		{name: "surrogate prefix stays binary when truncated", data: []byte("ab\xed\xa0"), truncated: true, want: true},
+		{name: "invalid lead stays binary when truncated", data: []byte("ab\xf5\x80"), truncated: true, want: true},
+		{name: "lone continuation byte stays binary when truncated", data: []byte("ab\x80"), truncated: true, want: true},
+		{name: "incomplete char without truncation is binary", data: []byte("ab\xe4\xb8"), truncated: false, want: true},
+		{name: "complete multi-byte char is text", data: []byte("ab中"), truncated: true, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isBinaryPreview(tc.data, tc.truncated); got != tc.want {
+				t.Fatalf("isBinaryPreview(%q, %v) = %v, want %v", tc.data, tc.truncated, got, tc.want)
 			}
 		})
 	}

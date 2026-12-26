@@ -88,7 +88,7 @@ func validateToken(tokenString string, jwtSecret []byte) (*JWTClaims, error) {
 	if !ok || !token.Valid {
 		return nil, jwt.ErrTokenInvalidClaims
 	}
-	if time.Now().After(claims.ExpiresAt.Time) {
+	if claims.ExpiresAt == nil || time.Now().After(claims.ExpiresAt.Time) {
 		return nil, jwt.ErrTokenExpired
 	}
 	return claims, nil
@@ -187,7 +187,6 @@ func AuthOrNodeMiddleware(jwtSecret []byte, nodeSecret string, publicPaths ...st
 		c.Next()
 	}
 }
-
 
 // ValidateToken validates a JWT token string and returns true if valid.
 // Useful for WebSocket handlers that can't use Gin middleware.

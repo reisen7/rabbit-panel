@@ -230,3 +230,76 @@ func TestGetTopContainersCapsScanAtMaxLimit(t *testing.T) {
 		t.Fatalf("stats calls = %d, want capped %d", got, maxInsightsScanContainers)
 	}
 }
+
+func TestCalcCPUPercentHandlesCounterRegression(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cpu  types.CPUStats
+		pre  types.CPUStats
+		want float64
+	}{
+		{
+			name: "total usage regression returns zero",
+			cpu:  types.CPUStats{CPUUsage: types.CPUUsage{TotalUsage: 100}, SystemUsage: 2000, OnlineCPUs: 2},
+			pre:  types.CPUStats{CPUUsage: types.CPUUsage{TotalUsage: 500}, SystemUsage: 1000},
+			want: 0,
+		},
+		{
+			name: "system usage regression returns zero",
+			cpu:  types.CPUStats{CPUUsage: types.CPUUsage{TotalUsage: 500}, SystemUsage: 2000, OnlineCPUs: 2},
+			pre:  types.CPUStats{CPUUsage: types.CPUUsage{TotalUsage: 100}, SystemUsage: 4000},
+			want: 0,
+		},
+		{
+			name: "equal counters return zero",
+			cpu:  types.CPUStats{CPUUsage: types.CPUUsage{TotalUsage: 100}, SystemUsage: 1000, OnlineCPUs: 1},
+			pre:  types.CPUStats{CPUUsage: types.CPUUsage{TotalUsage: 100}, SystemUsage: 1000},
+			want: 0,
+		},
+		{
+			name: "normal counters compute percentage",
+			cpu:  types.CPUStats{CPUUsage: types.CPUUsage{TotalUsage: 200}, SystemUsage: 1500, OnlineCPUs: 2},
+			pre:  types.CPUStats{CPUUsage: types.CPUUsage{TotalUsage: 100}, SystemUsage: 1000},
+			want: 40,
+		},
+		{
+			name: "per-cpu usage fallback computes percentage",
+			cpu:  types.CPUStats{CPUUsage: types.CPUUsage{TotalUsage: 200, PercpuUsage: make([]uint64, 4)}, SystemUsage: 1500},
+			pre:  types.CPUStats{CPUUsage: types.CPUUsage{TotalUsage: 100}, SystemUsage: 1000},
+			want: 80,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := calcCPUPercent(tc.cpu, tc.pre); got != tc.want {
+				t.Fatalf("calcCPUPercent = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGetTopContainersReturnsZeroCPUOnCounterRegression(t *testing.T) {
+	mock := &insightsDockerMock{
+		containers: []types.Container{
+			{ID: "regress11223344", Names: []string{"/restarted"}, Image: "nginx", State: "running"},
+		},
+		inspects: map[string]types.ContainerJSON{
+			"regress11223344": {ContainerJSONBase: &types.ContainerJSONBase{ID: "regress11223344", HostConfig: &container.HostConfig{}}},
+		},
+		stats: map[string]types.StatsJSON{
+			"regress11223344": {
+				Stats: types.Stats{
+					CPUStats:    types.CPUStats{CPUUsage: types.CPUUsage{TotalUsage: 100}, SystemUsage: 1000, OnlineCPUs: 1},
+					PreCPUStats: types.CPUStats{CPUUsage: types.CPUUsage{TotalUsage: 500}, SystemUsage: 2000},
+				},
+			},
+		},
+	}
+	svc := New(mock, cacherepo.New())
+	resp, err := svc.GetTopContainers(context.Background(), true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(resp.Items) != 1 || resp.Items[0].CPUPercent != 0 {
+		t.Fatalf("expected zero CPU percent on counter regression, got %+v", resp.Items)
+	}
+}

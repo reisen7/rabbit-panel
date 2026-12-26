@@ -279,6 +279,76 @@ func (r *handlers) handleContainerFileDownload(c *gin.Context) {
 	_, _ = io.Copy(c.Writer, tr)
 }
 
+func isBinaryPreview(data []byte, truncated bool) bool {
+	if bytes.IndexByte(data, 0) >= 0 {
+		return true
+	}
+	check := data
+	if truncated {
+		// A byte-limited cut can split a multi-byte UTF-8 sequence; ignore only that
+		// genuine incomplete tail, not arbitrary invalid bytes.
+		check = trimIncompleteTrailingUTF8(check)
+	}
+	return !utf8.Valid(check)
+}
+
+// trimIncompleteTrailingUTF8 removes at most one trailing incomplete UTF-8
+// sequence caused by a byte-length cut. Invalid bytes are left intact so the
+// caller's utf8.Valid check still classifies them as binary.
+func trimIncompleteTrailingUTF8(data []byte) []byte {
+	for back := 1; back <= 3 && back <= len(data); back++ {
+		start := len(data) - back
+		b := data[start]
+		if b&0xC0 == 0x80 {
+			continue
+		}
+		seqLen := utf8LeadSequenceLength(b)
+		if seqLen <= back || !isValidUTF8Prefix(b, data[start+1:]) {
+			return data
+		}
+		return data[:start]
+	}
+	return data
+}
+
+func utf8LeadSequenceLength(b byte) int {
+	switch {
+	case b < 0x80:
+		return 1
+	case b >= 0xC2 && b <= 0xDF:
+		return 2
+	case b >= 0xE0 && b <= 0xEF:
+		return 3
+	case b >= 0xF0 && b <= 0xF4:
+		return 4
+	default:
+		return 0
+	}
+}
+
+func isValidUTF8Prefix(lead byte, tail []byte) bool {
+	if len(tail) == 0 {
+		return true
+	}
+	for _, b := range tail {
+		if b&0xC0 != 0x80 {
+			return false
+		}
+	}
+	switch lead {
+	case 0xE0:
+		return tail[0] >= 0xA0 && tail[0] <= 0xBF
+	case 0xED:
+		return tail[0] >= 0x80 && tail[0] <= 0x9F
+	case 0xF0:
+		return tail[0] >= 0x90 && tail[0] <= 0xBF
+	case 0xF4:
+		return tail[0] >= 0x80 && tail[0] <= 0x8F
+	default:
+		return true
+	}
+}
+
 func formatAttachmentDisposition(fileName string) string {
 	disp := mime.FormatMediaType("attachment", map[string]string{"filename": fileName})
 	if disp == "" {
@@ -343,10 +413,13 @@ func (r *handlers) handleContainerFileRead(c *gin.Context) {
 		stdout.Truncate(maxContainerReadBytes)
 	}
 	b := stdout.Bytes()
-	binary := !truncated && (bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b))
+	binary := isBinaryPreview(b, truncated)
 	content := ""
 	if !binary {
-		content = stdout.String()
+		if truncated {
+			b = trimIncompleteTrailingUTF8(b)
+		}
+		content = string(b)
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"content":   content,

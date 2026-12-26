@@ -11,6 +11,7 @@ import (
 
 	"rabbit-panel/config"
 	"rabbit-panel/middleware"
+	"rabbit-panel/router/audit"
 	"rabbit-panel/router/stream"
 	nodes "rabbit-panel/service/node"
 )
@@ -96,7 +97,15 @@ func Proxy(app *config.App) gin.HandlerFunc {
 			w.WriteHeader(http.StatusBadGateway)
 			_ = json.NewEncoder(w).Encode(gin.H{"error": "节点不可达: " + proxyErr.Error()})
 		}
+		// The reverse proxy Director mutates the request (strips headers and query
+		// parameters), so capture what Master needs for audit logging up front.
+		origMethod := c.Request.Method
+		origPath := c.Request.URL.Path
+		isWS := strings.EqualFold(c.GetHeader("Upgrade"), "websocket")
 		proxy.ServeHTTP(c.Writer, c.Request)
+		if !isWS {
+			audit.RecordRequest(app, c, claims.Username, nodeID, origMethod, origPath)
+		}
 		c.Abort()
 	}
 }

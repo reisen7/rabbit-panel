@@ -158,19 +158,7 @@ func (s *Service) sampleOneContainerStat(ctx context.Context, c types.Container)
 		return model.TopContainerStat{}, false
 	}
 
-	cpuPercent := 0.0
-	cpuDelta := float64(raw.CPUStats.CPUUsage.TotalUsage - raw.PreCPUStats.CPUUsage.TotalUsage)
-	systemDelta := float64(raw.CPUStats.SystemUsage - raw.PreCPUStats.SystemUsage)
-	onlineCPUs := raw.CPUStats.OnlineCPUs
-	if onlineCPUs == 0 {
-		onlineCPUs = uint32(len(raw.CPUStats.CPUUsage.PercpuUsage))
-	}
-	if onlineCPUs == 0 {
-		onlineCPUs = 1
-	}
-	if systemDelta > 0 && cpuDelta > 0 {
-		cpuPercent = (cpuDelta / systemDelta) * float64(onlineCPUs) * 100.0
-	}
+	cpuPercent := calcCPUPercent(raw.CPUStats, raw.PreCPUStats)
 
 	memLimit := int64(raw.MemoryStats.Limit)
 	hasMemLimit := configuredLimit > 0
@@ -214,6 +202,25 @@ func (s *Service) sampleOneContainerStat(ctx context.Context, c types.Container)
 		MemoryPercent:  memPercent,
 		HasMemoryLimit: hasMemLimit,
 	}, true
+}
+
+func calcCPUPercent(cpuStats, preCPUStats types.CPUStats) float64 {
+	// Guard before uint64 subtraction: Docker counters can regress on restart or
+	// cgroup reset, which would otherwise underflow to ~1.84e19.
+	if cpuStats.CPUUsage.TotalUsage <= preCPUStats.CPUUsage.TotalUsage ||
+		cpuStats.SystemUsage <= preCPUStats.SystemUsage {
+		return 0.0
+	}
+	onlineCPUs := cpuStats.OnlineCPUs
+	if onlineCPUs == 0 {
+		onlineCPUs = uint32(len(cpuStats.CPUUsage.PercpuUsage))
+	}
+	if onlineCPUs == 0 {
+		onlineCPUs = 1
+	}
+	cpuDelta := float64(cpuStats.CPUUsage.TotalUsage - preCPUStats.CPUUsage.TotalUsage)
+	systemDelta := float64(cpuStats.SystemUsage - preCPUStats.SystemUsage)
+	return (cpuDelta / systemDelta) * float64(onlineCPUs) * 100.0
 }
 
 // RunHealthAudit evaluates pure deterministic security and resource health rules

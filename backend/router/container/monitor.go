@@ -97,7 +97,10 @@ func (r *handlers) handleContainerStats(c *gin.Context) {
 		return
 	}
 
-	configuredMemoryLimit := containerInfo.HostConfig.Memory
+	configuredMemoryLimit := int64(0)
+	if containerInfo.HostConfig != nil {
+		configuredMemoryLimit = containerInfo.HostConfig.Memory
+	}
 	// stream=false 返回当前+上一帧(precpu_stats)快照，一次调用即可算 CPU 差值；
 	// stream=true 需等 daemon 推两帧，每次调用要 ~1-2s，容器多时会把页面拖死
 	statsResp, err := r.app.DockerRepo.ContainerStats(ctx, id, false)
@@ -113,9 +116,6 @@ func (r *handlers) handleContainerStats(c *gin.Context) {
 		return
 	}
 
-	cpuPercent := 0.0
-	cpuDelta := float64(stats.CPUStats.CPUUsage.TotalUsage - stats.PreCPUStats.CPUUsage.TotalUsage)
-	systemDelta := float64(stats.CPUStats.SystemUsage - stats.PreCPUStats.SystemUsage)
 	onlineCPUs := stats.CPUStats.OnlineCPUs
 	if onlineCPUs == 0 {
 		onlineCPUs = uint32(len(stats.CPUStats.CPUUsage.PercpuUsage))
@@ -123,7 +123,13 @@ func (r *handlers) handleContainerStats(c *gin.Context) {
 	if onlineCPUs == 0 {
 		onlineCPUs = 1
 	}
-	if systemDelta > 0 && cpuDelta > 0 {
+	cpuPercent := 0.0
+	// Guard before uint64 subtraction: Docker counters can regress on restart or
+	// cgroup reset, which would otherwise underflow to ~1.84e19.
+	if stats.CPUStats.CPUUsage.TotalUsage > stats.PreCPUStats.CPUUsage.TotalUsage &&
+		stats.CPUStats.SystemUsage > stats.PreCPUStats.SystemUsage {
+		cpuDelta := float64(stats.CPUStats.CPUUsage.TotalUsage - stats.PreCPUStats.CPUUsage.TotalUsage)
+		systemDelta := float64(stats.CPUStats.SystemUsage - stats.PreCPUStats.SystemUsage)
 		cpuPercent = (cpuDelta / systemDelta) * float64(onlineCPUs) * 100.0
 	}
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, nextTick, onMounted, onUpdated } from 'vue'
+import { ref, nextTick, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Bot, Loader2, Send, User } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
@@ -59,10 +59,6 @@ const sendMessage = async () => {
 onMounted(() => {
   refreshAgentStatus()
   loadHistory()
-})
-
-onUpdated(() => {
-  scrollToBottom()
 })
 </script>
 

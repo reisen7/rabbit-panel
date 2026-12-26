@@ -56,12 +56,72 @@ func (r *handlers) handleClear(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "success"})
 }
 
-// Recorder logs mutating API operations (POST/PUT/DELETE) using only route
-// metadata and safe query/header identifiers—never storing request bodies or secrets.
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch:
+		return true
+	default:
+		return false
+	}
+}
+
+// RecordRequest logs a mutating API operation using only route metadata and
+// safe query/header identifiers—never storing request bodies or secrets.
+// Proxied Master mutations call this after forwarding to the target Worker,
+// because node.Proxy aborts the chain before route-group Recorder runs.
+func RecordRequest(app *config.App, c *gin.Context, actor, nodeID, method, path string) {
+	if !isMutatingMethod(method) {
+		return
+	}
+	if strings.HasPrefix(path, "/api/audit/") {
+		return
+	}
+	if app == nil || app.AuditRepo == nil {
+		return
+	}
+	// Skip unauthenticated rejections (401) so noisy probes do not flood audit logs.
+	statusCode := c.Writer.Status()
+	if statusCode == http.StatusUnauthorized {
+		return
+	}
+
+	resource, action := classifyAuditRoute(method, path)
+	if resource == "" {
+		return
+	}
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = "system"
+	}
+	source := "panel"
+	if resource == "agent" {
+		source = "agent"
+	}
+	status := "success"
+	if statusCode >= http.StatusBadRequest {
+		status = "failed"
+	}
+	target := extractSafeTarget(c, path)
+
+	_, _ = app.AuditRepo.SaveAuditLog(&sqlite.AuditLogRecord{
+		Actor:     actor,
+		Source:    source,
+		NodeID:    strings.TrimSpace(nodeID),
+		Resource:  resource,
+		Target:    target,
+		Action:    action,
+		Status:    status,
+		Detail:    fmt.Sprintf("%s %s (%d)", method, path, statusCode),
+		CreatedAt: time.Now().UTC(),
+	})
+}
+
+// Recorder logs mutating API operations (POST/PUT/DELETE/PATCH). Non-mutating
+// requests and audit endpoints short-circuit before running downstream handlers.
 func Recorder(app *config.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		method := c.Request.Method
-		if method != http.MethodPost && method != http.MethodPut && method != http.MethodDelete {
+		if !isMutatingMethod(method) {
 			c.Next()
 			return
 		}
@@ -73,44 +133,7 @@ func Recorder(app *config.App) gin.HandlerFunc {
 
 		c.Next()
 
-		if app == nil || app.AuditRepo == nil {
-			return
-		}
-		// Skip unauthenticated rejections (401) so noisy probes do not flood audit logs.
-		statusCode := c.Writer.Status()
-		if statusCode == http.StatusUnauthorized {
-			return
-		}
-
-		resource, action := classifyAuditRoute(method, path)
-		if resource == "" {
-			return
-		}
-		actor := strings.TrimSpace(c.GetString("username"))
-		if actor == "" {
-			actor = "system"
-		}
-		source := "panel"
-		if resource == "agent" {
-			source = "agent"
-		}
-		status := "success"
-		if statusCode >= http.StatusBadRequest {
-			status = "failed"
-		}
-		target := extractSafeTarget(c, path)
-
-		_, _ = app.AuditRepo.SaveAuditLog(&sqlite.AuditLogRecord{
-			Actor:     actor,
-			Source:    source,
-			NodeID:    strings.TrimSpace(c.GetHeader("X-Target-Node")),
-			Resource:  resource,
-			Target:    target,
-			Action:    action,
-			Status:    status,
-			Detail:    fmt.Sprintf("%s %s (%d)", method, path, statusCode),
-			CreatedAt: time.Now().UTC(),
-		})
+		RecordRequest(app, c, c.GetString("username"), c.GetHeader("X-Target-Node"), method, path)
 	}
 }
 

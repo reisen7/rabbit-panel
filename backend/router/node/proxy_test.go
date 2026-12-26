@@ -2,8 +2,10 @@ package node_test
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,6 +16,7 @@ import (
 	"rabbit-panel/middleware"
 	model "rabbit-panel/model/node"
 	dockerrepo "rabbit-panel/repository/docker"
+	"rabbit-panel/repository/sqlite"
 	"rabbit-panel/router"
 	"rabbit-panel/router/node"
 	nodes "rabbit-panel/service/node"
@@ -304,5 +307,197 @@ func TestNodeProxyWebSocketOriginCheckAndRewrite(t *testing.T) {
 	}
 	if gotOrigin != "http://"+gotHost {
 		t.Fatalf("expected rewritten Origin %q, got %q", "http://"+gotHost, gotOrigin)
+	}
+}
+
+func newProxyAuditTestApp(t *testing.T, workerHandler http.Handler) (*config.App, *httptest.Server, string) {
+	t.Helper()
+	t.Setenv("NODE_ALLOW_LOOPBACK", "true")
+	middleware.ResetNodeNonceCache()
+	gin.SetMode(gin.TestMode)
+
+	const nodeSecret = "proxy-audit-secret-0123456789abcdef"
+	jwtSecret := []byte("proxy-audit-jwt-secret-0123456789ab")
+	store, err := sqlite.New(filepath.Join(t.TempDir(), "proxy-audit.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	workerSrv := httptest.NewServer(workerHandler)
+	t.Cleanup(workerSrv.Close)
+	workerAddr := strings.TrimPrefix(workerSrv.URL, "http://")
+
+	app := &config.App{
+		Mode:       "master",
+		JWTSecret:  jwtSecret,
+		NodeSecret: nodeSecret,
+		SQLiteRepo: store,
+		AuditRepo:  store,
+	}
+	app.NodeService = nodes.New(&proxyTestDocker{}, nil, "master", nodeSecret, "local:3958", "127.0.0.1", "3958")
+	app.NodeService.RegisterNode(&model.NodeInfo{
+		ID:      "worker-1",
+		Name:    "worker",
+		Address: workerAddr,
+		Mode:    model.ModeWorker,
+		Status:  model.NodeStatusOnline,
+	})
+
+	engine := gin.New()
+	engine.Use(node.Proxy(app))
+	masterSrv := httptest.NewServer(engine)
+	t.Cleanup(masterSrv.Close)
+
+	userToken, err := middleware.GenerateToken("admin", false, jwtSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app, masterSrv, userToken
+}
+
+func postProxiedContainerAction(t *testing.T, masterSrv *httptest.Server, userToken string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, masterSrv.URL+"/api/containers/action?id=web1", strings.NewReader(`{"action":"restart"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+userToken)
+	req.Header.Set("X-Target-Node", "worker-1")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Drain the body so the Master handler has finished recording audit before assertions.
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return resp
+}
+
+func TestNodeProxyRecordsMasterAuditForProxiedMutation(t *testing.T) {
+	var gotPath string
+	app, masterSrv, userToken := newProxyAuditTestApp(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+
+	resp := postProxiedContainerAction(t, masterSrv, userToken)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("proxy status %d", resp.StatusCode)
+	}
+	if gotPath != "/api/containers/action" {
+		t.Fatalf("worker got unexpected path %q", gotPath)
+	}
+
+	records, err := app.AuditRepo.ListAuditLogs(sqlite.AuditLogFilter{})
+	if err != nil {
+		t.Fatalf("list audit logs: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("expected 1 audit record, got %d", len(records))
+	}
+	got := records[0]
+	if got.Actor != "admin" || got.NodeID != "worker-1" || got.Resource != "container" || got.Action != "action" || got.Status != "success" {
+		t.Fatalf("unexpected proxied audit record: %+v", got)
+	}
+	if got.Target != "web1" || got.Detail != "POST /api/containers/action (200)" {
+		t.Fatalf("unexpected proxied audit target/detail: %+v", got)
+	}
+}
+
+func TestNodeProxyDoesNotAuditProxiedRead(t *testing.T) {
+	app, masterSrv, userToken := newProxyAuditTestApp(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+
+	req, err := http.NewRequest(http.MethodGet, masterSrv.URL+"/api/containers", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+userToken)
+	req.Header.Set("X-Target-Node", "worker-1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("proxy status %d", resp.StatusCode)
+	}
+
+	records, err := app.AuditRepo.ListAuditLogs(sqlite.AuditLogFilter{})
+	if err != nil {
+		t.Fatalf("list audit logs: %v", err)
+	}
+	if len(records) != 0 {
+		t.Fatalf("GET must not be audited, got %d records: %+v", len(records), records)
+	}
+}
+
+func TestNodeProxyRecordsFailedAuditForWorkerError(t *testing.T) {
+	app, masterSrv, userToken := newProxyAuditTestApp(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+
+	resp := postProxiedContainerAction(t, masterSrv, userToken)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected worker 500, got %d", resp.StatusCode)
+	}
+
+	records, err := app.AuditRepo.ListAuditLogs(sqlite.AuditLogFilter{})
+	if err != nil {
+		t.Fatalf("list audit logs: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("expected 1 audit record, got %d", len(records))
+	}
+	got := records[0]
+	if got.Status != "failed" || got.NodeID != "worker-1" || got.Actor != "admin" {
+		t.Fatalf("unexpected failed proxy audit record: %+v", got)
+	}
+	if got.Detail != "POST /api/containers/action (500)" {
+		t.Fatalf("unexpected failed audit detail: %q", got.Detail)
+	}
+}
+
+func TestNodeProxyRecordsFailedAuditForUnreachableWorker(t *testing.T) {
+	app, masterSrv, userToken := newProxyAuditTestApp(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	// Point the registered worker at a closed local port to exercise proxy 502.
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closedAddr := strings.TrimPrefix(closed.URL, "http://")
+	closed.Close()
+	app.NodeService.RegisterNode(&model.NodeInfo{
+		ID:      "worker-1",
+		Name:    "worker",
+		Address: closedAddr,
+		Mode:    model.ModeWorker,
+		Status:  model.NodeStatusOnline,
+	})
+
+	resp := postProxiedContainerAction(t, masterSrv, userToken)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected 502 from unreachable worker, got %d", resp.StatusCode)
+	}
+
+	records, err := app.AuditRepo.ListAuditLogs(sqlite.AuditLogFilter{})
+	if err != nil {
+		t.Fatalf("list audit logs: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("expected 1 audit record, got %d", len(records))
+	}
+	got := records[0]
+	if got.Status != "failed" || got.NodeID != "worker-1" || got.Actor != "admin" {
+		t.Fatalf("unexpected unreachable proxy audit record: %+v", got)
+	}
+	if got.Detail != "POST /api/containers/action (502)" {
+		t.Fatalf("unexpected unreachable audit detail: %q", got.Detail)
 	}
 }

@@ -133,16 +133,13 @@ func (r *handlers) handleContainerTerminalWS(c *gin.Context) {
 				return
 			}
 			if mt == ws.TextMessage && len(message) > 0 && message[0] == '{' {
-				var resize struct {
-					Type string `json:"type"`
-					Cols int    `json:"cols"`
-					Rows int    `json:"rows"`
-				}
-				if json.Unmarshal(message, &resize) == nil && resize.Type == "resize" {
-					r.app.DockerRepo.ContainerExecResize(ctx, execID.ID, container.ResizeOptions{
-						Height: uint(resize.Rows),
-						Width:  uint(resize.Cols),
-					})
+				if height, width, ok := parseTerminalResize(message); ok {
+					if height > 0 && width > 0 {
+						r.app.DockerRepo.ContainerExecResize(ctx, execID.ID, container.ResizeOptions{
+							Height: height,
+							Width:  width,
+						})
+					}
 					continue
 				}
 			}
@@ -153,6 +150,27 @@ func (r *handlers) handleContainerTerminalWS(c *gin.Context) {
 	}()
 
 	wg.Wait()
+}
+
+const maxTerminalResizeDimension = 1000
+
+// parseTerminalResize parses a browser terminal control frame. ok reports that
+// the message is a resize control frame and must never be forwarded to container
+// stdin; height and width are zero when cols/rows are out of bounds.
+func parseTerminalResize(message []byte) (height, width uint, ok bool) {
+	var resize struct {
+		Type string `json:"type"`
+		Cols int    `json:"cols"`
+		Rows int    `json:"rows"`
+	}
+	if json.Unmarshal(message, &resize) != nil || resize.Type != "resize" {
+		return 0, 0, false
+	}
+	if resize.Cols <= 0 || resize.Rows <= 0 ||
+		resize.Cols > maxTerminalResizeDimension || resize.Rows > maxTerminalResizeDimension {
+		return 0, 0, true
+	}
+	return uint(resize.Rows), uint(resize.Cols), true
 }
 
 func (r *handlers) detectShell(ctx context.Context, containerID string) string {
