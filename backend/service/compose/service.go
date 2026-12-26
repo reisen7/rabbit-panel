@@ -138,6 +138,18 @@ func (s *Service) GetProjectFile(name string) (string, error) {
 	return s.fileRepo.GetComposeFile(name)
 }
 
+// ProjectExists 检查 Compose 项目目录是否存在。
+func (s *Service) ProjectExists(name string) bool {
+	return s.fileRepo.ComposeProjectExists(name)
+}
+
+// GetProjectEnvFile 获取项目 .env 文件；不存在时返回 exists=false。
+func (s *Service) GetProjectEnvFile(name string) (string, bool, error) {
+	s.filesMu.RLock()
+	defer s.filesMu.RUnlock()
+	return s.fileRepo.GetComposeEnvFile(name)
+}
+
 // DeleteProject 删除项目
 func (s *Service) DeleteProject(name string) error {
 	if err := filerepo.ValidateComposeProjectName(name); err != nil {

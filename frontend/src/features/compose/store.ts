@@ -28,12 +28,20 @@ export const useComposeStore = defineStore('compose', () => {
   const fileLoading = ref(false)
   const fileSaving = ref(false)
   const fileReadFailed = ref(false)
+  const envContent = ref<string>('')
+  const envExists = ref(false)
+  const envLoading = ref(false)
+  const envSaving = ref(false)
+  const envReadFailed = ref(false)
   let fileVersion = 0
   let revision: string | undefined
+  let envVersion = 0
+  let envRevision: string | undefined
   let nodeVersion = 0
   let statusVersion = 0
   // Do not cancel a POST on navigation. The worker may already be writing.
   const writes = new Map<string, Promise<string | undefined>>()
+  const envWrites = new Map<string, Promise<string | undefined>>()
   // The backend ties Docker execution to the request. Navigation only detaches the UI.
   const running = new Map<string, RunningAction>()
   const visibleTask = shallowRef<RunningAction>()
@@ -45,12 +53,19 @@ export const useComposeStore = defineStore('compose', () => {
 
   watch(selectedProject, () => {
     fileVersion++
+    envVersion++
     statusVersion++
     revision = undefined
+    envRevision = undefined
     fileLoading.value = false
     fileSaving.value = false
     fileReadFailed.value = false
     fileContent.value = ''
+    envLoading.value = false
+    envSaving.value = false
+    envReadFailed.value = false
+    envContent.value = ''
+    envExists.value = false
     const project = selectedProject.value
     visibleTask.value = project ? running.get(projectKey(project)) : undefined
     actionOutput.value = visibleTask.value?.output ?? ''
@@ -102,6 +117,7 @@ export const useComposeStore = defineStore('compose', () => {
     if (node !== nodeVersion) return false
     selectedProject.value = name
     await loadFileContent(name)
+    await loadEnvContent(name).catch(() => undefined)
     return node === nodeVersion
   }
 
@@ -166,6 +182,56 @@ export const useComposeStore = defineStore('compose', () => {
   }
 
   /**
+   * Load .env file content for a project
+   */
+  async function loadEnvContent(project: string): Promise<void> {
+    if (envSaving.value || project !== selectedProject.value) return
+    const version = ++envVersion
+    envLoading.value = true
+    try {
+      const pending = envWrites.get(projectKey(project))
+      if (pending) await pending.catch(() => undefined)
+      if (version !== envVersion) return
+      const file = await composeApi.getEnvFile(project)
+      if (version !== envVersion) return
+      envRevision = file.revision
+      envContent.value = file.content
+      envExists.value = file.exists
+      envReadFailed.value = false
+    } catch (error) {
+      if (version !== envVersion) return
+      envReadFailed.value = true
+      throw error
+    } finally {
+      if (version === envVersion) envLoading.value = false
+    }
+  }
+
+  async function saveEnvContent(project: string, content: string): Promise<boolean> {
+    if (project !== selectedProject.value || envLoading.value || envReadFailed.value) return false
+    const key = projectKey(project)
+    if (envWrites.has(key) || running.has(key)) return false
+    const version = envVersion
+    envSaving.value = true
+    const write = composeApi.saveEnvFile(project, content, { revision: envRevision, content: envContent.value })
+    envWrites.set(key, write)
+    try {
+      const nextRevision = await write
+      if (version !== envVersion) return false
+      envRevision = nextRevision
+      envContent.value = content
+      envExists.value = true
+      return true
+    } catch (error) {
+      if (version !== envVersion) return false
+      throw error
+    } finally {
+      envWrites.delete(key)
+      if (version === envVersion) envSaving.value = false
+    }
+  }
+
+  /**
    * Get project status with container details
    * @param project Project name
    */
@@ -226,7 +292,10 @@ export const useComposeStore = defineStore('compose', () => {
     if (!project) return
     const node = nodeVersion
     try {
-      await loadFileContent(project)
+      await Promise.all([
+        loadFileContent(project),
+        loadEnvContent(project).catch(() => undefined),
+      ])
       if (node === nodeVersion && selectedProject.value === project) await fetchProjectStatus(project)
     } catch {
       // The editor exposes failed reads; Axios reports status errors.
@@ -260,6 +329,11 @@ export const useComposeStore = defineStore('compose', () => {
     fileLoading,
     fileSaving,
     fileReadFailed,
+    envContent,
+    envExists,
+    envLoading,
+    envSaving,
+    envReadFailed,
     actionResult,
     actionLoading,
     actionStartedAt,
@@ -276,6 +350,8 @@ export const useComposeStore = defineStore('compose', () => {
     deleteProject,
     loadFileContent,
     saveFileContent,
+    loadEnvContent,
+    saveEnvContent,
     fetchProjectStatus,
     executeAction,
     selectProject,

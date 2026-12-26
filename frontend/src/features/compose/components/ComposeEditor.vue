@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, onUnmounted, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
-import { AlertTriangle, ChevronDown, ChevronUp, Loader2, Save, Search, Upload, X } from 'lucide-vue-next'
+import { AlertTriangle, ChevronDown, ChevronUp, Eye, EyeOff, Loader2, Save, Search, Upload, X } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { Button } from '@/components/ui/button'
 import { FilePicker, Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { maskDotEnvSecrets, validateComposeYaml } from '../validation'
 
 const { t } = useI18n()
 const toast = useToast()
@@ -17,15 +18,26 @@ const props = defineProps<{
   loading?: boolean
   saving?: boolean
   saveDisabled?: boolean
+  envContent?: string
+  envExists?: boolean
+  envLoading?: boolean
+  envSaving?: boolean
+  envSaveDisabled?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'save', content: string): void
   (e: 'change', content: string): void
+  (e: 'save-env', content: string): void
+  (e: 'change-env', content: string): void
 }>()
 
 const localContent = ref('')
 const originalContent = ref('')
+const localEnvContent = ref('')
+const originalEnvContent = ref('')
+const activeTab = ref<'compose' | 'env'>('compose')
+const maskEnv = ref(false)
 const filePicker = ref<InstanceType<typeof FilePicker>>()
 
 const findOpen = ref(false)
@@ -33,12 +45,17 @@ const query = ref('')
 const matchIndex = ref(0)
 const findField = ref<InstanceType<typeof Input>>()
 const findInput = computed(() => findField.value?.$el as HTMLInputElement | undefined)
-const editor = ref<InstanceType<typeof Textarea>>()
-const textarea = computed(() => editor.value?.$el as HTMLTextAreaElement | undefined)
+const composeEditor = ref<InstanceType<typeof Textarea>>()
+const envEditor = ref<InstanceType<typeof Textarea>>()
+const textarea = computed(() => {
+  const el = activeTab.value === 'env' ? envEditor.value : composeEditor.value
+  return el?.$el as HTMLTextAreaElement | undefined
+})
 const highlight = ref<HTMLDivElement>()
 
+const activeContent = computed(() => (activeTab.value === 'env' ? localEnvContent.value : localContent.value))
 // 浏览器会把 textarea 中的换行统一为 LF。只规范查找用的副本，保留草稿原文。
-const searchText = computed(() => localContent.value.replace(/\r\n?/g, '\n'))
+const searchText = computed(() => activeContent.value.replace(/\r\n?/g, '\n'))
 const matches = computed(() => {
   const offsets: number[] = []
   if (!query.value) return offsets
@@ -124,13 +141,17 @@ watch(query, () => { matchIndex.value = 0 })
 watch(matches, (items) => {
   if (matchIndex.value >= items.length) matchIndex.value = 0
 })
-watch([current, query, localContent], revealMatch, { flush: 'post' })
+watch([current, query, activeContent], revealMatch, { flush: 'post' })
 
 const hasChanges = computed(() => localContent.value !== originalContent.value)
+const hasEnvChanges = computed(() => localEnvContent.value !== originalEnvContent.value)
+const currentHasChanges = computed(() => (activeTab.value === 'env' ? hasEnvChanges.value : hasChanges.value))
+const validation = computed(() => validateComposeYaml(localContent.value, localEnvContent.value))
+const maskedEnvContent = computed(() => maskDotEnvSecrets(localEnvContent.value))
 
 const lineCount = computed(() => {
-  if (!localContent.value) return 0
-  return localContent.value.split('\n').length
+  if (!activeContent.value) return 0
+  return activeContent.value.split('\n').length
 })
 
 // Only the confirmed content from the parent advances the saved baseline.
@@ -139,21 +160,49 @@ watch([() => props.projectName, () => props.content], ([, content]) => {
   originalContent.value = content
 }, { immediate: true })
 
+watch([() => props.projectName, () => props.envContent], ([, content]) => {
+  const value = content ?? ''
+  localEnvContent.value = value
+  originalEnvContent.value = value
+}, { immediate: true })
+
 watch(() => props.projectName, () => {
   findOpen.value = false
   query.value = ''
+  activeTab.value = 'compose'
+  maskEnv.value = false
 })
 
 function handleInput() {
   emit('change', localContent.value)
 }
 
-const canSave = computed(() =>
+function handleEnvInput(event: Event) {
+  const target = event.target as HTMLTextAreaElement | null
+  emit('change-env', target ? target.value : localEnvContent.value)
+}
+
+function switchToEnv() {
+  activeTab.value = 'env'
+  maskEnv.value = false
+}
+
+const canSaveCompose = computed(() =>
   hasChanges.value && !!props.projectName && !props.saving && !props.loading && !props.saveDisabled
 )
+const canSaveEnv = computed(() =>
+  hasEnvChanges.value && !!props.projectName && !props.envSaving && !props.envLoading
+  && !props.envSaveDisabled && !props.loading && !props.saving
+)
+const canSave = computed(() => (activeTab.value === 'env' ? canSaveEnv.value : canSaveCompose.value))
+const currentSaving = computed(() => (activeTab.value === 'env' ? !!props.envSaving : !!props.saving))
 
 function handleSave() {
   if (!canSave.value) return
+  if (activeTab.value === 'env') {
+    emit('save-env', localEnvContent.value)
+    return
+  }
   emit('save', localContent.value)
 }
 
@@ -190,16 +239,28 @@ function handleFileSelect(file: File) {
 
 defineExpose({
   hasChanges,
+  hasEnvChanges,
   getContent: () => localContent.value,
+  getEnvContent: () => localEnvContent.value,
   loadDraft: (content: string) => {
     localContent.value = content
+  },
+  loadEnvDraft: (content: string) => {
+    localEnvContent.value = content
   },
   resetChanges: () => {
     localContent.value = originalContent.value
   },
+  resetEnvChanges: () => {
+    localEnvContent.value = originalEnvContent.value
+  },
   setContent: (content: string) => {
     localContent.value = content
     originalContent.value = content
+  },
+  setEnvContent: (content: string) => {
+    localEnvContent.value = content
+    originalEnvContent.value = content
   },
 })
 </script>
@@ -212,11 +273,12 @@ defineExpose({
         :disabled="!canSave"
         @click="handleSave"
       >
-        <Loader2 v-if="saving" class="animate-spin" />
+        <Loader2 v-if="currentSaving" class="animate-spin" />
         <Save v-else />
         {{ t('common.save') }}
       </Button>
       <Button
+        v-if="activeTab === 'compose'"
         size="sm"
         variant="outline"
         :disabled="!projectName || loading || saving"
@@ -224,6 +286,20 @@ defineExpose({
       >
         <Upload />
         {{ t('compose.upload') }}
+      </Button>
+      <Button
+        v-if="activeTab === 'env'"
+        type="button"
+        size="sm"
+        variant="outline"
+        :aria-pressed="maskEnv"
+        data-testid="toggle-env-mask"
+        :disabled="!projectName || envLoading"
+        @click="maskEnv = !maskEnv"
+      >
+        <Eye v-if="maskEnv" />
+        <EyeOff v-else />
+        {{ maskEnv ? t('compose.showEnvValues') : t('compose.maskEnvSecrets') }}
       </Button>
       <Button
         type="button"
@@ -238,10 +314,60 @@ defineExpose({
         {{ t('common.search') }}
       </Button>
       <FilePicker ref="filePicker" accept=".yml,.yaml" @select="handleFileSelect" />
-      <span v-if="hasChanges" class="inline-flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
+      <span v-if="currentHasChanges" class="inline-flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
         <AlertTriangle class="size-3.5" />
-        {{ t('compose.unsavedChanges') }}
+        {{ activeTab === 'env' ? t('compose.envUnsavedChanges') : t('compose.unsavedChanges') }}
       </span>
+    </div>
+
+    <div
+      v-if="projectName"
+      role="tablist"
+      class="flex items-center gap-1 px-3 pt-2 border-b bg-muted/20"
+    >
+      <Button
+        variant="plain"
+        type="button"
+        role="tab"
+        data-testid="tab-compose"
+        :aria-selected="activeTab === 'compose'"
+        class="inline-flex items-center gap-1.5 rounded-t-md border border-b-0 px-3 py-1.5 text-xs font-medium transition-colors"
+        :class="activeTab === 'compose' ? 'bg-background text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'"
+        @click="activeTab = 'compose'"
+      >
+        docker-compose.yml
+        <span
+          v-if="hasChanges"
+          data-testid="compose-unsaved-dot"
+          class="size-1.5 rounded-full bg-amber-500"
+          :title="t('compose.unsavedChanges')"
+        />
+      </Button>
+      <Button
+        variant="plain"
+        type="button"
+        role="tab"
+        data-testid="tab-env"
+        :aria-selected="activeTab === 'env'"
+        class="inline-flex items-center gap-1.5 rounded-t-md border border-b-0 px-3 py-1.5 text-xs font-medium transition-colors"
+        :class="activeTab === 'env' ? 'bg-background text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'"
+        @click="activeTab = 'env'"
+      >
+        .env
+        <span
+          v-if="hasEnvChanges"
+          data-testid="env-unsaved-dot"
+          class="size-1.5 rounded-full bg-amber-500"
+          :title="t('compose.envUnsavedChanges')"
+        />
+        <span
+          v-if="!envExists && !localEnvContent"
+          data-testid="env-new-badge"
+          class="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground"
+        >
+          {{ t('compose.envNew') }}
+        </span>
+      </Button>
     </div>
 
     <div v-if="findOpen" role="search" class="flex items-center gap-1 px-3 py-2 border-b bg-muted/30">
@@ -285,9 +411,46 @@ defineExpose({
       </Button>
     </div>
 
+    <template v-if="activeTab === 'compose' && projectName">
+      <div
+        v-if="validation.errors.length"
+        role="alert"
+        data-testid="yaml-error-banner"
+        class="mx-3 mt-3 space-y-1 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+      >
+        <div class="flex items-center gap-1.5 font-medium">
+          <AlertTriangle class="size-3.5 shrink-0" />
+          {{ t('compose.yamlInvalid') }}
+        </div>
+        <ul class="list-disc space-y-0.5 pl-5">
+          <li v-for="(error, index) in validation.errors" :key="index">
+            <span v-if="error.line" class="font-mono">L{{ error.line }}:{{ error.column ?? 1 }} </span>{{ error.message }}
+          </li>
+        </ul>
+      </div>
+      <div
+        v-if="validation.missingVars.length"
+        data-testid="missing-vars-banner"
+        class="mx-3 mt-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400"
+      >
+        <AlertTriangle class="size-3.5 shrink-0" />
+        <span class="min-w-0 flex-1">{{ t('compose.missingEnvVars', { vars: validation.missingVars.join(', ') }) }}</span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="switch-to-env"
+          @click="switchToEnv"
+        >
+          {{ t('compose.goToEnv') }}
+        </Button>
+      </div>
+    </template>
+
     <div class="relative flex-1 min-h-0 m-3">
       <Textarea
-        ref="editor"
+        v-if="activeTab === 'compose'"
+        ref="composeEditor"
         v-model="localContent"
         :placeholder="t('compose.editorPlaceholder')"
         :disabled="!projectName || loading || saving"
@@ -295,8 +458,25 @@ defineExpose({
         @input="handleInput"
         @scroll="syncScroll"
       />
+      <template v-else>
+        <Textarea
+          v-if="!maskEnv"
+          ref="envEditor"
+          v-model="localEnvContent"
+          :placeholder="t('compose.envEditorPlaceholder')"
+          :disabled="!projectName || loading || envLoading || envSaving"
+          :class="[textStyle, 'min-h-0 h-full resize-none']"
+          @input="handleEnvInput"
+          @scroll="syncScroll"
+        />
+        <pre
+          v-else
+          data-testid="env-masked-preview"
+          :class="[textStyle, 'min-h-0 h-full overflow-auto rounded-md border bg-muted/20 text-foreground']"
+        >{{ maskedEnvContent }}</pre>
+      </template>
       <div
-        v-if="current !== undefined"
+        v-if="current !== undefined && !(activeTab === 'env' && maskEnv)"
         ref="highlight"
         aria-hidden="true"
         :class="[textStyle, 'find-layer pointer-events-none absolute inset-px overflow-hidden text-transparent']"

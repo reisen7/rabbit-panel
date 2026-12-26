@@ -662,6 +662,17 @@ export default {
     statusPartial: 'Partial',
     statusStopped: 'Stopped',
     statusUnknown: 'Unknown',
+    envTab: 'Environment (.env)',
+    envNew: 'New',
+    envEditorPlaceholder: 'Edit .env here (one KEY=VALUE per line)...',
+    envUnsavedChanges: 'Unsaved .env changes',
+    envSaveSuccess: 'Environment saved successfully',
+    envSaveFailed: 'Failed to save environment',
+    maskEnvSecrets: 'Mask secrets',
+    showEnvValues: 'Show values',
+    yamlInvalid: 'Compose YAML syntax error',
+    missingEnvVars: 'Undefined variables: {vars}',
+    goToEnv: 'Go to .env',
   },
 
   // Nodes

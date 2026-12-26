@@ -662,6 +662,17 @@ export default {
     statusPartial: '部分运行',
     statusStopped: '已停止',
     statusUnknown: '未知',
+    envTab: '环境变量 (.env)',
+    envNew: '新建',
+    envEditorPlaceholder: '在此编辑 .env（每行 KEY=VALUE）...',
+    envUnsavedChanges: '有未保存的 .env 更改',
+    envSaveSuccess: '环境变量已保存',
+    envSaveFailed: '环境变量保存失败',
+    maskEnvSecrets: '隐藏敏感值',
+    showEnvValues: '显示明文',
+    yamlInvalid: 'Compose YAML 语法错误',
+    missingEnvVars: '未定义的变量：{vars}',
+    goToEnv: '前往 .env',
   },
 
   // Nodes

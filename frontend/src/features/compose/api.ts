@@ -177,6 +177,59 @@ export const composeApi = {
   },
 
   /**
+   * Get the project's .env file content with its revision metadata.
+   */
+  async getEnvFile(project: string): Promise<{ content: string; exists: boolean; revision?: string }> {
+    const response = await request.get<{ content?: unknown; exists?: unknown; revision?: unknown }>('/compose/env', {
+      headers: nodeHeaders(),
+      params: { project },
+    })
+    const data = response.data
+    if (!data || typeof data !== 'object' || typeof data.content !== 'string') {
+      throw new Error('Invalid Compose env response')
+    }
+    const revision = normalizeRevision(data.revision)
+      ?? normalizeRevision(readHeader(response.headers, 'x-compose-revision'))
+      ?? normalizeRevision(readHeader(response.headers, 'etag'))
+    return { content: data.content, exists: data.exists === true, revision }
+  },
+
+  /**
+   * Save the project's .env file content with conditional revision checks.
+   */
+  async saveEnvFile(
+    project: string,
+    content: string,
+    baseline?: { revision?: string; content?: string },
+  ): Promise<string | undefined> {
+    const revision = normalizeRevision(baseline?.revision)
+    const body = revision
+      ? { project, content, base_revision: revision }
+      : { project, content, base_content: baseline?.content ?? '' }
+    try {
+      const response = await request.post<{ status: string; revision?: string }>('/compose/env', body, {
+        headers: { ...nodeHeaders(), ...(revision ? { 'If-Match': revision } : {}) },
+        suppressErrorMessage: true,
+      })
+      if (response.data?.status !== 'success') throw new ComposeSaveUnconfirmed()
+      return normalizeRevision(response.data?.revision)
+        ?? normalizeRevision(readHeader(response.headers, 'x-compose-revision'))
+        ?? normalizeRevision(readHeader(response.headers, 'etag'))
+    } catch (error) {
+      if (!isAxiosError<{ error?: string }>(error)) throw error
+      const response = error.response
+      if (!response || isGatewayInterruption(response.status)) throw new ComposeSaveUnconfirmed()
+      if (response.status === 412) throw new ComposeFileChanged()
+      if (response.status === 401) {
+        handleUnauthorized()
+        throw new ComposeUnauthorized()
+      }
+      if (response.status >= 500 && !response.data?.error) throw new ComposeSaveUnconfirmed()
+      throw new Error(response.data?.error || error.message)
+    }
+  },
+
+  /**
    * Get the latest background Compose action status for a project.
    * The explicit target node prevents polling a different node after a switch.
    */

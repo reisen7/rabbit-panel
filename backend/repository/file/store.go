@@ -17,6 +17,8 @@ type Repository interface {
 	CreateProjectExclusive(name, content string) error
 	GetComposeFile(name string) (string, error)
 	SaveComposeFile(name, content string) error
+	GetComposeEnvFile(name string) (content string, exists bool, err error)
+	SaveComposeEnvFile(name, content string) error
 	DeleteComposeProject(name string) error
 
 	// Registries

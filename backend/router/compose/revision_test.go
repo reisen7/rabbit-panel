@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
+	servicecompose "rabbit-panel/service/compose"
 )
 
 func createComposeDemo(t *testing.T, engine *gin.Engine, content string) {
@@ -235,4 +237,186 @@ func TestComposeSaveRejectsMalformedWeakETagValidators(t *testing.T) {
 	if read.Body.String() != "before" {
 		t.Fatalf("malformed validator overwrote file: %q", read.Body.String())
 	}
+}
+
+func TestComposeEnvGetMissingEnvReturnsInitialRevision(t *testing.T) {
+	engine := newComposeTestEngine(t)
+	createComposeDemo(t, engine, "services: {}\n")
+
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, composeAuthRequest(t, http.MethodGet, "/api/compose/env?project=demo", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("read env: %d %s", rec.Code, rec.Body)
+	}
+	var payload struct {
+		Content  string `json:"content"`
+		Exists   bool   `json:"exists"`
+		Revision string `json:"revision"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode env response %q: %v", rec.Body, err)
+	}
+	wantRevision := servicecompose.FileETag("")
+	if payload.Content != "" || payload.Exists || payload.Revision != wantRevision {
+		t.Fatalf("payload=%+v, want empty content, exists=false, revision=%q", payload, wantRevision)
+	}
+	if rec.Header().Get("ETag") != wantRevision || rec.Header().Get("X-Compose-Revision") != wantRevision {
+		t.Fatalf("revision headers=%v", rec.Header())
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "private, no-store" {
+		t.Fatalf("Cache-Control=%q", cc)
+	}
+}
+
+func TestComposeEnvGetMissingProjectReturns404(t *testing.T) {
+	engine := newComposeTestEngine(t)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, composeAuthRequest(t, http.MethodGet, "/api/compose/env?project=missing", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing project env: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestComposeEnvGetRejectsInvalidProjectName(t *testing.T) {
+	engine := newComposeTestEngine(t)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, composeAuthRequest(t, http.MethodGet, "/api/compose/env?project=..%2fx", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid project env: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestComposeEnvSaveEnforcesConditionalRevision(t *testing.T) {
+	engine := newComposeTestEngine(t)
+	createComposeDemo(t, engine, "services: {}\n")
+
+	readEnv := func(t *testing.T) (string, bool) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, composeAuthRequest(t, http.MethodGet, "/api/compose/env?project=demo", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("read env: %d %s", rec.Code, rec.Body)
+		}
+		var payload struct {
+			Content  string `json:"content"`
+			Exists   bool   `json:"exists"`
+			Revision string `json:"revision"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode env response %q: %v", rec.Body, err)
+		}
+		return payload.Content, payload.Exists
+	}
+	saveEnv := func(body map[string]any, ifMatch string) *httptest.ResponseRecorder {
+		req := composeAuthRequest(t, http.MethodPost, "/api/compose/env", body)
+		if ifMatch != "" {
+			req.Header.Set("If-Match", ifMatch)
+		}
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		return rec
+	}
+	expectSaved := func(t *testing.T, rec *httptest.ResponseRecorder, content string) string {
+		t.Helper()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("save env: %d %s", rec.Code, rec.Body)
+		}
+		var payload struct {
+			Status   string `json:"status"`
+			Revision string `json:"revision"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode save env response %q: %v", rec.Body, err)
+		}
+		want := servicecompose.FileETag(content)
+		if payload.Status != "success" || payload.Revision != want {
+			t.Fatalf("payload=%+v, want success/%q", payload, want)
+		}
+		if rec.Header().Get("ETag") != want || rec.Header().Get("X-Compose-Revision") != want {
+			t.Fatalf("revision headers=%v", rec.Header())
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "private, no-store" {
+			t.Fatalf("Cache-Control=%q", cc)
+		}
+		return payload.Revision
+	}
+
+	// Initial creation uses FileETag("") as the revision of a missing .env.
+	initialTag := servicecompose.FileETag("")
+	first := expectSaved(t, saveEnv(map[string]any{
+		"project": "demo", "content": "A=1\n",
+	}, initialTag), "A=1\n")
+	if content, exists := readEnv(t); !exists || content != "A=1\n" {
+		t.Fatalf("env after create content=%q exists=%v", content, exists)
+	}
+
+	// Stale If-Match (including the old initial tag) is rejected with 412.
+	stale := saveEnv(map[string]any{"project": "demo", "content": "stale\n"}, initialTag)
+	if stale.Code != http.StatusPreconditionFailed {
+		t.Fatalf("stale If-Match: %d %s", stale.Code, stale.Body)
+	}
+	if content, _ := readEnv(t); content != "A=1\n" {
+		t.Fatalf("stale save changed env to %q", content)
+	}
+
+	// Weak proxy ETag is accepted.
+	expectSaved(t, saveEnv(map[string]any{
+		"project": "demo", "content": "B=2\n",
+	}, "W/"+first), "B=2\n")
+
+	// base_revision fallback works when proxies strip If-Match.
+	secondTag := servicecompose.FileETag("B=2\n")
+	expectSaved(t, saveEnv(map[string]any{
+		"project": "demo", "content": "C=3\n", "base_revision": secondTag,
+	}, ""), "C=3\n")
+
+	// base_content fallback works as well.
+	expectSaved(t, saveEnv(map[string]any{
+		"project": "demo", "content": "D=4\n", "base_content": "C=3\n",
+	}, ""), "D=4\n")
+
+	// Invalid / blank / duplicate preconditions fail closed with 412.
+	currentTag := servicecompose.FileETag("D=4\n")
+	for _, tc := range []struct {
+		name    string
+		ifMatch string
+		body    map[string]any
+	}{
+		{"blank If-Match", "   ", map[string]any{"project": "demo", "content": "x"}},
+		{"empty weak If-Match", "W/", map[string]any{"project": "demo", "content": "x"}},
+		{"wrong If-Match", `W/"bad"`, map[string]any{"project": "demo", "content": "x"}},
+		{"stale base_revision", "", map[string]any{"project": "demo", "content": "x", "base_revision": initialTag}},
+		{"blank base_revision", "", map[string]any{"project": "demo", "content": "x", "base_revision": "   "}},
+		{"stale base_content", "", map[string]any{"project": "demo", "content": "x", "base_content": "old"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := saveEnv(tc.body, tc.ifMatch)
+			if rec.Code != http.StatusPreconditionFailed {
+				t.Fatalf("code=%d body=%s, want 412", rec.Code, rec.Body)
+			}
+		})
+	}
+
+	t.Run("duplicate If-Match headers rejected", func(t *testing.T) {
+		req := composeAuthRequest(t, http.MethodPost, "/api/compose/env", map[string]any{
+			"project": "demo", "content": "x",
+		})
+		req.Header.Add("If-Match", currentTag)
+		req.Header.Add("If-Match", `"other"`)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusPreconditionFailed {
+			t.Fatalf("code=%d body=%s, want 412", rec.Code, rec.Body)
+		}
+	})
+	if content, _ := readEnv(t); content != "D=4\n" {
+		t.Fatalf("failed preconditions changed env to %q", content)
+	}
+
+	t.Run("invalid project name rejected", func(t *testing.T) {
+		rec := saveEnv(map[string]any{"project": "../evil", "content": "x"}, currentTag)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("code=%d body=%s, want 400", rec.Code, rec.Body)
+		}
+	})
 }

@@ -43,3 +43,21 @@ func (s *Service) SaveProjectFile(name, content, expectedETag string) error {
 	}
 	return s.fileRepo.SaveComposeFile(name, content)
 }
+
+// SaveProjectEnvFile 与 Compose 文件共享 filesMu 临界区；.env 尚不存在时
+// 以 FileETag("") 作为初始版本，旧客户端（无 expectedETag）直接保存。
+func (s *Service) SaveProjectEnvFile(name, content, expectedETag string) error {
+	s.filesMu.Lock()
+	defer s.filesMu.Unlock()
+	if expectedETag != "" {
+		current, _, err := s.fileRepo.GetComposeEnvFile(name)
+		if err != nil {
+			return fmt.Errorf("读取 Compose .env 文件版本: %w", err)
+		}
+		// A non-empty but malformed validator must never bypass the revision check.
+		if normalized := normalizeETag(expectedETag); normalized == "" || FileETag(current) != normalized {
+			return ErrFileChanged
+		}
+	}
+	return s.fileRepo.SaveComposeEnvFile(name, content)
+}

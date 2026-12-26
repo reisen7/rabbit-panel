@@ -182,6 +182,56 @@ func (r *Store) SaveComposeFile(name, content string) error {
 	return atomicfile.Write(filePath, []byte(content), mode)
 }
 
+// GetComposeEnvFile 读取项目的 .env 文件内容；文件尚不存在时返回 ("", false, nil)。
+func (r *Store) GetComposeEnvFile(name string) (string, bool, error) {
+	if err := ValidateComposeProjectName(name); err != nil {
+		return "", false, err
+	}
+	envPath := filepath.Join(r.GetComposeProjectDir(name), ".env")
+	info, err := os.Lstat(envPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if !info.Mode().IsRegular() {
+		return "", false, fmt.Errorf(".env 不是普通文件: %s", envPath)
+	}
+	data, err := os.ReadFile(envPath)
+	if err != nil {
+		return "", false, err
+	}
+	return string(data), true, nil
+}
+
+// SaveComposeEnvFile 原子保存项目 .env；权限固定为 0600，因为 .env 常含密钥。
+func (r *Store) SaveComposeEnvFile(name, content string) error {
+	if err := ValidateComposeProjectName(name); err != nil {
+		return err
+	}
+	dir := r.GetComposeProjectDir(name)
+	info, err := os.Stat(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("Compose 项目不存在: %s", name)
+		}
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("Compose 项目路径不是目录: %s", dir)
+	}
+	envPath := filepath.Join(dir, ".env")
+	if envInfo, err := os.Lstat(envPath); err == nil {
+		if !envInfo.Mode().IsRegular() {
+			return fmt.Errorf(".env 不是普通文件: %s", envPath)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return atomicfile.Write(envPath, []byte(content), 0600)
+}
+
 // DeleteComposeProject 删除 Compose 项目
 func (r *Store) DeleteComposeProject(name string) error {
 	if err := ValidateComposeProjectName(name); err != nil {

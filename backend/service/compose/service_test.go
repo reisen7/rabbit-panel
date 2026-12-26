@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -183,5 +184,88 @@ func TestCreateProjectExclusiveThroughServiceCreatesOnceAndPreservesExistingCont
 	}
 	if got, err := svc.GetProjectFile("fresh"); err != nil || got != "fresh-content" {
 		t.Fatalf("second exclusive overwrote content: %q err=%v", got, err)
+	}
+}
+
+func TestSaveProjectEnvFileEnforcesOptimisticLocking(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := filerepo.New()
+	if err := repo.EnsureComposeDir(); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateComposeProject("demo", "services: {}\n"); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(&countingDockerRepo{}, repo)
+
+	content, exists, err := svc.GetProjectEnvFile("demo")
+	if err != nil || content != "" || exists {
+		t.Fatalf("initial env=%q exists=%v err=%v", content, exists, err)
+	}
+
+	initialTag := FileETag("")
+	if err := svc.SaveProjectEnvFile("demo", "A=1\n", initialTag); err != nil {
+		t.Fatalf("initial creation with FileETag(\"\") failed: %v", err)
+	}
+	content, exists, err = svc.GetProjectEnvFile("demo")
+	if err != nil || !exists || content != "A=1\n" {
+		t.Fatalf("after create env=%q exists=%v err=%v", content, exists, err)
+	}
+
+	// Reusing the initial revision after creation must be rejected.
+	if err := svc.SaveProjectEnvFile("demo", "stale\n", initialTag); !errors.Is(err, ErrFileChanged) {
+		t.Fatalf("stale initial revision err=%v, want ErrFileChanged", err)
+	}
+	for _, bad := range []string{"W/", "   ", `W/"bad"`} {
+		if err := svc.SaveProjectEnvFile("demo", "bad\n", bad); !errors.Is(err, ErrFileChanged) {
+			t.Fatalf("malformed validator %q err=%v, want ErrFileChanged", bad, err)
+		}
+	}
+	if content, _, _ := svc.GetProjectEnvFile("demo"); content != "A=1\n" {
+		t.Fatalf("stale writes changed env to %q", content)
+	}
+
+	tag := FileETag("A=1\n")
+	if err := svc.SaveProjectEnvFile("demo", "B=2\n", tag); err != nil {
+		t.Fatalf("valid update failed: %v", err)
+	}
+	if content, _, _ := svc.GetProjectEnvFile("demo"); content != "B=2\n" {
+		t.Fatalf("updated env=%q", content)
+	}
+
+	// Concurrent saves sharing one revision: exactly one wins.
+	const workers = 8
+	sharedTag := FileETag("B=2\n")
+	start := make(chan struct{})
+	results := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			results <- svc.SaveProjectEnvFile("demo", "C="+string(rune('a'+i))+"\n", sharedTag)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	success, changed := 0, 0
+	for err := range results {
+		switch {
+		case err == nil:
+			success++
+		case errors.Is(err, ErrFileChanged):
+			changed++
+		default:
+			t.Fatalf("unexpected concurrent env save error: %v", err)
+		}
+	}
+	if success != 1 || changed != workers-1 {
+		t.Fatalf("success=%d changed=%d, want 1/%d", success, changed, workers-1)
+	}
+
+	if err := svc.SaveProjectEnvFile("missing", "X=1\n", FileETag("")); err == nil {
+		t.Fatal("expected saving env for missing project to fail")
 	}
 }

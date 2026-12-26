@@ -303,3 +303,102 @@ func TestCreateProjectExclusiveWriteFailureNeverRemovesForeignContent(t *testing
 		t.Fatalf("partial compose file survived cleanup: %v", statErr)
 	}
 }
+
+func TestComposeEnvFileMissingReturnsNotExists(t *testing.T) {
+	repo := newExclusiveTestStore(t)
+	if err := os.MkdirAll(repo.GetComposeProjectDir("demo"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	content, exists, err := repo.GetComposeEnvFile("demo")
+	if err != nil || content != "" || exists {
+		t.Fatalf("GetComposeEnvFile=%q exists=%v err=%v, want empty/false/nil", content, exists, err)
+	}
+}
+
+func TestSaveComposeEnvFileCreatesPrivateFileAndRoundTrips(t *testing.T) {
+	repo := newExclusiveTestStore(t)
+	if err := repo.CreateComposeProject("demo", "services: {}\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	const envContent = "SECRET_TOKEN=topsecret\nDB_PASSWORD=p@ss\n"
+	if err := repo.SaveComposeEnvFile("demo", envContent); err != nil {
+		t.Fatalf("SaveComposeEnvFile: %v", err)
+	}
+
+	envPath := filepath.Join(repo.GetComposeProjectDir("demo"), ".env")
+	info, err := os.Stat(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatalf("env perm=%o, want 600", info.Mode().Perm())
+	}
+	entries, err := os.ReadDir(repo.GetComposeProjectDir("demo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".tmp-") {
+			t.Fatalf("leftover temp file: %s", entry.Name())
+		}
+	}
+
+	content, exists, err := repo.GetComposeEnvFile("demo")
+	if err != nil || !exists || content != envContent {
+		t.Fatalf("GetComposeEnvFile=%q exists=%v err=%v", content, exists, err)
+	}
+}
+
+func TestComposeEnvFileRejectsSymlink(t *testing.T) {
+	repo := newExclusiveTestStore(t)
+	dir := repo.GetComposeProjectDir("demo")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "outside.env")
+	if err := os.WriteFile(target, []byte("OUTSIDE=1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(dir, ".env")
+	if err := os.Symlink(target, envPath); err != nil {
+		t.Skipf("symlink not supported in this environment: %v", err)
+	}
+
+	if _, _, err := repo.GetComposeEnvFile("demo"); err == nil {
+		t.Fatal("expected symlink .env read to be rejected")
+	}
+	if err := repo.SaveComposeEnvFile("demo", "OVERWRITE=1\n"); err == nil {
+		t.Fatal("expected symlink .env save to be rejected")
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "OUTSIDE=1\n" {
+		t.Fatalf("symlink target modified: %q err=%v", data, err)
+	}
+}
+
+func TestComposeEnvFileRejectsInvalidProjectName(t *testing.T) {
+	repo := newExclusiveTestStore(t)
+	for _, name := range []string{"../evil", "foo/bar", "", ".."} {
+		if _, _, err := repo.GetComposeEnvFile(name); err == nil {
+			t.Fatalf("GetComposeEnvFile(%q) succeeded, want error", name)
+		}
+		if err := repo.SaveComposeEnvFile(name, "A=1\n"); err == nil {
+			t.Fatalf("SaveComposeEnvFile(%q) succeeded, want error", name)
+		}
+	}
+}
+
+func TestSaveComposeEnvFileMissingProjectFails(t *testing.T) {
+	repo := newExclusiveTestStore(t)
+	if err := os.MkdirAll(repo.composeBaseDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveComposeEnvFile("ghost", "A=1\n"); err == nil {
+		t.Fatal("expected save to missing project directory to fail")
+	}
+	if _, err := os.Stat(repo.GetComposeProjectDir("ghost")); !os.IsNotExist(err) {
+		t.Fatalf("save created orphan project directory: %v", err)
+	}
+}

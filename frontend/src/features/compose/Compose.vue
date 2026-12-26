@@ -60,6 +60,11 @@ const {
   fileLoading,
   fileSaving,
   fileReadFailed,
+  envContent,
+  envExists,
+  envLoading,
+  envSaving,
+  envReadFailed,
   actionResult,
   actionLoading,
   actionStartedAt,
@@ -114,14 +119,17 @@ function getStatusText(status: string) {
 async function handleRefresh() {
   await composeStore.fetchProjects()
   if (selectedProject.value) {
-    await composeStore.fetchProjectStatus(selectedProject.value)
+    await Promise.all([
+      composeStore.fetchProjectStatus(selectedProject.value),
+      composeStore.loadEnvContent(selectedProject.value).catch(() => undefined),
+    ])
   }
 }
 
 async function handleSelectProject(name: string) {
   if (fileSaving.value || actionLoading.value || selectedProject.value === name) return
   const node = getTargetNodeId()
-  if (editorRef.value?.hasChanges) {
+  if (editorRef.value?.hasChanges || editorRef.value?.hasEnvChanges) {
     const ok = await confirm({
       title: t('common.warning'),
       description: t('compose.unsavedConfirm'),
@@ -197,11 +205,12 @@ async function openEditorDialog() {
   showEditorDialog.value = true
   await nextTick()
   dialogEditorRef.value?.loadDraft(editorRef.value?.getContent() ?? fileContent.value)
+  dialogEditorRef.value?.loadEnvDraft(editorRef.value?.getEnvContent() ?? envContent.value)
 }
 
 async function onEditorDialogOpenChange(open: boolean) {
-  if (!open && fileSaving.value) return
-  if (!open && dialogEditorRef.value?.hasChanges) {
+  if (!open && (fileSaving.value || envSaving.value)) return
+  if (!open && (dialogEditorRef.value?.hasChanges || dialogEditorRef.value?.hasEnvChanges)) {
     const ok = await confirm({
       title: t('common.warning'),
       description: t('compose.unsavedCloseConfirm'),
@@ -224,6 +233,20 @@ async function handleSaveFile(content: string) {
     if (error instanceof ComposeFileChanged) return toast.warning(t('compose.fileChanged'))
     if (error instanceof ComposeSaveUnconfirmed) return toast.warning(t('compose.saveUnknown'))
     toast.error(error instanceof Error ? error.message : t('compose.saveFailed'))
+  }
+}
+
+async function handleSaveEnv(content: string) {
+  if (!selectedProject.value) return
+
+  try {
+    const saved = await composeStore.saveEnvContent(selectedProject.value, content)
+    if (saved) toast.success(t('compose.envSaveSuccess'))
+  } catch (error) {
+    if (error instanceof ComposeUnauthorized) return
+    if (error instanceof ComposeFileChanged) return toast.warning(t('compose.fileChanged'))
+    if (error instanceof ComposeSaveUnconfirmed) return toast.warning(t('compose.saveUnknown'))
+    toast.error(error instanceof Error ? error.message : t('compose.envSaveFailed'))
   }
 }
 
@@ -465,8 +488,14 @@ onMounted(async () => {
               :loading="fileLoading"
               :saving="fileSaving"
               :save-disabled="actionLoading"
+              :env-content="envContent"
+              :env-exists="envExists"
+              :env-loading="envLoading"
+              :env-saving="envSaving"
+              :env-save-disabled="actionLoading || envReadFailed"
               @save="handleSaveFile"
               @change="handleFileChange"
+              @save-env="handleSaveEnv"
             />
           </div>
         </template>
@@ -532,7 +561,13 @@ onMounted(async () => {
             :loading="fileLoading"
             :saving="fileSaving"
             :save-disabled="actionLoading"
+            :env-content="envContent"
+            :env-exists="envExists"
+            :env-loading="envLoading"
+            :env-saving="envSaving"
+            :env-save-disabled="actionLoading || envReadFailed"
             @save="handleSaveFile"
+            @save-env="handleSaveEnv"
           />
         </div>
       </DialogContent>

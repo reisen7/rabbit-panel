@@ -23,6 +23,8 @@ func Register(api *gin.RouterGroup, svc *compose.Service) {
 	api.POST("/compose/create-exclusive", r.handleCreateComposeExclusive)
 	api.GET("/compose/file", r.handleComposeFile)
 	api.POST("/compose/file", r.handleComposeFile)
+	api.GET("/compose/env", r.handleComposeEnvFile)
+	api.POST("/compose/env", r.handleComposeEnvFile)
 	api.POST("/compose/action", r.handleComposeAction)
 	api.GET("/compose/action/status", r.handleComposeActionStatus)
 	api.POST("/compose/delete", r.handleComposeDelete)
@@ -186,6 +188,91 @@ func resolveExpectedRevision(ifMatchHeaders []string, baseRevision, baseContent 
 
 func (r *handlers) handleComposeSaveFile(c *gin.Context) {
 	r.handleComposeFile(c)
+}
+
+const maxComposeEnvBodyBytes = 1 << 20
+
+func (r *handlers) handleComposeEnvFile(c *gin.Context) {
+	if c.Request.Method == http.MethodGet {
+		r.handleComposeEnvRead(c)
+		return
+	}
+	if c.Request.Method == http.MethodPost {
+		r.handleComposeEnvSave(c)
+	}
+}
+
+func (r *handlers) handleComposeEnvRead(c *gin.Context) {
+	name := c.Query("project")
+	if err := filerepo.ValidateComposeProjectName(name); err != nil {
+		respond.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !r.service.ProjectExists(name) {
+		respond.Error(c, http.StatusNotFound, "Compose project not found")
+		return
+	}
+	content, exists, err := r.service.GetProjectEnvFile(name)
+	if err != nil {
+		respond.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	revision := compose.FileETag(content)
+	setComposeRevisionHeaders(c, revision)
+	c.JSON(http.StatusOK, struct {
+		Content  string `json:"content"`
+		Exists   bool   `json:"exists"`
+		Revision string `json:"revision"`
+	}{Content: content, Exists: exists, Revision: revision})
+}
+
+func (r *handlers) handleComposeEnvSave(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxComposeEnvBodyBytes)
+	var reqBody struct {
+		Project      string  `json:"project"`
+		Content      string  `json:"content"`
+		BaseRevision *string `json:"base_revision"`
+		BaseContent  *string `json:"base_content"`
+	}
+	if err := c.ShouldBindJSON(&reqBody); err != nil {
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
+		return
+	}
+	if err := filerepo.ValidateComposeProjectName(reqBody.Project); err != nil {
+		respond.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	expected, invalidPrecondition := resolveExpectedRevision(
+		c.Request.Header.Values("If-Match"),
+		reqBody.BaseRevision,
+		reqBody.BaseContent,
+	)
+	if invalidPrecondition {
+		c.JSON(http.StatusPreconditionFailed, gin.H{"code": "compose_changed", "error": compose.ErrFileChanged.Error()})
+		return
+	}
+	err := r.service.SaveProjectEnvFile(reqBody.Project, reqBody.Content, expected)
+	if errors.Is(err, compose.ErrFileChanged) {
+		c.JSON(http.StatusPreconditionFailed, gin.H{"code": "compose_changed", "error": err.Error()})
+		return
+	}
+	if err != nil {
+		respond.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	revision := compose.FileETag(reqBody.Content)
+	setComposeRevisionHeaders(c, revision)
+	c.JSON(http.StatusOK, struct {
+		Status   string `json:"status"`
+		Revision string `json:"revision"`
+	}{Status: "success", Revision: revision})
+}
+
+func setComposeRevisionHeaders(c *gin.Context, revision string) {
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("ETag", revision)
+	// Custom headers survive proxy gzip, which may weaken or strip ETag.
+	c.Header("X-Compose-Revision", revision)
 }
 
 func (r *handlers) handleComposeAction(c *gin.Context) {
