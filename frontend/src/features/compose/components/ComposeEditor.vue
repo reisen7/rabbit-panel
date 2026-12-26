@@ -254,6 +254,10 @@ defineExpose({
   resetEnvChanges: () => {
     localEnvContent.value = originalEnvContent.value
   },
+  applyDraft: (content: string, env?: string) => {
+    localContent.value = content
+    if (env !== undefined) localEnvContent.value = env
+  },
   setContent: (content: string) => {
     localContent.value = content
     originalContent.value = content

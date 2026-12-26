@@ -62,3 +62,18 @@ type AgentChatResponse struct {
 	Success bool   `json:"success"`
 	Error   string `json:"error,omitempty"`
 }
+
+// ComposeGenerateRequest 只读 Compose 配置生成请求。
+type ComposeGenerateRequest struct {
+	Prompt       string `json:"prompt"`
+	ExistingYAML string `json:"existing_yaml,omitempty"`
+	ExistingEnv  string `json:"existing_env,omitempty"`
+	Language     string `json:"language,omitempty"`
+}
+
+// ComposeGenerateResponse 只读 Compose 配置生成结果。
+type ComposeGenerateResponse struct {
+	YAML    string `json:"yaml"`
+	Env     string `json:"env"`
+	Summary string `json:"summary"`
+}

@@ -44,6 +44,7 @@ declare module 'vue' {
     Checkbox: typeof import('./components/ui/checkbox/Checkbox.vue')['default']
     CommandPalette: typeof import('./layouts/components/CommandPalette.vue')['default']
     ComposeActions: typeof import('./features/compose/components/ComposeActions.vue')['default']
+    ComposeAiGenerateDialog: typeof import('./features/compose/components/ComposeAiGenerateDialog.vue')['default']
     ComposeEditor: typeof import('./features/compose/components/ComposeEditor.vue')['default']
     ConfirmDialog: typeof import('./components/common/ConfirmDialog.vue')['default']
     ContainerActions: typeof import('./features/container/components/ContainerActions.vue')['default']

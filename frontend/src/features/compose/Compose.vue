@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, reactive, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, reactive, watch, nextTick } from 'vue'
 import { storeToRefs } from 'pinia'
 import {
   Box,
@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Terminal,
   FileText,
   Trash2,
@@ -19,10 +20,14 @@ import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
 import { getTargetNodeId } from '@/features/node/targetNode'
+import { useNodesStore } from '@/features/node/store'
+import { useDiagnosis } from '@/features/agent/useDiagnosis'
+import type { ComposeGenerateResult } from '@/features/agent/api'
 import { ComposeFileChanged, ComposeSaveUnconfirmed, ComposeUnauthorized } from './api'
 import { useComposeStore } from './store'
 import ComposeEditor from './components/ComposeEditor.vue'
 import ComposeActions from './components/ComposeActions.vue'
+import ComposeAiGenerateDialog from './components/ComposeAiGenerateDialog.vue'
 import ContainerLogsDialog from '@/features/container/components/ContainerLogsDialog.vue'
 import ContainerTerminal from '@/features/container/components/ContainerTerminal.vue'
 import FileExplorer from '@/features/container/components/FileExplorer.vue'
@@ -51,6 +56,8 @@ const { t } = useI18n()
 const toast = useToast()
 const { confirm } = useConfirm()
 const composeStore = useComposeStore()
+const nodesStore = useNodesStore()
+const { diagnoseComposeFailure, cancelPreparation } = useDiagnosis()
 
 const {
   filteredProjects,
@@ -82,6 +89,10 @@ const showLogsDialog = ref(false)
 const showTerminalDialog = ref(false)
 const showFilesDialog = ref(false)
 const showEditorDialog = ref(false)
+const showAiGenerateDialog = ref(false)
+const aiTargetProject = ref<string | null>(null)
+const aiContextYaml = ref('')
+const aiContextEnv = ref('')
 const dialogEditorRef = ref<InstanceType<typeof ComposeEditor> | null>(null)
 const selectedContainerId = ref('')
 const selectedContainerName = ref('')
@@ -222,6 +233,35 @@ async function onEditorDialogOpenChange(open: boolean) {
   showEditorDialog.value = open
 }
 
+const currentNodeName = computed(() => {
+  return nodesStore.nodes.find((node) => node.id === nodesStore.currentNodeId)?.name || t('node.master')
+})
+
+function openAiGenerateDialog() {
+  if (!selectedProject.value || fileSaving.value || fileLoading.value || fileReadFailed.value) return
+  aiTargetProject.value = selectedProject.value
+  aiContextYaml.value = editorRef.value?.getContent() ?? fileContent.value
+  aiContextEnv.value = editorRef.value?.getEnvContent() ?? envContent.value
+  showAiGenerateDialog.value = true
+}
+
+function handleAiGenerateApplied(result: ComposeGenerateResult) {
+  if (!selectedProject.value || selectedProject.value !== aiTargetProject.value) return
+  editorRef.value?.applyDraft(result.yaml, result.env ? result.env : undefined)
+  toast.success(result.summary || t('compose.aiGenerateApplied'))
+}
+
+async function handleDiagnoseCompose() {
+  if (!selectedProject.value || !actionOutput.value || actionLoading.value) return
+  await diagnoseComposeFailure({
+    projectName: selectedProject.value,
+    action: currentAction.value || 'action',
+    output: actionOutput.value,
+    nodeId: getTargetNodeId(),
+    nodeName: currentNodeName.value,
+  })
+}
+
 async function handleSaveFile(content: string) {
   if (!selectedProject.value) return
 
@@ -285,14 +325,23 @@ watch(searchQuery, () => {
   composeStore.setSearch(searchQuery.value)
 })
 
+watch(selectedProject, () => {
+  showAiGenerateDialog.value = false
+  aiTargetProject.value = null
+})
+
 watch(getTargetNodeId, () => {
   showEditorDialog.value = false
   showCreateDialog.value = false
   showTerminalDialog.value = false
   showLogsDialog.value = false
   showFilesDialog.value = false
+  showAiGenerateDialog.value = false
+  aiTargetProject.value = null
   resetCreateForm()
 })
+
+onUnmounted(cancelPreparation)
 
 onMounted(async () => {
   composeStore.selectProject(null)
@@ -459,6 +508,7 @@ onMounted(async () => {
             :status="currentProject?.status"
             @action="handleAction"
             @clear="handleClearOutput"
+            @diagnose="handleDiagnoseCompose"
           />
 
           <!-- Editor -->
@@ -468,8 +518,17 @@ onMounted(async () => {
               <span>{{ t('compose.editor') }}</span>
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="sm"
                 class="ml-auto"
+                :disabled="fileSaving || fileLoading || fileReadFailed"
+                @click="openAiGenerateDialog"
+              >
+                <Sparkles class="size-3.5" />
+                {{ t('compose.aiGenerate') }}
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
                 :title="t('compose.editorExpand')"
                 :disabled="fileSaving || fileLoading || fileReadFailed"
                 @click="openEditorDialog"
@@ -574,6 +633,13 @@ onMounted(async () => {
         </div>
       </DialogContent>
     </Dialog>
+
+    <ComposeAiGenerateDialog
+      v-model:open="showAiGenerateDialog"
+      :existing-yaml="aiContextYaml"
+      :existing-env="aiContextEnv"
+      @apply="handleAiGenerateApplied"
+    />
 
     <ContainerLogsDialog
       v-model:visible="showLogsDialog"

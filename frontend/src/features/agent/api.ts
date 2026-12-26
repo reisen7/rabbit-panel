@@ -150,6 +150,55 @@ async function readResponseError(response: Response): Promise<string> {
     }
 }
 
+export interface ComposeGeneratePayload {
+    prompt: string
+    existing_yaml?: string
+    existing_env?: string
+    language?: string
+}
+
+export interface ComposeGenerateResult {
+    yaml: string
+    env: string
+    summary: string
+}
+
+function readComposeGenerateError(error: unknown): string {
+    if (error && typeof error === 'object') {
+        const data = (error as { response?: { data?: unknown } }).response?.data
+        if (typeof data === 'string' && data.trim()) return data.trim()
+        if (data && typeof data === 'object') {
+            const record = data as { error?: unknown; message?: unknown }
+            if (typeof record.error === 'string' && record.error.trim()) return record.error.trim()
+            if (typeof record.message === 'string' && record.message.trim()) return record.message.trim()
+        }
+    }
+    if (error instanceof Error && error.message.trim()) return error.message.trim()
+    return 'compose generation failed'
+}
+
+/** Generates Compose drafts through the read-only agent endpoint. */
+export async function generateComposeConfig(
+    payload: ComposeGeneratePayload,
+    signal?: AbortSignal,
+): Promise<ComposeGenerateResult> {
+    try {
+        const response = await request.post<ComposeGenerateResult>('/agent/generate-compose', payload, {
+            timeout: 95000,
+            signal,
+            suppressErrorMessage: true,
+        })
+        return response.data
+    } catch (error) {
+        if (signal?.aborted || isAbortError(error)) throw error
+        if (isUnauthorizedError(error)) {
+            handleUnauthorized()
+            throw new AgentUnauthorizedError()
+        }
+        throw new Error(readComposeGenerateError(error))
+    }
+}
+
 export interface DiagnosisStreamRequest {
     message: string
     node_id: string

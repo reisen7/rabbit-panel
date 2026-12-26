@@ -114,6 +114,14 @@ interface PrepareContext {
   addNotice: (notice: string) => void
 }
 
+export interface ComposeFailureDiagnosisInput {
+  projectName: string
+  action: string
+  output: string
+  nodeId?: string
+  nodeName?: string
+}
+
 export function useDiagnosis() {
   const { t, language } = useI18n()
   const toast = useToast()
@@ -534,6 +542,45 @@ export function useDiagnosis() {
     })
   }
 
+  const diagnoseComposeFailure = async (input: ComposeFailureDiagnosisInput): Promise<void> => {
+    const frozenTarget: DiagnosisTarget = {
+      nodeId: input.nodeId ?? '',
+      nodeName: input.nodeName,
+      containerId: '',
+      containerName: `compose:${input.projectName}`,
+    }
+    const frozenAction = input.action
+    const frozenOutput = input.output
+    const targetLabel = redactedTargetLabel(frozenTarget)
+
+    await executeDiagnosis(targetLabel, async ({ addNotice }) => {
+      const notices: string[] = []
+      const recordNotice = (notice: string) => {
+        notices.push(notice)
+        addNotice(notice)
+      }
+
+      const actionNotice = `Compose action: ${redactDiagnosticText(frozenAction || 'action')}`
+      recordNotice(actionNotice)
+      const selectedLogs = selectDiagnosticLogs(redactDiagnosticText(frozenOutput).split('\n'))
+      if (selectedLogs.length === 0) {
+        recordNotice(t('agent.diagnosisNoLogs'))
+      }
+
+      const context: DiagnosisContext = {
+        target: frozenTarget,
+        logs: selectedLogs,
+        notices,
+      }
+      return {
+        language: currentLanguage(),
+        context,
+        targetLabel,
+        summary: buildSummary(frozenTarget, { logCount: selectedLogs.length }),
+      }
+    })
+  }
+
   const cancelPreparation = () => {
     if (agentStore.activity === 'preparingDiagnosis') {
       activeController?.abort()
@@ -543,6 +590,7 @@ export function useDiagnosis() {
   return {
     diagnoseLogs,
     diagnoseAlert,
+    diagnoseComposeFailure,
     cancelPreparation,
   }
 }
