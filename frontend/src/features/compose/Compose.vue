@@ -354,6 +354,8 @@ onMounted(async () => {
               variant="ghost"
               size="icon-sm"
               class="text-destructive hover:text-destructive opacity-80 group-hover:opacity-100 shrink-0"
+              :aria-label="t('common.delete')"
+              :title="t('common.delete')"
               :disabled="fileSaving || actionLoading"
               @click.stop="handleDeleteProject(project.name)"
             >

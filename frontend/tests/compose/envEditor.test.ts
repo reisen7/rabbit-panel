@@ -176,6 +176,16 @@ describe('ComposeEditor env tab', () => {
     expect(banner.text().length).toBeGreaterThan(5)
   })
 
+  it('hides the YAML error banner for an empty compose file', async () => {
+    const wrapper = mount(ComposeEditor, {
+      props: { projectName: 'demo', content: '' },
+    })
+    expect(wrapper.find('[data-testid="yaml-error-banner"]').exists()).toBe(false)
+
+    await wrapper.setProps({ content: 'services:\n  web: [broken' })
+    expect(wrapper.find('[data-testid="yaml-error-banner"]').exists()).toBe(true)
+  })
+
   it('lists undefined variables and jumps to the env tab', async () => {
     const wrapper = mount(ComposeEditor, {
       props: {

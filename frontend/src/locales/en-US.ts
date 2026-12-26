@@ -171,6 +171,8 @@ export default {
     lightMode: 'Light Mode',
     profile: 'Profile',
     changePassword: 'Change Password',
+    toggleSidebar: 'Toggle sidebar',
+    openMenu: 'Open navigation menu',
   },
 
   // Auth

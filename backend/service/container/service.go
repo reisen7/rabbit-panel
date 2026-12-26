@@ -253,9 +253,15 @@ func (s *Service) convertContainers(containers []types.Container) []model.Contai
 
 		ports := ""
 		var portMappings []string
+		seenPorts := make(map[string]struct{}, len(c.Ports))
 		for _, p := range c.Ports {
 			if p.PublicPort != 0 {
-				portMappings = append(portMappings, fmt.Sprintf("%d:%d", p.PublicPort, p.PrivatePort))
+				mapping := fmt.Sprintf("%d:%d", p.PublicPort, p.PrivatePort)
+				if _, seen := seenPorts[mapping]; seen {
+					continue
+				}
+				seenPorts[mapping] = struct{}{}
+				portMappings = append(portMappings, mapping)
 			}
 		}
 		if len(portMappings) > 0 {

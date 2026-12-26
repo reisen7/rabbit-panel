@@ -171,6 +171,8 @@ export default {
     lightMode: '浅色模式',
     profile: '个人信息',
     changePassword: '修改密码',
+    toggleSidebar: '切换侧边栏',
+    openMenu: '打开导航菜单',
   },
 
   // Auth
