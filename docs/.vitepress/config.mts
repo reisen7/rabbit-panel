@@ -75,6 +75,8 @@ export default defineConfig({
               items: [
                 { text: 'AI 运维助手与微信联动', link: '/guide/ai-agent' },
                 { text: '容器异常实时告警', link: '/guide/alerts' },
+                { text: '容器运维与诊断', link: '/guide/container-ops' },
+                { text: 'Compose 协作与效率工具', link: '/guide/workflow-tools' },
               ],
             },
             {
@@ -141,6 +143,8 @@ export default defineConfig({
               items: [
                 { text: 'AI Assistant & WeChat', link: '/en/guide/ai-agent' },
                 { text: 'Real-Time Container Alerts', link: '/en/guide/alerts' },
+                { text: 'Container Ops & Diagnosis', link: '/en/guide/container-ops' },
+                { text: 'Compose Workflow & Efficiency', link: '/en/guide/workflow-tools' },
               ],
             },
             {

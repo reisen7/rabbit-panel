@@ -22,6 +22,15 @@ To prevent accidental changes or indirect prompt injection from untrusted contai
 2. **Restricted Non-Interactive Channels**: On WeChat, destructive/mutating tools are automatically blocked and redirected to the web panel.
 3. **Host Escape Protections**: Host bind mounts, `--privileged`, `--network=host`, and Compose path traversal are rejected by default, and tool outputs are wrapped in untrusted data boundaries.
 
+## One-Click Read-Only Diagnosis
+
+Beyond conversational chat, Rabbit Panel exposes an **AI Diagnose** entry in both **Container Logs** and **Alert History** (see [Container Operations & Diagnosis](/en/guide/container-ops)):
+
+1. **Read-only single-turn analysis**: calls the dedicated `POST /api/agent/diagnose` endpoint for one streamed LLM request with no tool execution, no commands, no container changes, and no chat history reads or writes.
+2. **Client + server redaction**: only whitelisted container summaries, logs, or alert summaries are collected; JWTs, PEM private keys, cloud / GitHub / Slack tokens, `Authorization` / `Cookie` headers, URL credentials, and sensitive key-value pairs are hidden, and the server rejects payloads that still contain suspected secrets.
+3. **Structured answer**: returns possible root causes, key evidence, and troubleshooting & fix suggestions, separating confirmed facts from hypotheses and flagging destructive actions that need confirmation.
+4. **Cancellable**: streams in the floating panel and can be cancelled at any time; it shares the agent busy lock and requires the AI assistant to be configured under **Agent Settings**.
+
 ## WeChat Remote Operations
 
 In **Agent Settings → WeChat Connection**:

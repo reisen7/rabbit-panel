@@ -67,6 +67,12 @@ TLS_ENABLED=true
 PORT=3958
 ```
 
+## 上手速览
+
+- **仪表盘**：展示高负载容器 Top 5（CPU / 内存切换）与纯规则安全与资源体检，可直接跳转到容器日志、镜像或存储卷。
+- **容器页**：支持 Logs Pro 彩色日志与 `.log` 导出、一键只读 AI 诊断、导出 Compose / `docker run` 配置，以及多选批量启停 / 重启 / 删除（详见[容器运维与诊断](/guide/container-ops)）。
+- **效率入口**：按 `Ctrl+K`（macOS `Cmd+K`）打开全局命令面板快速跳转页面、容器、Compose 项目、节点或执行操作；右上角用户菜单可打开 **操作审计日志**（详见[Compose 协作与效率工具](/guide/workflow-tools)）。
+
 ## 从源码构建
 
 环境要求：Go `1.25+`、Node.js `>= 20.19`。

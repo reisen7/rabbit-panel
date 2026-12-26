@@ -31,3 +31,5 @@ Open **Scheduled tasks → Notifications → Checks** to create checks for one o
 ## Alert History
 
 **Notifications → Push history** displays the live alert history (retaining the latest 500 records in SQLite), showing event badges, delivery status (`Sent` / `Failed` + error message), node/container info, and timestamps, with refresh and clear actions.
+
+Each record also offers quick actions: jump to the target container, open its logs directly, or click **AI Diagnose** for a read-only analysis based on the alert and container context (client/server secret redaction, zero tool execution or changes; see [Container Operations & Diagnosis](/en/guide/container-ops)).

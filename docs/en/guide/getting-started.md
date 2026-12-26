@@ -54,6 +54,12 @@ chmod +x rabbit-panel-linux-amd64
 
 `JWT_SECRET` and `NODE_SECRET` are auto-generated on first boot and persisted in `./data/secrets.env` (`0600`) so sessions survive restarts.
 
+## Quick Tour
+
+- **Dashboard**: Top 5 resource containers (CPU / Memory toggle) plus a deterministic Security & Resource Audit with links to container logs, images, or volumes.
+- **Containers**: Logs Pro with ANSI highlighting and `.log` export, one-click read-only AI diagnosis, export to Compose / `docker run`, and multi-select batch start / stop / restart / delete (see [Container Operations & Diagnosis](/en/guide/container-ops)).
+- **Efficiency**: press `Ctrl+K` (`Cmd+K` on macOS) for the global command palette across pages, containers, Compose projects, nodes, and actions; the top-right user menu opens the **Operation Audit Log** (see [Compose Workflow & Efficiency](/en/guide/workflow-tools)).
+
 ## Build from Source
 
 Requirements: Go `1.25+`, Node.js `>= 20.19`.
