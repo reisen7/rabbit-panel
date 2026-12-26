@@ -20,6 +20,7 @@ import {
   Moon,
   Building2,
   Network,
+  Search,
   Settings,
   Sun,
   User,
@@ -41,6 +42,8 @@ import { useUpdateStore } from '@/features/update/store'
 import SystemMonitor from '@/features/dashboard/components/SystemMonitor.vue'
 import ChangePasswordDialog from '@/features/auth/components/ChangePasswordDialog.vue'
 import SettingsDialog from '@/layouts/components/SettingsDialog.vue'
+import CommandPalette from '@/layouts/components/CommandPalette.vue'
+import { isCommandPaletteShortcut, type CommandItem } from '@/layouts/components/commandPalette'
 import AuditLogDialog from '@/features/audit/components/AuditLogDialog.vue'
 import AgentChatFloat from '@/features/agent/components/AgentChatFloat.vue'
 import ImageSearchFloat from '@/features/image/components/ImageSearchFloat.vue'
@@ -100,6 +103,7 @@ const drawerVisible = ref(false)
 const showPasswordDialog = ref(false)
 const showSettingsDialog = ref(false)
 const showAuditDialog = ref(false)
+const showCommandPalette = ref(false)
 const isUpdating = computed(() => ['running', 'applying'].includes(updateStore.taskStatus?.status ?? ''))
 const updateProgressText = computed(() => {
   if (!isUpdating.value) return ''
@@ -198,6 +202,118 @@ function toggleDrawer() {
   drawerVisible.value = !drawerVisible.value
 }
 
+function handleGlobalKeydown(event: KeyboardEvent) {
+  if (!isCommandPaletteShortcut(event)) return
+  event.preventDefault()
+  showCommandPalette.value = !showCommandPalette.value
+}
+
+const commandItems = computed<CommandItem[]>(() => {
+  const items: CommandItem[] = menuItems.value.map((item) => ({
+    id: `page:${item.index}`,
+    group: 'pages',
+    title: item.title,
+    subtitle: item.index,
+    keywords: [item.index],
+    run: () => { void router.push(item.index) },
+  }))
+
+  items.push({
+    id: 'page:/settings/update',
+    group: 'pages',
+    title: t('sideNav.updateSettings'),
+    subtitle: '/settings/update',
+    keywords: ['update', 'upgrade', '/settings/update'],
+    run: () => { void router.push('/settings/update') },
+  })
+
+  for (const container of containerStore.containers) {
+    items.push({
+      id: `container:${container.id}`,
+      group: 'containers',
+      title: container.name,
+      subtitle: container.image,
+      keywords: [container.image, container.id, container.state, container.status],
+      badge: container.state,
+      run: () => {
+        containerStore.setSearch(container.name)
+        void router.push('/containers')
+      },
+    })
+  }
+
+  for (const project of composeStore.projects) {
+    items.push({
+      id: `compose:${project.name}`,
+      group: 'compose',
+      title: project.name,
+      subtitle: project.status,
+      keywords: [project.status],
+      run: () => {
+        composeStore.selectedProject = project.name
+        void router.push('/compose')
+      },
+    })
+  }
+
+  if (nodesStore.isMasterMode && nodesStore.nodes.length > 1) {
+    for (const node of nodesStore.nodes) {
+      const online = node.status === 'online'
+      items.push({
+        id: `node:${node.id}`,
+        group: 'nodes',
+        title: node.name,
+        subtitle: `${node.mode} · ${node.address}`,
+        keywords: [node.mode, node.address, node.status, node.id],
+        badge: online ? t('commandPalette.status.online') : t('commandPalette.status.offline'),
+        disabled: !online,
+        run: () => nodesStore.setCurrentNode(node.id),
+      })
+    }
+  }
+
+  items.push(
+    {
+      id: 'action:theme',
+      group: 'actions',
+      title: t('commandPalette.actions.toggleTheme'),
+      keywords: ['theme', 'dark', 'light'],
+      run: toggleTheme,
+    },
+    {
+      id: 'action:language',
+      group: 'actions',
+      title: t('commandPalette.actions.switchLanguage'),
+      subtitle: language.value === 'zh-CN' ? 'English' : '简体中文',
+      keywords: ['language', 'locale', 'i18n'],
+      run: () => setLanguage(language.value === 'zh-CN' ? 'en-US' : 'zh-CN'),
+    },
+    {
+      id: 'action:audit',
+      group: 'actions',
+      title: t('commandPalette.actions.auditLog'),
+      keywords: ['audit', 'log'],
+      run: () => { showAuditDialog.value = true },
+    },
+    {
+      id: 'action:settings',
+      group: 'actions',
+      title: t('commandPalette.actions.settings'),
+      keywords: ['settings', 'preferences'],
+      run: handleOpenSettings,
+    },
+    {
+      id: 'action:update',
+      group: 'actions',
+      title: t('commandPalette.actions.checkUpdates'),
+      keywords: ['update', 'upgrade', 'version'],
+      run: handleOpenUpdate,
+    },
+  )
+
+  return items
+})
+
 const selectedNodeId = computed({
   get: () => nodesStore.currentNodeId,
   set: (id: string) => nodesStore.setCurrentNode(id),
@@ -237,11 +353,13 @@ watch(
 
 onMounted(() => {
   window.addEventListener('resize', handleResize)
+  window.addEventListener('keydown', handleGlobalKeydown)
   nodesStore.startPolling()
 })
 
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
+  window.removeEventListener('keydown', handleGlobalKeydown)
   nodesStore.stopPolling()
 })
 </script>
@@ -453,6 +571,19 @@ onUnmounted(() => {
             >
               {{ updateStore.info?.current_version || 'dev' }}
             </Badge>
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-8 shrink-0 gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground"
+              :aria-label="t('commandPalette.triggerAria')"
+              @click="showCommandPalette = true"
+            >
+              <Search class="size-3.5" />
+              <span class="hidden md:inline">{{ t('commandPalette.trigger') }}</span>
+              <kbd class="hidden sm:inline-flex h-5 items-center rounded border bg-muted px-1.5 font-mono text-[10px] font-medium text-muted-foreground">
+                Ctrl K
+              </kbd>
+            </Button>
           </div>
 
           <div class="flex items-center gap-1.5 shrink-0">
@@ -568,6 +699,7 @@ onUnmounted(() => {
     </div>
   </TooltipProvider>
 
+  <CommandPalette v-model:open="showCommandPalette" :items="commandItems" />
   <ChangePasswordDialog v-model="showPasswordDialog" />
   <SettingsDialog v-model="showSettingsDialog" />
   <AuditLogDialog v-model="showAuditDialog" />

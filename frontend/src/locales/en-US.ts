@@ -1217,4 +1217,34 @@ export default {
     clearFailed: 'Failed to clear audit logs',
     loadFailed: 'Failed to load audit logs',
   },
+  commandPalette: {
+    title: 'Command Palette',
+    placeholder: 'Search pages, containers, projects, nodes, or actions…',
+    empty: 'No matching results',
+    trigger: 'Search…',
+    triggerAria: 'Open command palette',
+    groups: {
+      pages: 'Pages',
+      containers: 'Containers',
+      compose: 'Compose',
+      nodes: 'Nodes',
+      actions: 'Quick Actions',
+    },
+    hints: {
+      navigate: 'Navigate',
+      select: 'Select',
+      close: 'Close',
+    },
+    actions: {
+      toggleTheme: 'Toggle theme',
+      switchLanguage: 'Switch language',
+      auditLog: 'Open audit log',
+      settings: 'Open settings',
+      checkUpdates: 'Check for updates',
+    },
+    status: {
+      online: 'Online',
+      offline: 'Offline',
+    },
+  },
 }

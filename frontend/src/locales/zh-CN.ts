@@ -1217,4 +1217,34 @@ export default {
     clearFailed: '清空审计日志失败',
     loadFailed: '加载审计日志失败',
   },
+  commandPalette: {
+    title: '命令面板',
+    placeholder: '搜索页面、容器、项目、节点或操作…',
+    empty: '没有匹配的结果',
+    trigger: '搜索…',
+    triggerAria: '打开命令面板',
+    groups: {
+      pages: '页面',
+      containers: '容器',
+      compose: 'Compose 项目',
+      nodes: '节点',
+      actions: '快捷操作',
+    },
+    hints: {
+      navigate: '导航',
+      select: '选择',
+      close: '关闭',
+    },
+    actions: {
+      toggleTheme: '切换主题',
+      switchLanguage: '切换语言',
+      auditLog: '打开操作审计日志',
+      settings: '打开设置',
+      checkUpdates: '检查更新',
+    },
+    status: {
+      online: '在线',
+      offline: '离线',
+    },
+  },
 }
