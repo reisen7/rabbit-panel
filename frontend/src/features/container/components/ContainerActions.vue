@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import {
   ChevronDown,
+  Copy,
   FileCode2,
   FileText,
   FolderOpen,
@@ -56,6 +57,7 @@ const emit = defineEmits<{
   terminal: [id: string, name: string]
   files: [id: string, name: string]
   config: [id: string, name: string]
+  clone: [id: string, name: string]
   export: [id: string, name: string]
 }>()
 
@@ -112,6 +114,9 @@ async function handleCommand(command: string) {
     case 'config':
       handleOpenConfig()
       break
+    case 'clone':
+      handleClone()
+      break
     case 'export':
       handleOpenExport()
       break
@@ -132,6 +137,10 @@ function handleOpenFiles() {
 
 function handleOpenConfig() {
   emit('config', props.container.id, props.container.name)
+}
+
+function handleClone() {
+  emit('clone', props.container.id, props.container.name)
 }
 
 function handleOpenExport() {
@@ -179,6 +188,10 @@ function handleOpenExport() {
           <DropdownMenuItem :disabled="busy" @select="handleCommand('config')">
             <Settings />
             {{ t('container.config') }}
+          </DropdownMenuItem>
+          <DropdownMenuItem :disabled="busy" @select="handleCommand('clone')">
+            <Copy />
+            {{ t('container.clone') }}
           </DropdownMenuItem>
           <DropdownMenuItem :disabled="busy" @select="handleCommand('export')">
             <FileCode2 />
@@ -298,6 +311,15 @@ function handleOpenExport() {
             </Button>
           </TooltipTrigger>
           <TooltipContent>{{ t('container.config') }}</TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <Button variant="ghost" size="icon" class="rounded-none" :disabled="busy" :aria-label="t('container.clone')" @click="handleClone">
+              <Copy />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{{ t('container.clone') }}</TooltipContent>
         </Tooltip>
 
         <Tooltip>

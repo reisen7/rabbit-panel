@@ -15,6 +15,7 @@ import { useVisibleContainerStats } from './useVisibleContainerStats'
 import { useContainerLocation } from './useContainerLocation'
 import { useContainerSelection } from './useContainerSelection'
 import { containerApi } from './api'
+import { buildCloneFormFromInspect } from './clone'
 import {
   isActionEligible,
   runWithConcurrency,
@@ -157,6 +158,8 @@ const selection = useContainerSelection(
 )
 
 let batchSeq = 0
+let cloneSeq = 0
+let pendingCloneKey = ''
 
 function resolveRowNodeName(row: Pick<ContainerRow, 'nodeId' | 'nodeName'>): string {
   if (row.nodeName) return row.nodeName
@@ -429,6 +432,41 @@ function handleContainerCreated() {
   void containerStore.refreshDisplayedList()
 }
 
+async function handleCloneContainer(row: ContainerRow) {
+  if (containerCreateStore.loading) {
+    showCreateDialog.value = true
+    return
+  }
+  const key = containerRowKey(row.nodeId, row.id)
+  if (pendingCloneKey === key) return
+  const requestSeq = ++cloneSeq
+  const startAllNodes = containerStore.allNodes
+  const startNodeId = getTargetNodeId()
+  const nodeId = row.nodeId
+  pendingCloneKey = key
+  try {
+    const inspect = await containerApi.inspect(row.id, nodeId)
+    if (requestSeq !== cloneSeq || startAllNodes !== containerStore.allNodes) return
+    if (!startAllNodes && getTargetNodeId() !== startNodeId) return
+    const { form, clearedHostPortsCount } = buildCloneFormFromInspect(inspect)
+    containerCreateStore.requestPrefill(form)
+    showCreateDialog.value = true
+    if (clearedHostPortsCount > 0) {
+      toast.info(t('container.clonePortsCleared', { count: clearedHostPortsCount }))
+    }
+  } catch (error) {
+    if (requestSeq !== cloneSeq) return
+    if (isInspectUnauthorized(error)) {
+      handleUnauthorized()
+      return
+    }
+    if (isAxiosError(error) || (error as { handled?: boolean } | null)?.handled) return
+    toast.error(t('container.cloneInspectFailed'))
+  } finally {
+    if (requestSeq === cloneSeq) pendingCloneKey = ''
+  }
+}
+
 async function confirmPruneContainers() {
   if (containerStore.loading || containerStore.pruning) return
   const node = getTargetNodeId()
@@ -515,6 +553,8 @@ watch(
 
 watch(getTargetNodeId, () => {
   batchSeq++
+  cloneSeq++
+  pendingCloneKey = ''
   selection.clearSelection()
   if (!containerStore.allNodes) {
     for (const dialog of Object.values(dialogs)) dialog.value = false
@@ -523,6 +563,8 @@ watch(getTargetNodeId, () => {
 
 watch(() => containerStore.allNodes, () => {
   batchSeq++
+  cloneSeq++
+  pendingCloneKey = ''
   selection.clearSelection()
 })
 
@@ -813,6 +855,7 @@ onMounted(() => {
                 @terminal="openRowDialog('terminal', row)"
                 @files="openRowDialog('files', row)"
                 @config="openRowDialog('config', row)"
+                @clone="handleCloneContainer(row)"
                 @export="openRowDialog('export', row)"
               />
             </TableCell>
