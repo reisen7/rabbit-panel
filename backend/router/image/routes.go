@@ -19,6 +19,8 @@ func RegisterOperations(api *gin.RouterGroup, app *config.App) {
 	api.POST("/images/pull", r.handleImagesPull)
 	api.POST("/images/remove", r.handleImagesRemove)
 	api.POST("/images/prune", r.handleImagesPrune)
+	api.POST("/images/export", r.handleImagesExport)
+	api.POST("/images/import", r.handleImagesImport)
 }
 
 func RegisterFavorites(api *gin.RouterGroup, app *config.App) {

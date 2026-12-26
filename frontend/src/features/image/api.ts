@@ -18,6 +18,85 @@ interface BuildRequest {
   dockerfile: string
 }
 
+function extractErrorDetail(data: unknown): string | null {
+  if (!data) return null
+  if (typeof data === 'string') return data.trim() || null
+  if (typeof data === 'object') {
+    const record = data as Record<string, unknown>
+    if (typeof record.error === 'string' && record.error.trim()) return record.error.trim()
+    if (typeof record.message === 'string' && record.message.trim()) return record.message.trim()
+  }
+  return null
+}
+
+async function readBlobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === 'function') return blob.text()
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '')
+    reader.onerror = () => reject(reader.error)
+    reader.readAsText(blob)
+  })
+}
+
+// Export uses responseType blob, so server JSON error bodies arrive as Blob objects.
+async function parseBlobErrorDetail(data: unknown): Promise<string | null> {
+  if (!(data instanceof Blob)) return extractErrorDetail(data)
+  const text = await readBlobText(data).catch(() => '')
+  if (!text.trim()) return null
+  try {
+    return extractErrorDetail(JSON.parse(text)) ?? text.trim()
+  } catch {
+    return text.trim()
+  }
+}
+
+function readResponseHeader(headers: unknown, name: string): string | null {
+  if (!headers || typeof headers !== 'object') return null
+  const getter = (headers as { get?: (key: string) => unknown }).get
+  if (typeof getter === 'function') {
+    const value = getter.call(headers, name)
+    if (typeof value === 'string' && value.trim()) return value
+  }
+  const lower = name.toLowerCase()
+  for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+    if (key.toLowerCase() === lower && typeof value === 'string' && value.trim()) return value
+  }
+  return null
+}
+
+function decodeDispositionValue(raw: string): string {
+  let value = raw.trim()
+  if (value.startsWith('"') && value.endsWith('"')) {
+    value = value.slice(1, -1).replace(/\\(.)/g, '$1')
+  }
+  return value
+}
+
+function parseContentDispositionFilename(disposition: string | null): string | null {
+  if (!disposition) return null
+  const extended = disposition.match(/filename\*\s*=\s*([^;]+)/i)?.[1]
+  if (extended) {
+    const value = decodeDispositionValue(extended)
+    const parts = value.split("'")
+    const encoded = parts.length >= 3 ? parts.slice(2).join("'") : value
+    if (encoded.trim()) {
+      try {
+        return decodeURIComponent(encoded.trim()) || null
+      } catch {
+        return encoded.trim()
+      }
+    }
+  }
+  const basic = disposition.match(/filename\s*=\s*("(?:[^"\\]|\\.)*"|[^;]+)/i)?.[1]
+  if (!basic) return null
+  return decodeDispositionValue(basic) || null
+}
+
+function fallbackArchiveName(id: string, name?: string): string {
+  return `${(name || id).replace(/[^A-Za-z0-9._-]+/g, '_')}.tar`
+}
+
 export const imageApi = {
   /**
    * Get list of all images
@@ -37,6 +116,45 @@ export const imageApi = {
    */
   async remove(id: string): Promise<void> {
     await request.post('/images/remove', { id })
+  },
+
+  async exportImage(id: string, name?: string): Promise<{ blob: Blob; filename: string }> {
+    try {
+      const response = await request.post<Blob>('/images/export', { id, name }, {
+        headers: { 'X-Target-Node': getTargetNodeId() },
+        responseType: 'blob',
+        timeout: 10 * 60 * 1000,
+        suppressErrorMessage: true,
+      })
+      const disposition = readResponseHeader(response.headers, 'Content-Disposition')
+      const filename = parseContentDispositionFilename(disposition) || fallbackArchiveName(id, name)
+      return { blob: response.data, filename }
+    } catch (error) {
+      if (!isAxiosError(error)) throw error
+      if (error.response?.status === 401) {
+        handleUnauthorized()
+        throw error
+      }
+      const detail = await parseBlobErrorDetail(error.response?.data)
+      throw detail ? new Error(detail) : error
+    }
+  },
+
+  async importImage(file: File): Promise<{ messages: string[] }> {
+    const formData = new FormData()
+    formData.append('file', file)
+    try {
+      const response = await request.post<{ status?: string; messages?: string[] }>('/images/import', formData, {
+        headers: { 'X-Target-Node': getTargetNodeId() },
+        timeout: 10 * 60 * 1000,
+        suppressErrorMessage: true,
+      })
+      const messages = Array.isArray(response.data?.messages) ? response.data.messages : []
+      return { messages }
+    } catch (error) {
+      if (isAxiosError(error) && error.response?.status === 401) handleUnauthorized()
+      throw error
+    }
   },
 
   async prune(scope: ImagePruneRequest): Promise<ImagePruneResult> {

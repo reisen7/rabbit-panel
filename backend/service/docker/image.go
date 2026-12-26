@@ -1,8 +1,12 @@
 package docker
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +84,84 @@ func (s *ImageService) PullImage(ctx context.Context, name string, opts types.Im
 	}
 	defer s.cacheRepo.InvalidateImages()
 	return dockerrepo.PullImage(ctx, s.dockerRepo, dockerrepo.PullRequest{Name: name, Options: opts})
+}
+
+// ExportImage 将镜像导出为 tar 流。
+func (s *ImageService) ExportImage(ctx context.Context, ref string) (io.ReadCloser, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return nil, fmt.Errorf("镜像名称或 ID 不能为空")
+	}
+	return s.dockerRepo.ImageSave(ctx, []string{ref})
+}
+
+// maxImportResponseBytes 限制 Docker 镜像导入响应流的解析体积。
+const maxImportResponseBytes int64 = 4 << 20
+
+type imageLoadMessage struct {
+	Stream      string `json:"stream"`
+	Status      string `json:"status"`
+	Error       string `json:"error"`
+	ErrorDetail struct {
+		Message string `json:"message"`
+	} `json:"errorDetail"`
+}
+
+// ImportImage 从 tar 流导入镜像并返回 Docker 状态消息。
+func (s *ImageService) ImportImage(ctx context.Context, input io.Reader) ([]string, error) {
+	if input == nil {
+		return nil, fmt.Errorf("镜像文件不能为空")
+	}
+	defer s.cacheRepo.InvalidateImages()
+
+	resp, err := s.dockerRepo.ImageLoad(ctx, input, false)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Body == nil {
+		return nil, fmt.Errorf("镜像导入响应为空")
+	}
+	defer resp.Body.Close()
+
+	messages := make([]string, 0)
+	reader := bufio.NewReader(io.LimitReader(resp.Body, maxImportResponseBytes))
+	for {
+		line, readErr := reader.ReadString('\n')
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			msg, lineErr := parseImageLoadLine(trimmed)
+			if lineErr != nil {
+				return nil, lineErr
+			}
+			if msg != "" {
+				messages = append(messages, msg)
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return nil, readErr
+		}
+	}
+	return messages, nil
+}
+
+func parseImageLoadLine(line string) (string, error) {
+	var payload imageLoadMessage
+	if err := json.Unmarshal([]byte(line), &payload); err != nil {
+		// 非 JSON 行按 Docker 纯文本状态输出处理。
+		return line, nil
+	}
+	if errMsg := strings.TrimSpace(payload.Error); errMsg != "" {
+		return "", errors.New(errMsg)
+	}
+	if errMsg := strings.TrimSpace(payload.ErrorDetail.Message); errMsg != "" {
+		return "", errors.New(errMsg)
+	}
+	if stream := strings.TrimSpace(payload.Stream); stream != "" {
+		return stream, nil
+	}
+	return strings.TrimSpace(payload.Status), nil
 }
 
 // RemoveImage 删除镜像

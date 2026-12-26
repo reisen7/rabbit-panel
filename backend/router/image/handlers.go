@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os/exec"
 	"strings"
@@ -132,4 +133,120 @@ func (r *handlers) handleImagesPrune(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, result)
+}
+
+const (
+	maxImageImportBytes    int64 = 2 << 30
+	maxImageArchiveNameLen       = 96
+)
+
+// sanitizeImageArchiveName 生成安全的 .tar 下载文件名，避免路径分隔符与路径穿越。
+func sanitizeImageArchiveName(displayName, fallbackID string) string {
+	source := strings.TrimSpace(displayName)
+	if source == "" {
+		source = strings.TrimSpace(fallbackID)
+	}
+	sanitized := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, source)
+	sanitized = strings.Trim(sanitized, "_.")
+	if sanitized == "" {
+		sanitized = "image"
+	}
+	maxBaseLen := maxImageArchiveNameLen - len(".tar")
+	if len(sanitized) > maxBaseLen {
+		sanitized = strings.Trim(sanitized[:maxBaseLen], "_.")
+		if sanitized == "" {
+			sanitized = "image"
+		}
+	}
+	return sanitized + ".tar"
+}
+
+func (r *handlers) handleImagesExport(c *gin.Context) {
+	var reqBody struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := c.ShouldBindJSON(&reqBody); err != nil {
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
+		return
+	}
+	id := strings.TrimSpace(reqBody.ID)
+	if id == "" {
+		respond.Error(c, http.StatusBadRequest, "镜像名称或 ID 不能为空")
+		return
+	}
+
+	reader, err := r.app.ImageService.ExportImage(c.Request.Context(), id)
+	if err != nil {
+		respond.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if reader == nil {
+		respond.Error(c, http.StatusInternalServerError, "镜像导出流不可用")
+		return
+	}
+	defer reader.Close()
+
+	fileName := sanitizeImageArchiveName(reqBody.Name, id)
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": fileName})
+	if disposition == "" {
+		disposition = `attachment; filename="image.tar"`
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Content-Type", "application/x-tar")
+	c.Header("Content-Disposition", disposition)
+	c.Status(http.StatusOK)
+	_, _ = io.Copy(c.Writer, reader)
+}
+
+func (r *handlers) handleImagesImport(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxImageImportBytes)
+	mr, err := c.Request.MultipartReader()
+	if err != nil {
+		respond.Error(c, http.StatusBadRequest, "请上传有效的镜像 tar 文件")
+		return
+	}
+
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			respond.Error(c, http.StatusBadRequest, "缺少镜像文件")
+			return
+		}
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				respond.Error(c, http.StatusRequestEntityTooLarge, "镜像文件超过体积限制（最大 2GB）")
+				return
+			}
+			respond.Error(c, http.StatusBadRequest, "请上传有效的镜像 tar 文件")
+			return
+		}
+		if part.FormName() != "file" {
+			_ = part.Close()
+			continue
+		}
+
+		messages, importErr := r.app.ImageService.ImportImage(c.Request.Context(), part)
+		_ = part.Close()
+		if importErr != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(importErr, &maxErr) {
+				respond.Error(c, http.StatusRequestEntityTooLarge, "镜像文件超过体积限制（最大 2GB）")
+				return
+			}
+			respond.Error(c, http.StatusInternalServerError, importErr.Error())
+			return
+		}
+		if messages == nil {
+			messages = []string{}
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "success", "messages": messages})
+		return
+	}
 }

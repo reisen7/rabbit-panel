@@ -37,6 +37,8 @@ type Repository interface {
 	// === Image Operations ===
 	ImageList(ctx context.Context, opts types.ImageListOptions) ([]image.Summary, error)
 	ImagePull(ctx context.Context, refStr string, opts types.ImagePullOptions) (io.ReadCloser, error)
+	ImageSave(ctx context.Context, imageIDs []string) (io.ReadCloser, error)
+	ImageLoad(ctx context.Context, input io.Reader, quiet bool) (types.ImageLoadResponse, error)
 	ImageRemove(ctx context.Context, imageID string, opts types.ImageRemoveOptions) ([]types.ImageDeleteResponseItem, error)
 	ImageInspectWithRaw(ctx context.Context, imageID string) (types.ImageInspect, []byte, error)
 	ImageBuild(ctx context.Context, context_ io.Reader, opts types.ImageBuildOptions) (types.ImageBuildResponse, error)
@@ -155,6 +157,14 @@ func (r *Client) ImageList(ctx context.Context, opts types.ImageListOptions) ([]
 
 func (r *Client) ImagePull(ctx context.Context, refStr string, opts types.ImagePullOptions) (io.ReadCloser, error) {
 	return r.client.ImagePull(ctx, refStr, opts)
+}
+
+func (r *Client) ImageSave(ctx context.Context, imageIDs []string) (io.ReadCloser, error) {
+	return r.client.ImageSave(ctx, imageIDs)
+}
+
+func (r *Client) ImageLoad(ctx context.Context, input io.Reader, quiet bool) (types.ImageLoadResponse, error) {
+	return r.client.ImageLoad(ctx, input, quiet)
 }
 
 func (r *Client) ImageRemove(ctx context.Context, imageID string, opts types.ImageRemoveOptions) ([]types.ImageDeleteResponseItem, error) {

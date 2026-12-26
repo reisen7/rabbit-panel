@@ -123,3 +123,139 @@ func TestPullImageVerifiesWholeImageDigestWhenStatusIsMissing(t *testing.T) {
 		})
 	}
 }
+
+type transferRepository struct {
+	dockerrepo.Repository
+	saveIDs   []string
+	saveBody  io.ReadCloser
+	saveErr   error
+	loadInput []byte
+	loadQuiet bool
+	loadResp  types.ImageLoadResponse
+	loadErr   error
+}
+
+func (r *transferRepository) ImageSave(_ context.Context, imageIDs []string) (io.ReadCloser, error) {
+	r.saveIDs = append([]string(nil), imageIDs...)
+	if r.saveErr != nil {
+		return nil, r.saveErr
+	}
+	return r.saveBody, nil
+}
+
+func (r *transferRepository) ImageLoad(_ context.Context, input io.Reader, quiet bool) (types.ImageLoadResponse, error) {
+	r.loadQuiet = quiet
+	data, err := io.ReadAll(input)
+	if err != nil {
+		return types.ImageLoadResponse{}, err
+	}
+	r.loadInput = data
+	return r.loadResp, r.loadErr
+}
+
+func TestExportImageRejectsEmptyRef(t *testing.T) {
+	repo := &transferRepository{}
+	reader, err := NewImageService(repo, cache.New()).ExportImage(context.Background(), "   ")
+	if reader != nil {
+		reader.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "不能为空") {
+		t.Fatalf("expected empty ref error, got %v", err)
+	}
+	if len(repo.saveIDs) != 0 {
+		t.Fatalf("unexpected ImageSave call: %v", repo.saveIDs)
+	}
+}
+
+func TestExportImageReturnsDockerStream(t *testing.T) {
+	archive := []byte("tar-archive-bytes")
+	repo := &transferRepository{saveBody: io.NopCloser(strings.NewReader(string(archive)))}
+	reader, err := NewImageService(repo, cache.New()).ExportImage(context.Background(), "  nginx:latest  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	got, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(archive) {
+		t.Fatalf("got %q", got)
+	}
+	if len(repo.saveIDs) != 1 || repo.saveIDs[0] != "nginx:latest" {
+		t.Fatalf("unexpected save ids %v", repo.saveIDs)
+	}
+}
+
+func TestImportImageParsesJSONLinesAndInvalidatesCache(t *testing.T) {
+	body := strings.Join([]string{
+		`{"stream":"Loaded image: app:latest\n"}`,
+		``,
+		`{"status":"Loading layer"}`,
+		`{"stream":"Loaded image ID: sha256:abcd\n"}`,
+	}, "\n")
+	repo := &transferRepository{
+		loadResp: types.ImageLoadResponse{Body: io.NopCloser(strings.NewReader(body))},
+	}
+	c := cache.New()
+	c.SetImages(nil)
+	messages, err := NewImageService(repo, c).ImportImage(context.Background(), strings.NewReader("tar-input"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"Loaded image: app:latest", "Loading layer", "Loaded image ID: sha256:abcd"}
+	if strings.Join(messages, "|") != strings.Join(want, "|") {
+		t.Fatalf("messages=%v want=%v", messages, want)
+	}
+	if string(repo.loadInput) != "tar-input" || repo.loadQuiet {
+		t.Fatalf("input=%q quiet=%v", repo.loadInput, repo.loadQuiet)
+	}
+	if _, _, ok := c.GetImages(); ok {
+		t.Fatal("image cache was not invalidated")
+	}
+}
+
+func TestImportImageReturnsDockerErrorPayload(t *testing.T) {
+	for _, tt := range []struct {
+		name, body, wantErr string
+	}{
+		{"error field", `{"stream":"Loading"}` + "\n" + `{"error":"invalid tar header"}`, "invalid tar header"},
+		{"error detail", `{"errorDetail":{"message":"layer checksum mismatch"}}`, "layer checksum mismatch"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &transferRepository{
+				loadResp: types.ImageLoadResponse{Body: io.NopCloser(strings.NewReader(tt.body))},
+			}
+			c := cache.New()
+			c.SetImages(nil)
+			messages, err := NewImageService(repo, c).ImportImage(context.Background(), strings.NewReader("x"))
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err=%v messages=%v", err, messages)
+			}
+			if _, _, ok := c.GetImages(); ok {
+				t.Fatal("image cache was not invalidated")
+			}
+		})
+	}
+}
+
+func TestImportImageHandlesPlainTextResponse(t *testing.T) {
+	repo := &transferRepository{
+		loadResp: types.ImageLoadResponse{Body: io.NopCloser(strings.NewReader("Loaded image: app\nLoading layer: 1\n\n"))},
+	}
+	messages, err := NewImageService(repo, cache.New()).ImportImage(context.Background(), strings.NewReader("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(messages, "|") != "Loaded image: app|Loading layer: 1" {
+		t.Fatalf("messages=%v", messages)
+	}
+}
+
+func TestImportImageRejectsNilInput(t *testing.T) {
+	repo := &transferRepository{}
+	messages, err := NewImageService(repo, cache.New()).ImportImage(context.Background(), nil)
+	if err == nil || messages != nil {
+		t.Fatalf("messages=%v err=%v", messages, err)
+	}
+}

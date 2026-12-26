@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, watch } from 'vue'
-import { RefreshCw, Search, Trash2, Box, Play } from 'lucide-vue-next'
+import { RefreshCw, Search, Trash2, Box, Play, Download, Upload, Loader2 } from 'lucide-vue-next'
 import { useImageStore, type SortField } from './store'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
@@ -14,12 +14,13 @@ import BuildImageDialog from './components/BuildImageDialog.vue'
 import PruneImageDialog from './components/PruneImageDialog.vue'
 import CreateContainerDialog from '@/features/container/components/CreateContainerDialog.vue'
 import { runnableImageRef } from './imageRun'
+import { imageApi } from './api'
 import DataPagination from '@/components/common/DataPagination.vue'
 import LoadingOverlay from '@/components/common/LoadingOverlay.vue'
 import SortableTableHead from '@/components/common/SortableTableHead.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { FilePicker, Input } from '@/components/ui/input'
 import {
   Table,
   TableBody,
@@ -46,6 +47,9 @@ const showBuildDialog = ref(false)
 const showRunDialog = ref(false)
 const runImage = ref('')
 const pruneTarget = ref<{ id: string; name: string } | null>(null)
+const importPicker = ref<InstanceType<typeof FilePicker>>()
+const importing = ref(false)
+const exportingId = ref<string | null>(null)
 
 watch(() => imageStore.currentPage, (val) => { currentPageValue.value = val })
 watch(() => imageStore.pageSize, (val) => { pageSizeValue.value = val })
@@ -94,6 +98,82 @@ async function handleRemoveImage(id: string) {
 
 function handleImageBuilt() {
   imageStore.fetchImages(true)
+}
+
+function errorStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const status = (error as { response?: { status?: unknown } }).response?.status
+  return typeof status === 'number' ? status : undefined
+}
+
+function errorDetail(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null
+  const data = (error as { response?: { data?: unknown } }).response?.data
+  if (typeof data === 'string' && data.trim()) return data.trim()
+  if (data && typeof data === 'object') {
+    const record = data as Record<string, unknown>
+    if (typeof record.error === 'string' && record.error.trim()) return record.error.trim()
+    if (typeof record.message === 'string' && record.message.trim()) return record.message.trim()
+  }
+  if (error instanceof Error && error.message && !/^Request failed with status code\b/.test(error.message)) {
+    return error.message
+  }
+  return null
+}
+
+async function handleImportFile(file: File) {
+  if (importing.value) return
+  const node = getTargetNodeId()
+  importing.value = true
+  try {
+    const { messages } = await imageApi.importImage(file)
+    if (node === getTargetNodeId()) void imageStore.fetchImages(true)
+    toast.success(messages[0]
+      ? t('image.importSuccessDetail', { detail: messages[0] })
+      : t('image.importSuccess'))
+  } catch (error) {
+    const status = errorStatus(error)
+    if (status === 401) return
+    if (status === 413) {
+      toast.error(t('image.importFileTooLarge'))
+      return
+    }
+    toast.error(errorDetail(error) || t('image.importFailed'))
+  } finally {
+    importing.value = false
+  }
+}
+
+function downloadArchive(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  try {
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = filename
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+async function handleExportImage(row: { id: string; name: string; tag: string }) {
+  if (exportingId.value === row.id) return
+  const id = runnableImageRef(row) || row.id
+  const name = row.name && row.name !== '<none>' ? `${row.name}:${row.tag}` : row.id
+  exportingId.value = row.id
+  try {
+    const { blob, filename } = await imageApi.exportImage(id, name)
+    downloadArchive(blob, filename)
+    toast.success(t('image.exportSuccess'))
+  } catch (error) {
+    if (errorStatus(error) !== 401) {
+      toast.error(errorDetail(error) || t('image.exportFailed'))
+    }
+  } finally {
+    if (exportingId.value === row.id) exportingId.value = null
+  }
 }
 
 function handleRunImage(row: { id: string; name: string; tag: string }) {
@@ -158,6 +238,12 @@ onMounted(() => {
           <Box />
           {{ t('image.build') }}
         </Button>
+        <Button variant="outline" :disabled="importing" @click="importPicker?.open()">
+          <Loader2 v-if="importing" class="animate-spin" />
+          <Upload v-else />
+          {{ importing ? t('image.importing') : t('image.import') }}
+        </Button>
+        <FilePicker ref="importPicker" accept=".tar,.tar.gz,.tgz" @select="handleImportFile" />
         <Button
           variant="outline"
           class="text-amber-700 dark:text-amber-400"
@@ -278,6 +364,23 @@ onMounted(() => {
                   <Play />
                   {{ t('image.run') }}
                 </Button>
+                <Tooltip>
+                  <TooltipTrigger as-child>
+                    <span>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        :aria-label="t('image.export')"
+                        :disabled="exportingId === row.id"
+                        @click="handleExportImage(row)"
+                      >
+                        <Loader2 v-if="exportingId === row.id" class="animate-spin" />
+                        <Download v-else />
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>{{ t('image.export') }}</TooltipContent>
+                </Tooltip>
                 <Button
                   variant="ghost"
                   size="sm"
