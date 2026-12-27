@@ -277,3 +277,56 @@ func TestSaveProjectEnvFileEnforcesOptimisticLocking(t *testing.T) {
 		t.Fatal("expected saving env for missing project to fail")
 	}
 }
+
+func TestBuildComposeProjectDeduplicatesDualStackPortsAndPreservesOrder(t *testing.T) {
+	project := buildComposeProject("demo", []types.Container{{
+		ID:    "111111111111",
+		State: "running",
+		Names: []string{"/demo-web-1"},
+		Labels: map[string]string{
+			"com.docker.compose.project": "demo",
+			"com.docker.compose.service": "web",
+		},
+		Ports: []types.Port{
+			{IP: "0.0.0.0", PublicPort: 443, PrivatePort: 443, Type: "tcp"},
+			{IP: "::", PublicPort: 443, PrivatePort: 443, Type: "tcp"},
+			{IP: "0.0.0.0", PublicPort: 80, PrivatePort: 8080, Type: "tcp"},
+			{IP: "::", PublicPort: 80, PrivatePort: 8080, Type: "tcp"},
+			{IP: "0.0.0.0", PublicPort: 53, PrivatePort: 53, Type: "udp"},
+		},
+	}})
+
+	if project.Status != "running" {
+		t.Fatalf("status = %q; want running", project.Status)
+	}
+	if len(project.Containers) != 1 {
+		t.Fatalf("containers = %+v; want 1 container", project.Containers)
+	}
+	want := "443:443, 80:8080, 53:53"
+	if project.Containers[0].Ports != want {
+		t.Fatalf("ports = %q; want %q", project.Containers[0].Ports, want)
+	}
+}
+
+func TestBuildComposeProjectLeavesPortsEmptyWithoutPublicPorts(t *testing.T) {
+	project := buildComposeProject("demo", []types.Container{{
+		ID:    "222222222222",
+		State: "exited",
+		Names: []string{"/demo-web-1"},
+		Labels: map[string]string{
+			"com.docker.compose.project": "demo",
+			"com.docker.compose.service": "web",
+		},
+		Ports: []types.Port{
+			{IP: "0.0.0.0", PrivatePort: 80, Type: "tcp"},
+			{IP: "::", PrivatePort: 443, Type: "tcp"},
+		},
+	}})
+
+	if project.Status != "stopped" {
+		t.Fatalf("status = %q; want stopped", project.Status)
+	}
+	if project.Containers[0].Ports != "" {
+		t.Fatalf("ports = %q; want empty", project.Containers[0].Ports)
+	}
+}

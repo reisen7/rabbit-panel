@@ -636,6 +636,8 @@ export default {
     editor: '编辑器',
     upload: '上传',
     containers: '容器',
+    collapseContainers: '收起容器列表',
+    expandContainers: '展开容器列表',
     service: '服务',
     statusDetail: '状态详情',
     projectName: '项目名称',

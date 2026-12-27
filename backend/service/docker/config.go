@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"rabbit-panel/internal/atomicfile"
 	model "rabbit-panel/model/docker"
@@ -19,8 +20,32 @@ func NewDockerConfigService() *DockerConfigService {
 	return &DockerConfigService{}
 }
 
+var (
+	dockerConfigPathMu       sync.RWMutex
+	dockerConfigPathOverride string
+)
+
+// SetDockerConfigPathForTest redirects the daemon config path and returns a restore func.
+func SetDockerConfigPathForTest(path string) func() {
+	dockerConfigPathMu.Lock()
+	previous := dockerConfigPathOverride
+	dockerConfigPathOverride = path
+	dockerConfigPathMu.Unlock()
+	return func() {
+		dockerConfigPathMu.Lock()
+		dockerConfigPathOverride = previous
+		dockerConfigPathMu.Unlock()
+	}
+}
+
 // GetConfigPath 获取 Docker 配置文件路径
 func GetDockerConfigPath() string {
+	dockerConfigPathMu.RLock()
+	override := dockerConfigPathOverride
+	dockerConfigPathMu.RUnlock()
+	if override != "" {
+		return override
+	}
 	if runtime.GOOS == "windows" {
 		return "C:\\ProgramData\\docker\\config\\daemon.json"
 	}

@@ -195,10 +195,17 @@ func buildComposeProject(name string, matched []types.Container) *model.ComposeP
 			containerName = strings.TrimPrefix(container.Names[0], "/")
 		}
 		ports := make([]string, 0, len(container.Ports))
+		seenPorts := make(map[string]struct{}, len(container.Ports))
 		for _, port := range container.Ports {
-			if port.PublicPort != 0 {
-				ports = append(ports, fmt.Sprintf("%d:%d", port.PublicPort, port.PrivatePort))
+			if port.PublicPort == 0 {
+				continue
 			}
+			mapping := fmt.Sprintf("%d:%d", port.PublicPort, port.PrivatePort)
+			if _, exists := seenPorts[mapping]; exists {
+				continue
+			}
+			seenPorts[mapping] = struct{}{}
+			ports = append(ports, mapping)
 		}
 		id := container.ID
 		if len(id) > 12 {

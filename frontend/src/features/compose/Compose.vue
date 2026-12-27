@@ -4,6 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import {
   Box,
+  ChevronDown,
+  ChevronUp,
   FileCode2,
   FolderOpen,
   Layers,
@@ -84,6 +86,7 @@ const {
 } = storeToRefs(composeStore)
 
 const searchQuery = ref('')
+const containersCollapsed = ref(false)
 const showCreateDialog = ref(false)
 const creating = ref(false)
 const editorRef = ref<InstanceType<typeof ComposeEditor> | null>(null)
@@ -464,10 +467,25 @@ onMounted(async () => {
             <div class="flex items-center gap-2 px-3.5 py-2.5 bg-muted/40 border-b text-sm font-medium">
               <Box class="size-4 text-muted-foreground" />
               <span>{{ t('compose.containers') }}</span>
+              <Badge variant="secondary" class="h-5 px-1.5 text-[11px] tabular-nums">
+                {{ currentProject.containers.length }}
+              </Badge>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                class="ml-auto"
+                :aria-label="containersCollapsed ? t('compose.expandContainers') : t('compose.collapseContainers')"
+                :title="containersCollapsed ? t('compose.expandContainers') : t('compose.collapseContainers')"
+                :aria-expanded="!containersCollapsed"
+                @click="containersCollapsed = !containersCollapsed"
+              >
+                <ChevronDown v-if="containersCollapsed" class="size-4" />
+                <ChevronUp v-else class="size-4" />
+              </Button>
             </div>
-            <div class="max-h-[200px] overflow-auto">
+            <div v-show="!containersCollapsed" class="[&_[data-slot=table-container]]:max-h-[200px]">
               <Table>
-                <TableHeader>
+                <TableHeader class="sticky top-0 z-10 bg-card">
                   <TableRow>
                     <TableHead>{{ t('compose.service') }}</TableHead>
                     <TableHead>{{ t('common.name') }}</TableHead>

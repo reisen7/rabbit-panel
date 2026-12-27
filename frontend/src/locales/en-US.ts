@@ -636,6 +636,8 @@ export default {
     editor: 'Editor',
     upload: 'Upload',
     containers: 'Containers',
+    collapseContainers: 'Collapse containers',
+    expandContainers: 'Expand containers',
     service: 'Service',
     statusDetail: 'Status Detail',
     projectName: 'Project Name',

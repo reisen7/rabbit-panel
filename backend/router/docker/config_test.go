@@ -161,27 +161,10 @@ func TestDockerConfigUpdateHandlerRejectsInvalidPayloads(t *testing.T) {
 }
 
 func TestDockerConfigHandlersRoundTripAndRecoverFromCorruptFile(t *testing.T) {
-	path := daemon.GetDockerConfigPath()
-	if _, err := os.Stat(path); err == nil {
-		t.Skip("daemon config already exists; skip to avoid mutating host configuration")
-	} else if !os.IsNotExist(err) {
-		t.Fatalf("stat daemon config: %v", err)
-	}
-
+	path := filepath.Join(t.TempDir(), "daemon.json")
+	restore := daemon.SetDockerConfigPathForTest(path)
+	t.Cleanup(restore)
 	dir := filepath.Dir(path)
-	var createdDirs []string
-	for d := dir; d != "" && d != filepath.Dir(d); d = filepath.Dir(d) {
-		if _, err := os.Stat(d); err == nil {
-			break
-		}
-		createdDirs = append(createdDirs, d)
-	}
-	t.Cleanup(func() {
-		_ = os.Remove(path)
-		for _, d := range createdDirs {
-			_ = os.Remove(d)
-		}
-	})
 
 	gin.SetMode(gin.TestMode)
 	r := handlers{app: &config.App{}}

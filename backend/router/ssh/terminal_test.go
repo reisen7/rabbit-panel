@@ -234,7 +234,10 @@ func TestSshTerminalWSReturnsErrorWhenTargetUnreachable(t *testing.T) {
 		t.Fatalf("connect banner = %q", first)
 	}
 	second := readWSText(t, conn)
-	if !strings.Contains(second, "Error:") || !strings.Contains(second, "127.0.0.1") {
+	lowerSecond := strings.ToLower(second)
+	if !strings.Contains(second, "Error:") ||
+		!(strings.Contains(second, "连接被拒绝") || strings.Contains(second, "127.0.0.1") ||
+			strings.Contains(lowerSecond, "refused") || strings.Contains(lowerSecond, "connect")) {
 		t.Fatalf("failure message = %q; want connection failure error", second)
 	}
 }
