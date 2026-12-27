@@ -1,5 +1,23 @@
 # Changelog
 
+## v2.3.14 (2026-12-27)
+
+### New Features
+
+- **Compose `.env` Co-Editing & Real-Time YAML Validation**: Added a dual-tab `docker-compose.yml` / `.env` editor backed by `GET`/`POST /api/compose/env`, confined to the project directory via `os.OpenRoot` with `0600` atomic writes and ETag optimistic locking that distinguishes missing from empty `.env` files, alongside live YAML syntax and undefined `${VAR}` warnings with one-click jumps to `.env` and a secret-masked preview mode.
+- **Read-Only Compose AI Generator & Failure AI Diagnosis**: Added `POST /api/agent/generate-compose` (single-turn, zero-tool, no chat history persistence, opt-in structurally sanitized YAML context and key-only `.env` context, with client and server credential guards) and a one-click read-only **AI Diagnose** action directly on Compose action output.
+- **Global `Ctrl+K` / `Cmd+K` Command Palette**: Added instant fuzzy search and keyboard navigation across pages, containers, Compose projects (routed through guarded unsaved-change confirmation), cluster nodes, and quick actions.
+- **Offline Docker Image Export (`save`) & Import (`load`)**: Added streaming `POST /api/images/export` (sanitized `.tar` downloads with interruption detection) and streaming multipart `POST /api/images/import` (2 GiB cap, zero full-archive RAM buffering) on `/images`.
+- **One-Click Container Clone**: Prefills the Create Container dialog from live container inspect data with `-copy` naming, automatic host port clearing to avoid conflicts, preserved `:ro` read-only mounts, and frozen target-node routing in All-Nodes Overview.
+
+### Fixes & Improvements
+
+- **Container File & SFTP Path Hardening**: Enforced absolute path and single-segment filename validation, `--` option terminators (`ls`/`mkdir`/`rm`), tar traversal rejection, exact whitespace filename preservation (including `parseLsOutput`), dual-layer SFTP root-delete protection, and RFC 5987 download headers.
+- **Boundary & Reliability Fixes (`#18`)**: Fixed >1 MiB binary file detection to preserve split multi-byte UTF-8 boundaries, recorded Master audit logs for proxied Worker mutations and `PATCH` toggles, guarded CPU `uint64` underflow and nil `HostConfig`, bounded WebSocket terminal resize (`1..1000`), guarded against JWTs missing `exp`, and removed redundant `AgentChat.vue` auto-scroll on input updates.
+- **Docker / Compose Self-Update Safety**: Disabled unsupported in-panel self-update for Docker and Docker Compose deployments (`can_update=false`), hiding the broken **Update Now** button and showing clear host `docker compose pull && docker compose up -d` instructions.
+- **Binary & Docker Image Slimming**: Built Go binaries with `-tags=nomsgpack` (~6.4 MB smaller), embedded IANA `time/tzdata` to remove the `tzdata` APK (~3 MB net savings), tightened `.dockerignore`, and enabled `gzip` level-9 layer compression in the release workflow.
+- **UI Polish, Tests & Bilingual Docs**: Suppressed false syntax-error banners on empty Compose files, deduplicated dual-stack IPv4/IPv6 container ports, added icon-button `aria-label` attributes, expanded Go and Vitest test coverage, and synced Chinese/English VitePress documentation under `docs/`.
+
 ## v2.3.13 (2026-12-25)
 
 ### New Features
