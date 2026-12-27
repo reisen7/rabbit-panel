@@ -116,8 +116,15 @@ onMounted(() => {
           </AlertDescription>
         </Alert>
 
+        <Alert v-if="updateStore.info?.deploy_mode === 'docker'" variant="info">
+          <AlertDescription>
+            {{ updateStore.info.image_tag === 'latest' ? t('update.dockerLatestDescription') : t('update.dockerFixedDescription') }}
+          </AlertDescription>
+        </Alert>
+
         <div class="flex flex-wrap gap-2.5">
           <Button
+            v-if="updateStore.info?.deploy_mode !== 'docker'"
             :disabled="!updateStore.canRunUpdate"
             @click="handleRunUpdate"
           >

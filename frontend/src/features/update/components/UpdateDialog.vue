@@ -233,11 +233,12 @@ function restore() {
             {{ t('update.checkNow') }}
           </Button>
           <Button
+            v-if="updateStore.info?.deploy_mode !== 'docker'"
             :disabled="!updateStore.canRunUpdate"
             @click="handleRunUpdate"
           >
             <Loader2 v-if="updateStore.running" class="animate-spin" />
-            {{ t(updateStore.info?.deploy_mode === 'docker' ? 'update.updateNow' : 'update.downloadNow') }}
+            {{ t('update.downloadNow') }}
           </Button>
           <Button
             v-if="updateStore.info?.deploy_mode === 'binary'"

@@ -66,11 +66,18 @@ func TestUpdateCheck_ComparesVersionsAndRespectsIgnoredRelease(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.LatestVersion != tc.latest || got.HasUpdate != tc.available || got.Ignored != tc.ignored || got.LastCheckTime == "" || !got.CanUpdate {
+			if got.LatestVersion != tc.latest || got.HasUpdate != tc.available || got.Ignored != tc.ignored || got.LastCheckTime == "" || got.CanUpdate {
 				t.Fatalf("unexpected check: %+v", got)
 			}
 		})
 	}
+
+	t.Run("docker deployment rejects in-panel update", func(t *testing.T) {
+		s := isolatedUpdateService(t, "docker", "v2.3.12")
+		if err := s.StartUpdate(context.Background()); err == nil || !strings.Contains(err.Error(), "Docker") {
+			t.Fatalf("StartUpdate on docker = %v, want manual update error", err)
+		}
+	})
 }
 
 func TestUpdateCheck_PreservesSettingsChangedWhileFetchingManifest(t *testing.T) {
@@ -106,7 +113,7 @@ func TestUpdatePrepare_FixedDockerTagDoesNotLaunchTask(t *testing.T) {
 	s := isolatedUpdateService(t, "docker", "1.0.0")
 	t.Setenv("RABBIT_IMAGE_TAG", "v1.0.0")
 	t.Setenv("PATH", "")
-	if err := s.PrepareUpdate(context.Background()); err == nil || !strings.Contains(err.Error(), "fixed image tag") {
+	if err := s.PrepareUpdate(context.Background()); err == nil || !strings.Contains(err.Error(), "not supported for Docker") {
 		t.Fatalf("unexpected result: %v", err)
 	}
 	if _, err := os.Stat(s.updateScriptPath()); !os.IsNotExist(err) {

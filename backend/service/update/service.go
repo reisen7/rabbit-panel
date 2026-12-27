@@ -162,7 +162,7 @@ func (s *Service) checkPreparationAllowed() (DeployConfig, error) {
 
 	deploy := s.DetectDeployConfig()
 	if deploy.Mode == "docker" && !canUpdate(deploy) {
-		return DeployConfig{}, errors.New("current Docker deployment uses a fixed image tag; switch to latest or update manually")
+		return DeployConfig{}, errors.New("in-panel self-update is not supported for Docker / Docker Compose deployments; pull the new image and recreate the container on the host")
 	}
 	if deploy.Mode != "docker" && deploy.Mode != "binary" {
 		return DeployConfig{}, errors.New("unsupported deploy mode for update")
@@ -258,9 +258,8 @@ func canUpdate(deploy DeployConfig) bool {
 	if deploy.Mode == "binary" {
 		return runtime.GOOS == "linux"
 	}
-	if deploy.Mode == "docker" && strings.EqualFold(strings.TrimSpace(deploy.ImageTag), "latest") {
-		return true
-	}
+	// Docker / Docker Compose deployments cannot reliably self-update from inside the container
+	// (host compose directories are not mounted and self-recreation aborts the script).
 	return false
 }
 
