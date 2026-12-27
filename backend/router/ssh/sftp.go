@@ -147,11 +147,10 @@ func (r *handlers) handleSshSftpMkdir(c *gin.Context) {
 }
 
 func normalizeSftpDeletePath(raw string) (string, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') || !path.IsAbs(trimmed) {
+	if raw == "" || strings.TrimSpace(raw) == "" || strings.ContainsRune(raw, '\x00') || !path.IsAbs(raw) {
 		return "", false
 	}
-	clean := path.Clean(trimmed)
+	clean := path.Clean(raw)
 	if clean == "/" || clean == "." || clean == ".." {
 		return "", false
 	}

@@ -256,7 +256,7 @@ func TestComposeEnvGetMissingEnvReturnsInitialRevision(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode env response %q: %v", rec.Body, err)
 	}
-	wantRevision := servicecompose.FileETag("")
+	wantRevision := servicecompose.EnvFileETag("", false)
 	if payload.Content != "" || payload.Exists || payload.Revision != wantRevision {
 		t.Fatalf("payload=%+v, want empty content, exists=false, revision=%q", payload, wantRevision)
 	}
@@ -341,8 +341,8 @@ func TestComposeEnvSaveEnforcesConditionalRevision(t *testing.T) {
 		return payload.Revision
 	}
 
-	// Initial creation uses FileETag("") as the revision of a missing .env.
-	initialTag := servicecompose.FileETag("")
+	// Initial creation uses EnvFileETag("", false) as the revision of a missing .env.
+	initialTag := servicecompose.EnvFileETag("", false)
 	first := expectSaved(t, saveEnv(map[string]any{
 		"project": "demo", "content": "A=1\n",
 	}, initialTag), "A=1\n")

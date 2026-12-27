@@ -45,6 +45,10 @@ export function handleUnauthorized(): void {
 // 避免 XSS 通过 localStorage/JS 窃取凭证。
 request.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
+    // Let the browser/Axios generate the multipart boundary instead of inheriting JSON Content-Type.
+    if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+      config.headers.delete('Content-Type')
+    }
     const targetNodeId = getTargetNodeId()
     const url = (config.url || '').split('?')[0]?.replace(/\/+$/, '') || ''
     if (url === '/containers/all') {

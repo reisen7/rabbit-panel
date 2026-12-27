@@ -45,6 +45,7 @@ func (r *handlers) handleContainerRun(c *gin.Context) {
 		Volumes []struct {
 			Host      string `json:"host"`
 			Container string `json:"container"`
+			ReadOnly  bool   `json:"readOnly,omitempty"`
 		} `json:"volumes"`
 	}
 
@@ -96,7 +97,11 @@ func (r *handlers) handleContainerRun(c *gin.Context) {
 	containers.ApplyPublishedPorts(containerConfig, hostConfig, ports)
 	for _, v := range reqBody.Volumes {
 		if v.Host != "" && v.Container != "" {
-			hostConfig.Binds = append(hostConfig.Binds, fmt.Sprintf("%s:%s", v.Host, v.Container))
+			bind := fmt.Sprintf("%s:%s", v.Host, v.Container)
+			if v.ReadOnly {
+				bind += ":ro"
+			}
+			hostConfig.Binds = append(hostConfig.Binds, bind)
 		}
 	}
 	if reqBody.Restart != "" {
@@ -136,6 +141,7 @@ func (r *handlers) handleContainerRunStream(c *gin.Context) {
 		Volumes []struct {
 			Host      string `json:"host"`
 			Container string `json:"container"`
+			ReadOnly  bool   `json:"readOnly,omitempty"`
 		} `json:"volumes"`
 	}
 
@@ -207,7 +213,11 @@ func (r *handlers) handleContainerRunStream(c *gin.Context) {
 	containers.ApplyPublishedPorts(containerConfig, hostConfig, ports)
 	for _, v := range reqBody.Volumes {
 		if v.Host != "" && v.Container != "" {
-			hostConfig.Binds = append(hostConfig.Binds, fmt.Sprintf("%s:%s", v.Host, v.Container))
+			bind := fmt.Sprintf("%s:%s", v.Host, v.Container)
+			if v.ReadOnly {
+				bind += ":ro"
+			}
+			hostConfig.Binds = append(hostConfig.Binds, bind)
 		}
 	}
 	if reqBody.Restart != "" {

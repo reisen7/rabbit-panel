@@ -14,8 +14,13 @@ export interface ContainerCreateForm {
   restart: string
   network: string
   ports: Array<{ host: string; container: string }>
-  volumes: Array<{ host: string; container: string }>
+  volumes: Array<{ host: string; container: string; readOnly?: boolean }>
   envs: Array<{ key: string; value: string }>
+}
+
+export interface ContainerCreateTargetNode {
+  nodeId: string
+  nodeName?: string
 }
 
 export const useContainerCreateStore = defineStore('containerCreate', () => {
@@ -35,6 +40,7 @@ export const useContainerCreateStore = defineStore('containerCreate', () => {
   const createdSignal = ref(0)
   const lastForm = ref<ContainerCreateForm | null>(null)
   const pendingPrefill = ref<ContainerCreateForm | null>(null)
+  const pendingTargetNode = ref<ContainerCreateTargetNode | null>(null)
   const prefillSeq = ref(0)
 
   const hasTaskState = computed(() => loading.value || streamLogs.value.length > 0)
@@ -43,7 +49,13 @@ export const useContainerCreateStore = defineStore('containerCreate', () => {
     return streamLogs.value[streamLogs.value.length - 1]?.message || t('container.output')
   })
 
-  function bindTargetNode(): string {
+  function bindTargetNode(explicit?: ContainerCreateTargetNode | null): string {
+    if (explicit) {
+      const nodes = useNodesStore()
+      targetNodeId.value = explicit.nodeId
+      targetNodeName.value = explicit.nodeName || nodes.getNodeById(explicit.nodeId || nodes.currentNodeId)?.name || explicit.nodeId || t('node.master')
+      return explicit.nodeId
+    }
     if (targetNodeId.value !== null) return targetNodeId.value
     const id = getTargetNodeId()
     const nodes = useNodesStore()
@@ -130,8 +142,9 @@ export const useContainerCreateStore = defineStore('containerCreate', () => {
     return pending
   }
 
-  function requestPrefill(form: ContainerCreateForm): void {
+  function requestPrefill(form: ContainerCreateForm, target?: ContainerCreateTargetNode | null): void {
     pendingPrefill.value = JSON.parse(JSON.stringify(form)) as ContainerCreateForm
+    pendingTargetNode.value = target ? { nodeId: target.nodeId, nodeName: target.nodeName } : null
     prefillSeq.value++
   }
 
@@ -139,6 +152,12 @@ export const useContainerCreateStore = defineStore('containerCreate', () => {
     const pending = pendingPrefill.value
     pendingPrefill.value = null
     return pending
+  }
+
+  function consumePrefillTarget(): ContainerCreateTargetNode | null {
+    const target = pendingTargetNode.value
+    pendingTargetNode.value = null
+    return target
   }
 
   function reset(): void {
@@ -177,6 +196,7 @@ export const useContainerCreateStore = defineStore('containerCreate', () => {
     consumeRestore,
     requestPrefill,
     consumePrefill,
+    consumePrefillTarget,
     reset,
   }
 })

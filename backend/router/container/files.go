@@ -41,16 +41,15 @@ func isValidContainerFileName(name string) bool {
 }
 
 func normalizeContainerAbsPath(raw string) (string, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') || !path.IsAbs(trimmed) {
+	if raw == "" || strings.TrimSpace(raw) == "" || strings.ContainsRune(raw, '\x00') || !path.IsAbs(raw) {
 		return "", false
 	}
-	return path.Clean(trimmed), true
+	return path.Clean(raw), true
 }
 
 func (r *handlers) handleContainerFilesList(c *gin.Context) {
 	id := strings.TrimSpace(c.Query("id"))
-	rawPath := strings.TrimSpace(c.DefaultQuery("path", "/"))
+	rawPath := c.Query("path")
 	if rawPath == "" {
 		rawPath = "/"
 	}
@@ -446,7 +445,7 @@ func (r *handlers) handleContainerFileWrite(c *gin.Context) {
 		return
 	}
 	containerID := strings.TrimSpace(reqBody.ContainerID)
-	rawPath := strings.TrimSpace(reqBody.Path)
+	rawPath := reqBody.Path
 	cleanPath, ok := normalizeContainerAbsPath(rawPath)
 	if containerID == "" || !ok || strings.HasSuffix(rawPath, "/") || strings.HasSuffix(rawPath, "/.") || strings.HasSuffix(rawPath, "/..") || cleanPath == "/" {
 		respond.Error(c, http.StatusBadRequest, "invalid container_id or path")
@@ -486,40 +485,76 @@ func (r *handlers) handleContainerFileWrite(c *gin.Context) {
 	respond.OK(c)
 }
 
+type lsFieldSpan struct {
+	text  string
+	start int
+	end   int
+}
+
+func scanLsFieldSpans(line string) []lsFieldSpan {
+	spans := make([]lsFieldSpan, 0, 12)
+	i := 0
+	for i < len(line) {
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		if i >= len(line) {
+			break
+		}
+		start := i
+		for i < len(line) && line[i] != ' ' && line[i] != '\t' {
+			i++
+		}
+		spans = append(spans, lsFieldSpan{text: line[start:i], start: start, end: i})
+	}
+	return spans
+}
+
 func parseLsOutput(output string, basePath string) []model.FileInfo {
 	files := make([]model.FileInfo, 0)
 	lines := strings.Split(output, "\n")
 
 	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "total") {
+		line = strings.TrimRight(line, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "total") {
 			continue
 		}
 
-		fields := strings.Fields(line)
-		if len(fields) < 6 {
+		spans := scanLsFieldSpans(line)
+		if len(spans) < 6 {
 			continue
 		}
 
-		mode := fields[0]
+		mode := spans[0].text
 		var name string
 		var modTime string
 		var size int64
 
-		for i := 3; i < len(fields) && i < 6; i++ {
-			if n, err := fmt.Sscanf(fields[i], "%d", &size); n == 1 && err == nil {
-				remaining := fields[i+1:]
-				if len(remaining) >= 4 {
-					modTime = strings.Join(remaining[:3], " ")
-					name = strings.Join(remaining[3:], " ")
-				} else if len(remaining) >= 3 {
-					modTime = strings.Join(remaining[:2], " ")
-					name = strings.Join(remaining[2:], " ")
-				} else if len(remaining) >= 2 {
-					modTime = remaining[0]
-					name = strings.Join(remaining[1:], " ")
-				} else if len(remaining) == 1 {
-					name = remaining[0]
+		for i := 3; i < len(spans) && i < 6; i++ {
+			if n, err := fmt.Sscanf(spans[i].text, "%d", &size); n == 1 && err == nil {
+				remStart := i + 1
+				remCount := len(spans) - remStart
+				nameIdx := -1
+				switch {
+				case remCount >= 4:
+					modTime = spans[remStart].text + " " + spans[remStart+1].text + " " + spans[remStart+2].text
+					nameIdx = remStart + 3
+				case remCount >= 3:
+					modTime = spans[remStart].text + " " + spans[remStart+1].text
+					nameIdx = remStart + 2
+				case remCount >= 2:
+					modTime = spans[remStart].text
+					nameIdx = remStart + 1
+				case remCount == 1:
+					nameIdx = remStart
+				}
+				if nameIdx > 0 {
+					// Preserve exact leading, interior repeated, and trailing spaces in the filename.
+					nameStart := spans[nameIdx-1].end + 1
+					if nameStart <= len(line) {
+						name = line[nameStart:]
+					}
 				}
 				break
 			}
@@ -529,7 +564,7 @@ func parseLsOutput(output string, basePath string) []model.FileInfo {
 			continue
 		}
 
-		if strings.Contains(name, " -> ") {
+		if strings.HasPrefix(mode, "l") && strings.Contains(name, " -> ") {
 			parts := strings.SplitN(name, " -> ", 2)
 			name = parts[0]
 		}

@@ -110,11 +110,10 @@ func (s *Service) SftpMkdir(cl *sftp.Client, p string) error {
 
 // SftpDelete 删除远端文件/目录；目录递归删除（符号链接只删链接本身，不跟随）
 func (s *Service) SftpDelete(cl *sftp.Client, p string) error {
-	trimmed := strings.TrimSpace(p)
-	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') || !path.IsAbs(trimmed) {
+	if p == "" || strings.TrimSpace(p) == "" || strings.ContainsRune(p, '\x00') || !path.IsAbs(p) {
 		return fmt.Errorf("拒绝删除无效或根目录路径: %q", p)
 	}
-	cleanPath := path.Clean(trimmed)
+	cleanPath := path.Clean(p)
 	if cleanPath == "/" || cleanPath == "." || cleanPath == ".." {
 		return fmt.Errorf("拒绝删除无效或根目录路径: %q", p)
 	}

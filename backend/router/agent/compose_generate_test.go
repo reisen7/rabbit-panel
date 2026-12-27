@@ -142,6 +142,25 @@ func TestGenerateComposeRejectsUnredactedSecrets(t *testing.T) {
 	if requests.Load() != 0 {
 		t.Fatalf("secret requests hit LLM %d times", requests.Load())
 	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "PGPASSWORD in yaml", body: `{"prompt":"update","existing_yaml":"services:\n  db:\n    environment:\n      - PGPASSWORD=demo-value"}`},
+		{name: "PGPASSWORD fallback default secret", body: `{"prompt":"update","existing_yaml":"services:\n  db:\n    environment:\n      PGPASSWORD: ${PGPASSWORD:-demo-value}"}`},
+		{name: "redis requirepass flag", body: `{"prompt":"update","existing_yaml":"services:\n  cache:\n    command: redis-server --requirepass mypass123"}`},
+		{name: "quoted redis requirepass flag", body: `{"prompt":"update","existing_yaml":"services:\n  cache:\n    command: redis-server --requirepass \"demo-value\""}`},
+		{name: "multiline yaml secret", body: `{"prompt":"update","existing_yaml":"services:\n  db:\n    environment:\n      DB_PASSWORD: |-\n        secret-line"}`},
+		{name: "raw existing_env value", body: `{"prompt":"update","existing_env":"APP_PORT=8080"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := postComposeGenerate(engine, tc.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s: status = %d body = %s, want 400", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
 }
 
 func TestGenerateComposeRejectsDisabledAndIncompleteAgent(t *testing.T) {
@@ -168,7 +187,7 @@ func TestGenerateComposeHappyPath(t *testing.T) {
 	handler, requests := newDiagnosisLLM(t, reply[:len(reply)/2], reply[len(reply)/2:])
 	engine, svc, docker := newDiagnosisEngine(t, handler, "")
 
-	body := `{"prompt":"生成一个 nginx 服务","existing_yaml":"services:\n  web:\n    image: nginx:alpine","existing_env":"TZ=Asia/Shanghai","language":"zh-CN"}`
+	body := `{"prompt":"生成一个 nginx 服务","existing_yaml":"services:\n  web:\n    image: nginx:alpine","existing_env":"TZ=","language":"zh-CN"}`
 	rec := postComposeGenerate(engine, body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())

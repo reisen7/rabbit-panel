@@ -153,7 +153,7 @@ export interface CreateContainerRequest {
   network: string
   ports: Array<{ host: string; container: string }>
   env: Array<{ key: string; value: string }>
-  volumes: Array<{ host: string; container: string }>
+  volumes: Array<{ host: string; container: string; readOnly?: boolean }>
 }
 
 export type ContainerChanges = Partial<Pick<ContainerConfig,

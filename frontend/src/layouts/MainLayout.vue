@@ -250,8 +250,7 @@ const commandItems = computed<CommandItem[]>(() => {
       subtitle: project.status,
       keywords: [project.status],
       run: () => {
-        composeStore.selectedProject = project.name
-        void router.push('/compose')
+        void router.push({ name: 'compose', query: { project: project.name } })
       },
     })
   }

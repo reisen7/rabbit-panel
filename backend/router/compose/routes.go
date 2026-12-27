@@ -217,7 +217,7 @@ func (r *handlers) handleComposeEnvRead(c *gin.Context) {
 		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	revision := compose.FileETag(content)
+	revision := compose.EnvFileETag(content, exists)
 	setComposeRevisionHeaders(c, revision)
 	c.JSON(http.StatusOK, struct {
 		Content  string `json:"content"`
@@ -260,7 +260,7 @@ func (r *handlers) handleComposeEnvSave(c *gin.Context) {
 		respond.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	revision := compose.FileETag(reqBody.Content)
+	revision := compose.EnvFileETag(reqBody.Content, true)
 	setComposeRevisionHeaders(c, revision)
 	c.JSON(http.StatusOK, struct {
 		Status   string `json:"status"`

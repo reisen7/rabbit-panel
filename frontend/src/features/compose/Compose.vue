@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, reactive, watch, nextTick } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import {
   Box,
@@ -53,6 +54,8 @@ import {
 } from '@/components/ui/table'
 
 const { t } = useI18n()
+const route = useRoute()
+const router = useRouter()
 const toast = useToast()
 const { confirm } = useConfirm()
 const composeStore = useComposeStore()
@@ -341,11 +344,40 @@ watch(getTargetNodeId, () => {
   resetCreateForm()
 })
 
+function requestedProjectFromQuery(): string {
+  const raw = route?.query?.project
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function clearProjectQuery() {
+  if (!route?.query || !('project' in route.query) || !router) return
+  const nextQuery = { ...route.query }
+  delete nextQuery.project
+  void router.replace({ name: 'compose', query: nextQuery })
+}
+
+async function consumeRequestedProject() {
+  const target = requestedProjectFromQuery()
+  if (!target) return
+  clearProjectQuery()
+  if (!composeStore.projects.some((p) => p.name === target)) return
+  await handleSelectProject(target)
+}
+
+watch(
+  () => route?.query?.project,
+  () => {
+    void consumeRequestedProject()
+  },
+)
+
 onUnmounted(cancelPreparation)
 
 onMounted(async () => {
   composeStore.selectProject(null)
   await composeStore.fetchProjects()
+  await consumeRequestedProject()
 })
 </script>
 

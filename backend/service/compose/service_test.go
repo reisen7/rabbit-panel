@@ -203,9 +203,17 @@ func TestSaveProjectEnvFileEnforcesOptimisticLocking(t *testing.T) {
 		t.Fatalf("initial env=%q exists=%v err=%v", content, exists, err)
 	}
 
-	initialTag := FileETag("")
-	if err := svc.SaveProjectEnvFile("demo", "A=1\n", initialTag); err != nil {
-		t.Fatalf("initial creation with FileETag(\"\") failed: %v", err)
+	initialTag := EnvFileETag("", false)
+	if err := svc.SaveProjectEnvFile("demo", "", initialTag); err != nil {
+		t.Fatalf("initial empty creation with EnvFileETag(\"\", false) failed: %v", err)
+	}
+	// Missing and existing-empty .env revisions must differ so concurrent creation fails.
+	if err := svc.SaveProjectEnvFile("demo", "stale\n", initialTag); !errors.Is(err, ErrFileChanged) {
+		t.Fatalf("reusing missing revision after empty create err=%v, want ErrFileChanged", err)
+	}
+	emptyTag := EnvFileETag("", true)
+	if err := svc.SaveProjectEnvFile("demo", "A=1\n", emptyTag); err != nil {
+		t.Fatalf("update from empty existing .env failed: %v", err)
 	}
 	content, exists, err = svc.GetProjectEnvFile("demo")
 	if err != nil || !exists || content != "A=1\n" {

@@ -145,7 +145,11 @@ export const imageApi = {
     formData.append('file', file)
     try {
       const response = await request.post<{ status?: string; messages?: string[] }>('/images/import', formData, {
-        headers: { 'X-Target-Node': getTargetNodeId() },
+        headers: {
+          'X-Target-Node': getTargetNodeId(),
+          // Clear default application/json header so Axios transmits real multipart FormData.
+          'Content-Type': undefined,
+        },
         timeout: 10 * 60 * 1000,
         suppressErrorMessage: true,
       })

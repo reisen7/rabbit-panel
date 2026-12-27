@@ -124,9 +124,15 @@ func (s *ImageService) ImportImage(ctx context.Context, input io.Reader) ([]stri
 	defer resp.Body.Close()
 
 	messages := make([]string, 0)
-	reader := bufio.NewReader(io.LimitReader(resp.Body, maxImportResponseBytes))
+	limited := io.LimitReader(resp.Body, maxImportResponseBytes+1)
+	reader := bufio.NewReader(limited)
+	var totalBytes int64
 	for {
 		line, readErr := reader.ReadString('\n')
+		totalBytes += int64(len(line))
+		if totalBytes > maxImportResponseBytes {
+			return nil, fmt.Errorf("镜像导入响应超过体积限制")
+		}
 		if trimmed := strings.TrimSpace(line); trimmed != "" {
 			msg, lineErr := parseImageLoadLine(trimmed)
 			if lineErr != nil {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types"
 	"github.com/gin-gonic/gin"
@@ -392,9 +393,18 @@ func TestNodeProxyRecordsMasterAuditForProxiedMutation(t *testing.T) {
 		t.Fatalf("worker got unexpected path %q", gotPath)
 	}
 
-	records, err := app.AuditRepo.ListAuditLogs(sqlite.AuditLogFilter{})
-	if err != nil {
-		t.Fatalf("list audit logs: %v", err)
+	var records []*sqlite.AuditLogRecord
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		var err error
+		records, err = app.AuditRepo.ListAuditLogs(sqlite.AuditLogFilter{})
+		if err != nil {
+			t.Fatalf("list audit logs: %v", err)
+		}
+		if len(records) == 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if len(records) != 1 {
 		t.Fatalf("expected 1 audit record, got %d", len(records))
@@ -450,9 +460,18 @@ func TestNodeProxyRecordsFailedAuditForWorkerError(t *testing.T) {
 		t.Fatalf("expected worker 500, got %d", resp.StatusCode)
 	}
 
-	records, err := app.AuditRepo.ListAuditLogs(sqlite.AuditLogFilter{})
-	if err != nil {
-		t.Fatalf("list audit logs: %v", err)
+	var records []*sqlite.AuditLogRecord
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		var err error
+		records, err = app.AuditRepo.ListAuditLogs(sqlite.AuditLogFilter{})
+		if err != nil {
+			t.Fatalf("list audit logs: %v", err)
+		}
+		if len(records) == 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if len(records) != 1 {
 		t.Fatalf("expected 1 audit record, got %d", len(records))
@@ -486,9 +505,18 @@ func TestNodeProxyRecordsFailedAuditForUnreachableWorker(t *testing.T) {
 		t.Fatalf("expected 502 from unreachable worker, got %d", resp.StatusCode)
 	}
 
-	records, err := app.AuditRepo.ListAuditLogs(sqlite.AuditLogFilter{})
-	if err != nil {
-		t.Fatalf("list audit logs: %v", err)
+	var records []*sqlite.AuditLogRecord
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		var err error
+		records, err = app.AuditRepo.ListAuditLogs(sqlite.AuditLogFilter{})
+		if err != nil {
+			t.Fatalf("list audit logs: %v", err)
+		}
+		if len(records) == 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if len(records) != 1 {
 		t.Fatalf("expected 1 audit record, got %d", len(records))

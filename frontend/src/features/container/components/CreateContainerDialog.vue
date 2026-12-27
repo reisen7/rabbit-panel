@@ -78,10 +78,12 @@ watch(() => props.visible, (visible) => {
   if (store.consumeRestore() || store.loading) {
     if (store.lastForm) Object.assign(form, JSON.parse(JSON.stringify(store.lastForm)))
     store.consumePrefill()
+    store.consumePrefillTarget()
     return
   }
   store.reset()
-  store.bindTargetNode()
+  const prefillTarget = store.consumePrefillTarget()
+  store.bindTargetNode(prefillTarget)
   Object.assign(form, store.consumePrefill() ?? { ...initialForm(), image: props.initialImage ?? '' })
 }, { immediate: true })
 
@@ -239,6 +241,16 @@ function handleSubmit() {
                 <Input v-model="volume.host" :placeholder="t('container.hostPath')" class="flex-1 font-mono" />
                 <span class="text-muted-foreground font-mono">:</span>
                 <Input v-model="volume.container" :placeholder="t('container.containerPath')" class="flex-1 font-mono" />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  class="shrink-0 font-mono text-xs px-2"
+                  :aria-pressed="!!volume.readOnly"
+                  @click="volume.readOnly = !volume.readOnly"
+                >
+                  {{ volume.readOnly ? 'ro' : 'rw' }}
+                </Button>
                 <Button
                   type="button"
                   variant="ghost"

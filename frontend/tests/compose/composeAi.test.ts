@@ -159,24 +159,38 @@ describe('ComposeAiGenerateDialog', () => {
     )
   })
 
-  it('redacts existing drafts before sending and emits apply on success', async () => {
+  it('defaults context opt-in off, strips env values and redacts yaml secrets when enabled', async () => {
     const result = {
       yaml: 'services:\n  redis:\n    image: redis:7',
-      env: 'REDIS_PASSWORD=[REDACTED]',
+      env: 'REDIS_PASSWORD=change-me',
       summary: 'generated redis config',
     }
     vi.mocked(request.post).mockResolvedValueOnce({ data: result })
     const { state, applied } = mountGenerateDialog({
-      existingYaml: 'services:\n  old:\n    image: nginx',
-      existingEnv: 'DB_PASSWORD=env-secret-value\nAPI_TOKEN=token-secret-value',
+      existingYaml: [
+        'services:',
+        '  db:',
+        '    image: postgres:16',
+        '    command: redis-server --requirepass "super-redis-pass"',
+        '    environment:',
+        '      - PGPASSWORD=demo-value',
+        '      - PGPASSWORD_FALLBACK=${PGPASSWORD:-fallback-secret}',
+        '      - SAFE_REF=${DB_PASS}',
+        '    x-secret-block:',
+        '      DB_PASSWORD: |-',
+        '        multiline-secret-val',
+      ].join('\n'),
+      existingEnv: 'DB_PASSWORD=env-secret-value\nAPI_TOKEN=token-secret-value\nAPP_PORT=8080',
     })
     await flushPromises()
 
     bodyQuery<HTMLButtonElement>('[data-testid="compose-ai-preset-redis"]').click()
     await nextTick()
-    expect(
-      bodyQuery('[data-testid="compose-ai-include-context"]').getAttribute('aria-checked'),
-    ).toBe('true')
+    const checkbox = bodyQuery<HTMLButtonElement>('[data-testid="compose-ai-include-context"]')
+    expect(checkbox.getAttribute('aria-checked')).toBe('false')
+    checkbox.click()
+    await nextTick()
+    expect(checkbox.getAttribute('aria-checked')).toBe('true')
     bodyQuery<HTMLButtonElement>('[data-testid="compose-ai-submit"]').click()
     await flushPromises()
 
@@ -194,9 +208,15 @@ describe('ComposeAiGenerateDialog', () => {
     expect(payload.prompt).toBe('compose.aiGeneratePresets.redis')
     expect(payload.language).toBe('zh-CN')
     expect(payload.existing_yaml).toContain('services:')
-    expect(payload.existing_env).toContain('[REDACTED]')
+    expect(payload.existing_yaml).toContain('${DB_PASS}')
+    expect(payload.existing_yaml).not.toContain('demo-value')
+    expect(payload.existing_yaml).not.toContain('fallback-secret')
+    expect(payload.existing_yaml).not.toContain('super-redis-pass')
+    expect(payload.existing_yaml).not.toContain('multiline-secret-val')
+    expect(payload.existing_env).toBe('DB_PASSWORD=\nAPI_TOKEN=\nAPP_PORT=')
     expect(payload.existing_env).not.toContain('env-secret-value')
     expect(payload.existing_env).not.toContain('token-secret-value')
+    expect(payload.existing_env).not.toContain('8080')
 
     expect(applied).toEqual([result])
     expect(state.open).toBe(false)

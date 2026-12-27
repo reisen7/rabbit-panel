@@ -9,6 +9,9 @@ type CloneMountEntry = {
   destination?: string
   target?: string
   container?: string
+  readOnly?: boolean
+  rw?: boolean
+  mode?: string
 }
 type CloneNetworkEntry = string | { name?: string }
 
@@ -94,9 +97,18 @@ function mountType(entry: CloneMountEntry): string {
   return typeof entry.type === 'string' ? entry.type.trim().toLowerCase() : ''
 }
 
+function isReadOnlyMount(entry: CloneMountEntry): boolean {
+  if (entry.readOnly === true || entry.rw === false) return true
+  if (typeof entry.mode === 'string') {
+    const parts = entry.mode.split(',').map((part) => part.trim().toLowerCase())
+    if (parts.includes('ro')) return true
+  }
+  return false
+}
+
 function mapVolumes(inspect: ContainerInspect): ContainerCreateForm['volumes'] {
   const volumes: ContainerCreateForm['volumes'] = []
-  const seen = new Set<string>()
+  const seen = new Map<string, number>()
   const mounts: CloneMountEntry[] = [
     ...(inspect.mounts ?? []),
     ...(inspect.exportDetails?.mounts ?? []),
@@ -109,10 +121,15 @@ function mapVolumes(inspect: ContainerInspect): ContainerCreateForm['volumes'] {
     const host = firstNonEmpty([mount.source, mount.host])
     const container = firstNonEmpty([mount.destination, mount.target, mount.container])
     if (!host || !container) continue
+    const readOnly = isReadOnlyMount(mount)
     const key = `${host}\0${container}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    volumes.push({ host, container })
+    const existingIndex = seen.get(key)
+    if (existingIndex !== undefined) {
+      if (readOnly) volumes[existingIndex]!.readOnly = true
+      continue
+    }
+    seen.set(key, volumes.length)
+    volumes.push(readOnly ? { host, container, readOnly: true } : { host, container })
   }
   return volumes
 }

@@ -1,8 +1,11 @@
 package file
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,22 +186,69 @@ func (r *Store) SaveComposeFile(name, content string) error {
 }
 
 // GetComposeEnvFile 读取项目的 .env 文件内容；文件尚不存在时返回 ("", false, nil)。
+// 使用目录根句柄（os.OpenRoot）阻断软链接项目目录、软链接 .env 与检查后重开的 TOCTOU 风险。
 func (r *Store) GetComposeEnvFile(name string) (string, bool, error) {
 	if err := ValidateComposeProjectName(name); err != nil {
 		return "", false, err
 	}
-	envPath := filepath.Join(r.GetComposeProjectDir(name), ".env")
-	info, err := os.Lstat(envPath)
+	baseRoot, err := os.OpenRoot(r.composeBaseDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", false, nil
 		}
 		return "", false, err
 	}
-	if !info.Mode().IsRegular() {
-		return "", false, fmt.Errorf(".env 不是普通文件: %s", envPath)
+	defer baseRoot.Close()
+
+	// Reject symlinked project directories (including relative symlinks targeting sibling projects).
+	dirInfo, err := baseRoot.Lstat(name)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
 	}
-	data, err := os.ReadFile(envPath)
+	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return "", false, fmt.Errorf("Compose 项目路径非法: %s", name)
+	}
+
+	projRoot, err := baseRoot.OpenRoot(name)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("打开 Compose 项目目录失败: %w", err)
+	}
+	defer projRoot.Close()
+
+	envInfo, err := projRoot.Lstat(".env")
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if !envInfo.Mode().IsRegular() {
+		return "", false, fmt.Errorf(".env 不是普通文件")
+	}
+
+	f, err := projRoot.Open(".env")
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return "", false, err
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(envInfo, info) {
+		return "", false, fmt.Errorf(".env 不是普通文件")
+	}
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return "", false, err
 	}
@@ -206,30 +256,80 @@ func (r *Store) GetComposeEnvFile(name string) (string, bool, error) {
 }
 
 // SaveComposeEnvFile 原子保存项目 .env；权限固定为 0600，因为 .env 常含密钥。
+// 使用目录根句柄（os.OpenRoot）阻断软链接项目目录与软链接 .env 逃逸。
 func (r *Store) SaveComposeEnvFile(name, content string) error {
 	if err := ValidateComposeProjectName(name); err != nil {
 		return err
 	}
-	dir := r.GetComposeProjectDir(name)
-	info, err := os.Stat(dir)
+	baseRoot, err := os.OpenRoot(r.composeBaseDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("Compose 项目不存在: %s", name)
 		}
 		return err
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("Compose 项目路径不是目录: %s", dir)
+	defer baseRoot.Close()
+
+	// Reject symlinked project directories (including relative symlinks targeting sibling projects).
+	dirInfo, err := baseRoot.Lstat(name)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("Compose 项目不存在: %s", name)
+		}
+		return err
 	}
-	envPath := filepath.Join(dir, ".env")
-	if envInfo, err := os.Lstat(envPath); err == nil {
+	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return fmt.Errorf("Compose 项目路径非法: %s", name)
+	}
+
+	projRoot, err := baseRoot.OpenRoot(name)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("Compose 项目不存在: %s", name)
+		}
+		return fmt.Errorf("打开 Compose 项目目录失败: %w", err)
+	}
+	defer projRoot.Close()
+
+	if envInfo, err := projRoot.Lstat(".env"); err == nil {
 		if !envInfo.Mode().IsRegular() {
-			return fmt.Errorf(".env 不是普通文件: %s", envPath)
+			return fmt.Errorf(".env 不是普通文件")
 		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	return atomicfile.Write(envPath, []byte(content), 0600)
+
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return err
+	}
+	tmpName := ".env.tmp-" + hex.EncodeToString(suffix[:])
+	tmpFile, err := projRoot.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = projRoot.Remove(tmpName)
+		}
+	}()
+	if _, err := tmpFile.WriteString(content); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := projRoot.Rename(tmpName, ".env"); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // DeleteComposeProject 删除 Compose 项目

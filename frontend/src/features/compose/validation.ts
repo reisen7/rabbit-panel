@@ -1,4 +1,4 @@
-import { parseDocument } from 'yaml'
+import { isMap, isPair, isScalar, isSeq, parseDocument } from 'yaml'
 
 export interface ComposeValidationIssue {
   severity: 'error' | 'warning'
@@ -103,15 +103,83 @@ function findClosingBrace(line: string, start: number): number {
   return -1
 }
 
-function classifyInterpolation(inner: string): { name: string; hasDefault: boolean } | null {
+function stripYamlInlineComment(line: string): string {
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (quote) {
+      if (quote === '"' && ch === '\\') {
+        i++
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]!))) {
+      return line.slice(0, i)
+    }
+  }
+  return line
+}
+
+function classifyInterpolation(inner: string): { name: string; hasDefault: boolean; fallbackExpr?: string } | null {
   const match = VAR_NAME_START_RE.exec(inner)
   if (!match) return null
   const name = match[1]
   if (!name || !VAR_NAME_RE.test(name)) return null
   const rest = inner.slice(name.length)
-  const hasDefault =
-    rest.startsWith(':-') || rest.startsWith('-') || rest.startsWith(':+') || rest.startsWith('+')
-  return { name, hasDefault }
+  if (rest.startsWith(':-') || rest.startsWith(':+')) {
+    return { name, hasDefault: true, fallbackExpr: rest.slice(2) }
+  }
+  if (rest.startsWith('-') || rest.startsWith('+')) {
+    return { name, hasDefault: true, fallbackExpr: rest.slice(1) }
+  }
+  return { name, hasDefault: false }
+}
+
+function scanInterpolationText(
+  text: string,
+  addRequired: (name: string) => void,
+  addOptional: (name: string) => void,
+): void {
+  let i = 0
+  while (i < text.length) {
+    if (text[i] !== '$') {
+      i++
+      continue
+    }
+    let runEnd = i
+    while (runEnd < text.length && text[runEnd] === '$') runEnd++
+    const runLength = runEnd - i
+    i = runEnd
+    // Every pair of dollars is an escaped literal; only an odd trailing dollar interpolates.
+    if (runLength % 2 === 0 || i >= text.length) continue
+    if (text[i] === '{') {
+      const close = findClosingBrace(text, i + 1)
+      if (close === -1) break
+      const parsed = classifyInterpolation(text.slice(i + 1, close))
+      i = close + 1
+      if (!parsed) continue
+      if (parsed.hasDefault) {
+        addOptional(parsed.name)
+        if (parsed.fallbackExpr) {
+          scanInterpolationText(parsed.fallbackExpr, addRequired, addOptional)
+        }
+      } else {
+        addRequired(parsed.name)
+      }
+    } else {
+      const match = VAR_NAME_START_RE.exec(text.slice(i))
+      const name = match?.[1]
+      if (!name) continue
+      addRequired(name)
+      i += name.length
+    }
+  }
 }
 
 export function extractComposeEnvVars(yamlContent: string): { required: string[]; optional: string[] } {
@@ -125,36 +193,10 @@ export function extractComposeEnvVars(yamlContent: string): { required: string[]
     if (!required.has(name)) optional.add(name)
   }
 
-  for (const line of yamlContent.split(/\r?\n/)) {
-    if (line.trimStart().startsWith('#')) continue
-    let i = 0
-    while (i < line.length) {
-      if (line[i] !== '$') {
-        i++
-        continue
-      }
-      let runEnd = i
-      while (runEnd < line.length && line[runEnd] === '$') runEnd++
-      const runLength = runEnd - i
-      i = runEnd
-      // Every pair of dollars is an escaped literal; only an odd trailing dollar interpolates.
-      if (runLength % 2 === 0 || i >= line.length) continue
-      if (line[i] === '{') {
-        const close = findClosingBrace(line, i + 1)
-        if (close === -1) break
-        const parsed = classifyInterpolation(line.slice(i + 1, close))
-        i = close + 1
-        if (!parsed) continue
-        if (parsed.hasDefault) addOptional(parsed.name)
-        else addRequired(parsed.name)
-      } else {
-        const match = VAR_NAME_START_RE.exec(line.slice(i))
-        const name = match?.[1]
-        if (!name) continue
-        addRequired(name)
-        i += name.length
-      }
-    }
+  for (const rawLine of yamlContent.split(/\r?\n/)) {
+    const line = stripYamlInlineComment(rawLine)
+    if (!line.trim()) continue
+    scanInterpolationText(line, addRequired, addOptional)
   }
 
   return { required: [...required], optional: [...optional] }
@@ -186,21 +228,32 @@ export function validateComposeYaml(yamlContent: string, envContent = ''): Compo
       })
     }
   } else {
-    const root: unknown = doc.toJS()
-    if (!isPlainObject(root)) {
+    let root: unknown
+    try {
+      root = doc.toJS()
+    } catch (error) {
       errors.push({
         severity: 'error',
-        code: 'invalid_root',
-        message: 'Compose file root must be a mapping',
+        code: 'yaml_syntax',
+        message: error instanceof Error ? error.message : 'Invalid YAML document',
       })
-    } else {
-      const services = root.services
-      if (!isPlainObject(services) || Object.keys(services).length === 0) {
-        warnings.push({
-          severity: 'warning',
-          code: 'missing_services',
-          message: 'Compose file does not define any services',
+    }
+    if (errors.length === 0) {
+      if (!isPlainObject(root)) {
+        errors.push({
+          severity: 'error',
+          code: 'invalid_root',
+          message: 'Compose file root must be a mapping',
         })
+      } else {
+        const services = root.services
+        if (!isPlainObject(services) || Object.keys(services).length === 0) {
+          warnings.push({
+            severity: 'warning',
+            code: 'missing_services',
+            message: 'Compose file does not define any services',
+          })
+        }
       }
     }
   }
@@ -277,4 +330,170 @@ function maskDotEnvLine(line: string): string {
 export function maskDotEnvSecrets(content: string): string {
   const parts = content.split(/(\r?\n)/)
   return parts.map((part, index) => (index % 2 === 0 ? maskDotEnvLine(part) : part)).join('')
+}
+
+/**
+ * Strips every value from a .env file so only defined key names ("KEY=") are
+ * shared as AI context—never leaking raw credentials or configuration values.
+ */
+export function stripDotEnvValues(content: string): string {
+  const keys = Object.keys(parseDotEnv(content))
+  return keys.map((key) => `${key}=`).join('\n')
+}
+
+const AI_PLACEHOLDER_ONLY_RE = /^(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\[REDACTED\])$/
+const AI_CLI_FLAG_NAMES = new Set([
+  '--requirepass',
+  '--password',
+  '-password',
+  '--passwd',
+  '--pass',
+  '--secret',
+  '--token',
+  '--api-key',
+  '--apikey',
+  '--auth',
+  '--masterauth',
+])
+const AI_CLI_INLINE_RE = /(--?(?:requirepass|password|passwd|pass|secret|token|api-?key|auth|masterauth))(\s*=\s*|\s+)("(?:\\.|[^"\r\n])*"|'(?:\\.|[^'\r\n])*'|[^\s,'"\)\]]+)/gi
+const AI_URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^@/\s]*:[^@/\s]*)@/g
+
+function isAiPlaceholderValue(value: string): boolean {
+  const trimmed = value.trim()
+  return trimmed === '' || AI_PLACEHOLDER_ONLY_RE.test(trimmed)
+}
+
+function scrubCliCommandString(text: string): string {
+  let out = text.replace(AI_URL_USERINFO_RE, '$1[REDACTED]@')
+  out = out.replace(AI_CLI_INLINE_RE, (full, flag: string, sep: string, val: string) => {
+    const clean = val.replace(/^["']|["']$/g, '')
+    if (isAiPlaceholderValue(clean)) return full
+    return `${flag}${sep}[REDACTED]`
+  })
+  return out
+}
+
+function scrubCommandNode(node: unknown): void {
+  if (isScalar(node) && typeof node.value === 'string') {
+    node.value = scrubCliCommandString(node.value)
+    return
+  }
+  if (!isSeq(node)) return
+  let redactNext = false
+  for (const item of node.items) {
+    if (!isScalar(item) || typeof item.value !== 'string') {
+      redactNext = false
+      continue
+    }
+    const raw = item.value
+    if (redactNext) {
+      if (!isAiPlaceholderValue(raw)) item.value = '[REDACTED]'
+      redactNext = false
+      continue
+    }
+    const lower = raw.trim().toLowerCase()
+    if (AI_CLI_FLAG_NAMES.has(lower)) {
+      redactNext = true
+      continue
+    }
+    const eqIdx = raw.indexOf('=')
+    if (eqIdx > 0 && AI_CLI_FLAG_NAMES.has(raw.slice(0, eqIdx).trim().toLowerCase())) {
+      const val = raw.slice(eqIdx + 1)
+      if (!isAiPlaceholderValue(val)) {
+        item.value = `${raw.slice(0, eqIdx + 1)}[REDACTED]`
+      }
+      continue
+    }
+    item.value = scrubCliCommandString(raw)
+  }
+}
+
+function scrubEnvironmentNode(node: unknown): void {
+  if (isSeq(node)) {
+    for (const item of node.items) {
+      if (!isScalar(item) || typeof item.value !== 'string') continue
+      const eqIdx = item.value.indexOf('=')
+      if (eqIdx <= 0) continue
+      const key = item.value.slice(0, eqIdx).trim()
+      const val = item.value.slice(eqIdx + 1)
+      if (!key || isAiPlaceholderValue(val)) continue
+      item.value = `${item.value.slice(0, eqIdx + 1)}[REDACTED]`
+    }
+    return
+  }
+  if (isMap(node)) {
+    for (const pair of node.items) {
+      if (!isPair(pair) || !isScalar(pair.value)) continue
+      const val = pair.value.value
+      if (val === null || val === undefined) continue
+      const str = String(val)
+      if (!isAiPlaceholderValue(str)) {
+        pair.value.value = '[REDACTED]'
+      }
+    }
+  }
+}
+
+function scrubYamlNode(node: unknown): void {
+  if (isMap(node)) {
+    for (const pair of node.items) {
+      if (!isPair(pair)) continue
+      const key = isScalar(pair.key) ? String(pair.key.value ?? '').trim().toLowerCase() : ''
+      if (key === 'environment') {
+        scrubEnvironmentNode(pair.value)
+        continue
+      }
+      if (key === 'command' || key === 'entrypoint') {
+        scrubCommandNode(pair.value)
+        continue
+      }
+      if (SECRET_KEY_RE.test(key) && isScalar(pair.value) && pair.value.value != null) {
+        if (!isAiPlaceholderValue(String(pair.value.value))) {
+          pair.value.value = '[REDACTED]'
+        }
+        continue
+      }
+      scrubYamlNode(pair.value)
+    }
+    return
+  }
+  if (isSeq(node)) {
+    for (const item of node.items) {
+      scrubYamlNode(item)
+    }
+    return
+  }
+  if (isScalar(node) && typeof node.value === 'string') {
+    node.value = scrubCliCommandString(node.value)
+  }
+}
+
+/**
+ * Structurally sanitizes Compose YAML before sending it as optional AI context:
+ * redacts all literal environment values (preserving ${VAR} references), CLI secret
+ * flags (--requirepass, --password, etc.), multiline sensitive scalars, and URLs.
+ */
+export function sanitizeComposeYamlForAi(yamlContent: string): string {
+  if (!yamlContent.trim()) return ''
+  const doc = parseDocument(yamlContent, { prettyErrors: true })
+  if (doc.errors.length === 0 && doc.contents) {
+    scrubYamlNode(doc.contents)
+    return doc.toString().trim()
+  }
+  // Fallback line scrubbing if the user's draft currently has YAML syntax errors.
+  return yamlContent
+    .split(/\r?\n/)
+    .map((line) => {
+      const envItem = /^(\s*-\s*["']?[A-Za-z_][A-Za-z0-9_]*=)(.+?)(["']?\s*)$/.exec(line)
+      if (envItem && !isAiPlaceholderValue(envItem[2] ?? '')) {
+        return `${envItem[1]}[REDACTED]${envItem[3]}`
+      }
+      const keyVal = /^(\s*["']?[A-Za-z0-9_.-]*(?:PASS|PWD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL|PRIVATE|CERT|DSN|COOKIE|SESSION)[A-Za-z0-9_.-]*["']?\s*:\s*)(.+)$/.exec(line)
+      if (keyVal && !isAiPlaceholderValue(keyVal[2] ?? '')) {
+        return `${keyVal[1]}[REDACTED]`
+      }
+      return scrubCliCommandString(line)
+    })
+    .join('\n')
+    .trim()
 }

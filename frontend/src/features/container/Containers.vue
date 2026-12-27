@@ -104,6 +104,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
+  cloneSeq++
+  pendingCloneKey = ''
 })
 
 const statusFilterValue = ref<ContainerState>(containerStore.statusFilter)
@@ -449,7 +451,10 @@ async function handleCloneContainer(row: ContainerRow) {
     if (requestSeq !== cloneSeq || startAllNodes !== containerStore.allNodes) return
     if (!startAllNodes && getTargetNodeId() !== startNodeId) return
     const { form, clearedHostPortsCount } = buildCloneFormFromInspect(inspect)
-    containerCreateStore.requestPrefill(form)
+    containerCreateStore.requestPrefill(form, {
+      nodeId,
+      nodeName: resolveRowNodeName(row),
+    })
     showCreateDialog.value = true
     if (clearedHostPortsCount > 0) {
       toast.info(t('container.clonePortsCleared', { count: clearedHostPortsCount }))
@@ -558,6 +563,13 @@ watch(getTargetNodeId, () => {
   selection.clearSelection()
   if (!containerStore.allNodes) {
     for (const dialog of Object.values(dialogs)) dialog.value = false
+  }
+})
+
+watch(showCreateDialog, (open) => {
+  if (open) {
+    cloneSeq++
+    pendingCloneKey = ''
   }
 })
 

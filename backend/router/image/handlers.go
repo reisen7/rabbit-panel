@@ -1,10 +1,12 @@
 package image
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os/exec"
@@ -192,6 +194,12 @@ func (r *handlers) handleImagesExport(c *gin.Context) {
 	}
 	defer reader.Close()
 
+	buffered := bufio.NewReader(reader)
+	if _, peekErr := buffered.Peek(1); peekErr != nil {
+		respond.Error(c, http.StatusInternalServerError, fmt.Sprintf("镜像导出流读取失败: %v", peekErr))
+		return
+	}
+
 	fileName := sanitizeImageArchiveName(reqBody.Name, id)
 	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": fileName})
 	if disposition == "" {
@@ -201,7 +209,15 @@ func (r *handlers) handleImagesExport(c *gin.Context) {
 	c.Header("Content-Type", "application/x-tar")
 	c.Header("Content-Disposition", disposition)
 	c.Status(http.StatusOK)
-	_, _ = io.Copy(c.Writer, reader)
+	if _, copyErr := io.Copy(c.Writer, buffered); copyErr != nil && c.Request.Context().Err() == nil {
+		log.Printf("[ImageExport] stream interrupted for %s: %v", id, copyErr)
+		// Abort the chunked response so HTTP clients detect truncation instead of saving a corrupt tar.
+		if hj, ok := c.Writer.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}
+	}
 }
 
 func (r *handlers) handleImagesImport(c *gin.Context) {

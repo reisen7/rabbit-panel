@@ -142,9 +142,26 @@ describe('buildCloneFormFromInspect', () => {
     expect(result.form.volumes).toEqual([
       { host: '/srv/data', container: '/data' },
       { host: 'cache', container: '/cache' },
-      { host: '/srv/config', container: '/config' },
+      { host: '/srv/config', container: '/config', readOnly: true },
       { host: '/srv/logs', container: '/logs' },
     ])
+  })
+
+  it('preserves readOnly mounts from mode="ro" through prepareContainerCreate', async () => {
+    const { prepareContainerCreate } = await import('@/features/container/createForm')
+    const result = buildCloneFormFromInspect(inspectFixture({
+      volumes: [{ host: '/etc/localtime', container: '/etc/localtime', mode: 'ro' }],
+    }))
+    expect(result.form.volumes).toEqual([
+      { host: '/etc/localtime', container: '/etc/localtime', readOnly: true },
+    ])
+    const prepared = prepareContainerCreate(result.form)
+    expect('payload' in prepared).toBe(true)
+    if ('payload' in prepared) {
+      expect(prepared.payload.volumes).toEqual([
+        { host: '/etc/localtime', container: '/etc/localtime', readOnly: true },
+      ])
+    }
   })
 
   it('splits string env entries on the first equals and skips empty keys', () => {

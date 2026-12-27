@@ -9,6 +9,7 @@ import {
   type ComposeGenerateResult,
 } from '@/features/agent/api'
 import { redactDiagnosticText } from '@/features/agent/diagnosis'
+import { sanitizeComposeYamlForAi, stripDotEnvValues } from '../validation'
 import { isAbortError } from '@/utils/sse'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -66,7 +67,8 @@ function resetForm() {
   cancelGeneration()
   prompt.value = ''
   errorMessage.value = ''
-  includeContext.value = hasExistingDraft.value
+  // Context sharing is strictly opt-in so existing drafts are never sent unexpectedly.
+  includeContext.value = false
 }
 
 function handleOpenChange(open: boolean) {
@@ -84,8 +86,10 @@ function buildPayload(): ComposeGeneratePayload {
     language: language.value === 'en-US' ? 'en-US' : 'zh-CN',
   }
   if (includeContext.value) {
-    const yaml = props.existingYaml?.trim() ? redactDiagnosticText(props.existingYaml) : ''
-    const env = props.existingEnv?.trim() ? redactDiagnosticText(props.existingEnv) : ''
+    const yaml = props.existingYaml?.trim()
+      ? redactDiagnosticText(sanitizeComposeYamlForAi(props.existingYaml))
+      : ''
+    const env = props.existingEnv?.trim() ? stripDotEnvValues(props.existingEnv) : ''
     if (yaml) payload.existing_yaml = yaml
     if (env) payload.existing_env = env
   }
@@ -187,7 +191,7 @@ onUnmounted(cancelGeneration)
             id="compose-ai-include-context"
             v-model="includeContext"
             data-testid="compose-ai-include-context"
-            :disabled="generating"
+            :disabled="generating || !hasExistingDraft"
           />
           <Label for="compose-ai-include-context" class="text-xs leading-4 font-normal">
             {{ t('compose.aiGenerateIncludeContext') }}

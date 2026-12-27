@@ -27,7 +27,13 @@ export function prepareContainerCreate(form: ContainerCreateForm): CreateFormRes
     return { error: 'invalidCreatePort' }
   }
 
-  const volumes = nonEmptyMappings(form.volumes)
+  const volumes = form.volumes
+    .map(({ host, container, readOnly }) => ({
+      host: host.trim(),
+      container: container.trim(),
+      ...(readOnly ? { readOnly: true } : {}),
+    }))
+    .filter(({ host, container }) => host || container)
   if (volumes.some(({ host, container }) => !host || !container)) {
     return { error: 'incompleteCreateMount' }
   }

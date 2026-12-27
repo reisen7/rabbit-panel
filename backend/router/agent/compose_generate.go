@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,6 +24,97 @@ const (
 	maxComposeGenerateExistingYAMLRunes = 32000
 	maxComposeGenerateExistingEnvRunes  = 8000
 )
+
+var (
+	// Catches compact secret env names like PGPASSWORD, REDIS_PASS, DBPASS, APIKEY, AUTHTOKEN, etc.
+	composeCompactSecretAssignRe = regexp.MustCompile(`(?i)\b[A-Z0-9_.-]*(?:PASSWORD|PASSWD|PASS|SECRET|TOKEN|APIKEY|PRIVATEKEY|PRIVATE_KEY|CREDENTIAL|AUTH|DSN|COOKIE|SESSION)[A-Z0-9_.-]*\s*[:=]\s*([^\r\n]*)`)
+	// Catches CLI credential flags such as --requirepass foo, --requirepass "foo", --password=bar, --token baz.
+	composeCLISecretFlagRe = regexp.MustCompile(`(?i)(?:^|[\s,'"\[\(])--?(?:requirepass|password|passwd|pass|secret|token|api-?key|auth|masterauth)(?:\s*=\s*|\s+)("(?:\\.|[^"\r\n])*"|'(?:\\.|[^'\r\n])*'|[^\s,'"\)\]]+)`)
+	// Catches YAML block scalar headers on sensitive keys (e.g. "PASSWORD: |-\n  secret").
+	composeMultilineSecretKeyRe = regexp.MustCompile(`(?i)^\s*(?:-\s*)?["']?[A-Z0-9_.-]*(?:PASSWORD|PASSWD|PASS|SECRET|TOKEN|APIKEY|PRIVATEKEY|PRIVATE_KEY|CREDENTIAL|AUTH|DSN|COOKIE|SESSION)[A-Z0-9_.-]*["']?\s*:\s*[>|][+-]?\d*\s*(?:#.*)?$`)
+	// Only bare variable references (no inline default literal like :-demo-value) or [REDACTED] count as safe placeholders.
+	composePlaceholderOnlyRe = regexp.MustCompile(`^(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\[REDACTED\])$`)
+)
+
+func isSafeComposeSecretPlaceholder(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	trimmed = strings.Trim(trimmed, `"'`)
+	trimmed = strings.TrimSpace(trimmed)
+	if trimmed == "" || trimmed == "|" || trimmed == "|-" || trimmed == "|+" || trimmed == ">" || trimmed == ">-" || trimmed == ">+" {
+		return true
+	}
+	return isRedactedDiagnosisValue(trimmed) || composePlaceholderOnlyRe.MatchString(trimmed)
+}
+
+func containsComposeGenerateSecret(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	if containsResidualDiagnosisSecret(text) {
+		return true
+	}
+	for _, match := range composeCompactSecretAssignRe.FindAllStringSubmatch(text, -1) {
+		val := strings.TrimSpace(match[1])
+		// Strip trailing YAML inline comment when preceded by whitespace.
+		if idx := strings.Index(val, " #"); idx >= 0 {
+			val = strings.TrimSpace(val[:idx])
+		}
+		if !isSafeComposeSecretPlaceholder(val) {
+			return true
+		}
+	}
+	for _, match := range composeCLISecretFlagRe.FindAllStringSubmatch(text, -1) {
+		if !isSafeComposeSecretPlaceholder(match[1]) {
+			return true
+		}
+	}
+	// Check YAML multiline block scalars under sensitive keys.
+	lines := strings.Split(text, "\n")
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimRight(lines[i], "\r")
+		if !composeMultilineSecretKeyRe.MatchString(line) {
+			continue
+		}
+		keyIndent := len(line) - len(strings.TrimLeft(line, " \t"))
+		for j := i + 1; j < len(lines); j++ {
+			next := strings.TrimRight(lines[j], "\r")
+			if strings.TrimSpace(next) == "" {
+				continue
+			}
+			nextIndent := len(next) - len(strings.TrimLeft(next, " \t"))
+			if nextIndent <= keyIndent {
+				break
+			}
+			if !isSafeComposeSecretPlaceholder(next) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// existingEnvHasRawValues enforces that existing_env only conveys key names (e.g. KEY= or KEY=[REDACTED]),
+// never raw .env values.
+func existingEnvHasRawValues(envText string) bool {
+	for _, rawLine := range strings.Split(envText, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		idx := strings.IndexByte(line, '=')
+		if idx < 0 {
+			continue
+		}
+		val := strings.TrimSpace(line[idx+1:])
+		if !isSafeComposeSecretPlaceholder(val) {
+			return true
+		}
+	}
+	return false
+}
 
 func (r *handlers) handleAgentGenerateCompose(c *gin.Context) {
 	body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxComposeGenerateBodyBytes+1))
@@ -63,9 +155,10 @@ func (r *handlers) handleAgentGenerateCompose(c *gin.Context) {
 		respond.Error(c, http.StatusBadRequest, "existing_env is too long")
 		return
 	}
-	if containsResidualDiagnosisSecret(prompt) ||
-		containsResidualDiagnosisSecret(reqBody.ExistingYAML) ||
-		containsResidualDiagnosisSecret(reqBody.ExistingEnv) {
+	if containsComposeGenerateSecret(prompt) ||
+		containsComposeGenerateSecret(reqBody.ExistingYAML) ||
+		containsComposeGenerateSecret(reqBody.ExistingEnv) ||
+		existingEnvHasRawValues(reqBody.ExistingEnv) {
 		respond.Error(c, http.StatusBadRequest, "request contains unredacted credentials")
 		return
 	}
