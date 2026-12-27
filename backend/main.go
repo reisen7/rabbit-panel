@@ -9,6 +9,8 @@ import (
 	"embed"
 	"log"
 	"runtime"
+	// Embed the IANA timezone database so minimal images honor TZ without the tzdata package.
+	_ "time/tzdata"
 
 	"rabbit-panel/config"
 	"rabbit-panel/router"

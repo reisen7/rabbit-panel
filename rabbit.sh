@@ -134,7 +134,7 @@ build_target() {
     local ldflags="${BUILD_LDFLAGS} -X 'main.Version=${version_value}' -X 'main.Commit=${COMMIT_HASH}' -X 'main.BuildTime=${BUILD_TIME_VALUE}'"
 
     echo -e "${GREEN}Building ${output_name}...${NC}"
-    env "${envs[@]}" go build -trimpath -ldflags "${ldflags}" -o "../$output_file" .
+    env "${envs[@]}" go build -trimpath -tags=nomsgpack -ldflags "${ldflags}" -o "../$output_file" .
     chmod +x "../$output_file"
 
     cd "$SCRIPT_DIR"

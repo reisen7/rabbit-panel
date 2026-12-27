@@ -2,3 +2,17 @@
 **/node_modules
 backend/data
 *.exe
+
+# Build outputs are produced inside the Docker stages
+.dist
+backend/.dist
+
+# Non-build paths
+docs
+.doc
+frontend/tests
+frontend/coverage
+**/*_test.go
+*.md
+*.log
+*.pid

@@ -169,7 +169,7 @@ jobs:
           context: .dist/docker-context
           file: Dockerfile.release
           platforms: linux/amd64,linux/arm64
-          push: true
+          outputs: type=image,push=true,compression=gzip,compression-level=9,force-compression=true
           pull: true
           cache-from: type=gha
           cache-to: type=gha,mode=max

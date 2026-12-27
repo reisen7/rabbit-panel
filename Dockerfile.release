@@ -5,7 +5,6 @@ WORKDIR /app
 RUN apk add --no-cache \
     docker-cli \
     docker-cli-compose \
-    tzdata \
     ca-certificates && \
     mkdir -p /app/compose_projects /app/data/certs
 
