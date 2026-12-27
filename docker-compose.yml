@@ -27,7 +27,7 @@ services:
       - RABBIT_IMAGE=reisen7/rabbit-panel
       - RABBIT_IMAGE_TAG=latest
       - RABBIT_HOST_PROJECT_DIR=/opt/rabbit-panel
-      - RABBIT_COMPOSE_FILE=docker-compose.deploy.yml
+      - RABBIT_COMPOSE_FILE=docker-compose.yml
       # - RABBIT_UPDATE_CHECK_DISABLED=true  # set to true to skip the update check (no manifest fetch)
       # ===== 原生 HTTPS（默认 HTTP，需要时取消注释）=====
       # - TLS_ENABLED=true

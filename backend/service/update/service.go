@@ -98,7 +98,7 @@ func (s *Service) DetectDeployConfig() DeployConfig {
 		Image:          getEnv("RABBIT_IMAGE", "reisen7/rabbit-panel"),
 		ImageTag:       getEnv("RABBIT_IMAGE_TAG", "latest"),
 		HostProjectDir: getEnv("RABBIT_HOST_PROJECT_DIR", "/opt/rabbit-panel"),
-		ComposeFile:    getEnv("RABBIT_COMPOSE_FILE", "docker-compose.deploy.yml"),
+		ComposeFile:    getEnv("RABBIT_COMPOSE_FILE", "docker-compose.yml"),
 		ServiceName:    getEnv("RABBIT_SERVICE_NAME", "rabbit-panel"),
 	}
 }

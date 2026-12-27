@@ -32,7 +32,7 @@ docker run -d \
 ```bash
 git clone https://github.com/reisen7/rabbit-panel.git
 cd rabbit-panel
-docker compose -f docker-compose.deploy.yml up -d
+docker compose up -d
 ```
 
 ## 方式三：一键脚本（Linux systemd）

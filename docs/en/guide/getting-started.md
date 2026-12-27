@@ -32,7 +32,7 @@ Open `http://<server-ip>:3958` in your browser.
 ```bash
 git clone https://github.com/reisen7/rabbit-panel.git
 cd rabbit-panel
-docker compose -f docker-compose.deploy.yml up -d
+docker compose up -d
 ```
 
 ## One-Line Script (Linux systemd)

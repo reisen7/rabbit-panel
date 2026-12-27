@@ -89,7 +89,7 @@ docker run -d \
 ```bash
 git clone https://github.com/reisen7/rabbit-panel.git
 cd rabbit-panel
-docker compose -f docker-compose.deploy.yml up -d
+docker compose up -d
 ```
 
 ### One-Line Script (systemd)
