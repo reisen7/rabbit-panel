@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, watch } from 'vue'
-import { RefreshCw, Search, Trash2, Box, Play, Download, Upload, Loader2 } from 'lucide-vue-next'
+import { RefreshCw, Search, Trash2, Box, Play, Download, Upload, Loader2, Info } from 'lucide-vue-next'
 import { useImageStore, type SortField } from './store'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
@@ -12,6 +12,7 @@ import { formatBytes } from '@/utils/format'
 import type { ImagePruneRequest } from './types'
 import BuildImageDialog from './components/BuildImageDialog.vue'
 import PruneImageDialog from './components/PruneImageDialog.vue'
+import ImageDetailDialog from './components/ImageDetailDialog.vue'
 import CreateContainerDialog from '@/features/container/components/CreateContainerDialog.vue'
 import { runnableImageRef } from './imageRun'
 import { imageApi } from './api'
@@ -47,6 +48,7 @@ const showBuildDialog = ref(false)
 const showRunDialog = ref(false)
 const runImage = ref('')
 const pruneTarget = ref<{ id: string; name: string } | null>(null)
+const inspectTarget = ref<{ id: string; name: string } | null>(null)
 const importPicker = ref<InstanceType<typeof FilePicker>>()
 const importing = ref(false)
 const exportingId = ref<string | null>(null)
@@ -181,6 +183,11 @@ function handleRunImage(row: { id: string; name: string; tag: string }) {
   showRunDialog.value = true
 }
 
+function handleInspectImage(row: { id: string; name: string; tag: string }) {
+  const name = row.name && row.name !== '<none>' ? `${row.name}:${row.tag}` : row.id
+  inspectTarget.value = { id: row.id, name }
+}
+
 // Usage 计数会随容器创建变化，创建成功后刷新列表
 function handleContainerCreated() {
   imageStore.fetchImages(true)
@@ -220,6 +227,7 @@ async function handlePrune(scope: ImagePruneRequest) {
 watch(getTargetNodeId, () => {
   showBuildDialog.value = false
   pruneTarget.value = null
+  inspectTarget.value = null
   void imageStore.fetchImages()
 })
 
@@ -381,6 +389,21 @@ onMounted(() => {
                   </TooltipTrigger>
                   <TooltipContent>{{ t('image.export') }}</TooltipContent>
                 </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger as-child>
+                    <span>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        :aria-label="t('image.inspect')"
+                        @click="handleInspectImage(row)"
+                      >
+                        <Info />
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>{{ t('image.inspect') }}</TooltipContent>
+                </Tooltip>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -418,5 +441,12 @@ onMounted(() => {
       @confirm="handlePrune"
     />
     <CreateContainerDialog v-model:visible="showRunDialog" :initial-image="runImage" @created="handleContainerCreated" />
+    <ImageDetailDialog
+      v-if="inspectTarget"
+      :visible="!!inspectTarget"
+      :image-id="inspectTarget.id"
+      :image-name="inspectTarget.name"
+      @update:visible="value => { if (!value) inspectTarget = null }"
+    />
   </div>
 </template>

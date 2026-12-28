@@ -356,6 +356,57 @@ func TestDiagnosisRejectsTimestampedKeyLinesWithoutMarkers(t *testing.T) {
 	assertJSONErrorBeforeSSE(t, rec, http.StatusBadRequest, `{"error":"diagnosis message contains unredacted credentials"}`)
 }
 
+func TestDiagnosisRejectsComposePrefixedConsecutiveKeyLines(t *testing.T) {
+	engine, _, _ := newDiagnosisEngine(t, nil, "")
+	cases := []struct {
+		name string
+		line string
+	}{
+		{name: "compose prefix", line: "web-1  | " + strings.Repeat("C", 64)},
+		{name: "compose prefix with timestamp", line: "web-1  | 2026-12-28T00:00:00.000000000Z " + strings.Repeat("D", 64)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := postDiagnosis(engine, `{"message":"`+strings.Repeat(tc.line+`\n`, 3)+`"}`)
+			assertJSONErrorBeforeSSE(t, rec, http.StatusBadRequest, `{"error":"diagnosis message contains unredacted credentials"}`)
+		})
+	}
+}
+
+func TestDiagnosisRejectsInterleavedComposeKeyLines(t *testing.T) {
+	engine, _, _ := newDiagnosisEngine(t, nil, "")
+	keyLine := strings.Repeat("E", 64)
+	message := strings.Join([]string{
+		"web-1 | " + keyLine,
+		"db-1 | SELECT 1",
+		"web-1 | " + keyLine,
+		"db-1 | ok",
+		"web-1 | " + keyLine,
+	}, "\n")
+	rec := postDiagnosis(engine, fmt.Sprintf(`{"message":%q}`, message))
+	assertJSONErrorBeforeSSE(t, rec, http.StatusBadRequest, `{"error":"diagnosis message contains unredacted credentials"}`)
+}
+
+func TestDiagnosisAllowsKeyLinesSplitAcrossComposeServices(t *testing.T) {
+	llm, _ := newDiagnosisLLM(t, "ok")
+	engine, _, _ := newDiagnosisEngine(t, llm, "")
+	keyLine := strings.Repeat("F", 64)
+	message := strings.Join([]string{
+		"web-1 | " + keyLine,
+		"web-1 | " + keyLine,
+		"db-1 | " + keyLine,
+		"db-1 | " + keyLine,
+	}, "\n")
+	rec := postDiagnosis(engine, fmt.Sprintf(`{"message":%q}`, message))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("expected SSE, got %d: %s", rec.Code, rec.Body.String())
+	}
+	events, done := decodeDiagnosisSSE(t, rec.Body.String())
+	if !done || len(events) != 1 || events[0].Text != "ok" {
+		t.Fatalf("events = %#v done = %v", events, done)
+	}
+}
+
 func TestDiagnosisRejectsDisabledAgentBeforeSSE(t *testing.T) {
 	engine, _, _ := newDiagnosisEngine(t, nil, "")
 	rec := postDiagnosis(engine, `{"message":"分析一下容器崩溃"}`)

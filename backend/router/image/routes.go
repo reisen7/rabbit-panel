@@ -11,6 +11,7 @@ type handlers struct{ app *config.App }
 func RegisterRead(api *gin.RouterGroup, app *config.App) {
 	r := handlers{app: app}
 	api.GET("/images", r.handleImagesList)
+	api.GET("/images/inspect", r.handleImageInspect)
 }
 
 func RegisterOperations(api *gin.RouterGroup, app *config.App) {

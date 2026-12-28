@@ -3,7 +3,7 @@ import { isAxiosError } from 'axios'
 import request, { handleUnauthorized } from '@/utils/request'
 import { targetNodeHeaders, getTargetNodeId } from '@/features/node/targetNode'
 import { consumeSSEStream } from '@/utils/sse'
-import type { ImageInfo, ImagePruneRequest, ImagePruneResult } from './types'
+import type { ImageDetail, ImageInfo, ImagePruneRequest, ImagePruneResult } from './types'
 
 export interface BuildMessage {
   type: string
@@ -97,6 +97,25 @@ function fallbackArchiveName(id: string, name?: string): string {
   return `${(name || id).replace(/[^A-Za-z0-9._-]+/g, '_')}.tar`
 }
 
+function normalizeImageDetail(data: ImageDetail): ImageDetail {
+  const source = (data ?? {}) as Partial<ImageDetail>
+  const labels = source.labels && typeof source.labels === 'object' && !Array.isArray(source.labels)
+    ? source.labels
+    : {}
+  return {
+    ...(source as ImageDetail),
+    repoTags: Array.isArray(source.repoTags) ? source.repoTags : [],
+    repoDigests: Array.isArray(source.repoDigests) ? source.repoDigests : [],
+    entrypoint: Array.isArray(source.entrypoint) ? source.entrypoint : [],
+    cmd: Array.isArray(source.cmd) ? source.cmd : [],
+    exposedPorts: Array.isArray(source.exposedPorts) ? source.exposedPorts : [],
+    volumes: Array.isArray(source.volumes) ? source.volumes : [],
+    env: Array.isArray(source.env) ? source.env : [],
+    labels,
+    layers: Array.isArray(source.layers) ? source.layers : [],
+  }
+}
+
 export const imageApi = {
   /**
    * Get list of all images
@@ -137,6 +156,21 @@ export const imageApi = {
       }
       const detail = await parseBlobErrorDetail(error.response?.data)
       throw detail ? new Error(detail) : error
+    }
+  },
+
+  async inspect(id: string, signal?: AbortSignal): Promise<ImageDetail> {
+    try {
+      const response = await request.get<ImageDetail>('/images/inspect', {
+        params: { id },
+        headers: targetNodeHeaders(),
+        signal,
+        suppressErrorMessage: true,
+      })
+      return normalizeImageDetail(response.data)
+    } catch (error) {
+      if (isAxiosError(error) && error.response?.status === 401) handleUnauthorized()
+      throw error
     }
   },
 

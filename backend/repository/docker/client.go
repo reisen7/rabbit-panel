@@ -33,6 +33,7 @@ type Repository interface {
 	ContainerRename(ctx context.Context, containerID string, name string) error
 	ContainerUpdate(ctx context.Context, containerID string, update container.UpdateConfig) (container.ContainerUpdateOKBody, error)
 	ContainersPrune(ctx context.Context, pruneFilters filters.Args) (types.ContainersPruneReport, error)
+	ContainerTop(ctx context.Context, containerID string, arguments []string) (container.ContainerTopOKBody, error)
 
 	// === Image Operations ===
 	ImageList(ctx context.Context, opts types.ImageListOptions) ([]image.Summary, error)
@@ -41,6 +42,7 @@ type Repository interface {
 	ImageLoad(ctx context.Context, input io.Reader, quiet bool) (types.ImageLoadResponse, error)
 	ImageRemove(ctx context.Context, imageID string, opts types.ImageRemoveOptions) ([]types.ImageDeleteResponseItem, error)
 	ImageInspectWithRaw(ctx context.Context, imageID string) (types.ImageInspect, []byte, error)
+	ImageHistory(ctx context.Context, imageID string) ([]image.HistoryResponseItem, error)
 	ImageBuild(ctx context.Context, context_ io.Reader, opts types.ImageBuildOptions) (types.ImageBuildResponse, error)
 	ImagesPrune(ctx context.Context, pruneFilters filters.Args) (types.ImagesPruneReport, error)
 
@@ -65,6 +67,7 @@ type Repository interface {
 	Info(ctx context.Context) (types.Info, error)
 	ServerVersion(ctx context.Context) (types.Version, error)
 	DiskUsage(ctx context.Context, opts types.DiskUsageOptions) (types.DiskUsage, error)
+	BuildCachePrune(ctx context.Context, opts types.BuildCachePruneOptions) (*types.BuildCachePruneReport, error)
 	Events(ctx context.Context, opts types.EventsOptions) (<-chan events.Message, <-chan error)
 
 	// === Container File Operations ===
@@ -149,6 +152,10 @@ func (r *Client) ContainerUpdate(ctx context.Context, containerID string, update
 	return r.client.ContainerUpdate(ctx, containerID, update)
 }
 
+func (r *Client) ContainerTop(ctx context.Context, containerID string, arguments []string) (container.ContainerTopOKBody, error) {
+	return r.client.ContainerTop(ctx, containerID, arguments)
+}
+
 // === Image Operations ===
 
 func (r *Client) ImageList(ctx context.Context, opts types.ImageListOptions) ([]image.Summary, error) {
@@ -173,6 +180,10 @@ func (r *Client) ImageRemove(ctx context.Context, imageID string, opts types.Ima
 
 func (r *Client) ImageInspectWithRaw(ctx context.Context, imageID string) (types.ImageInspect, []byte, error) {
 	return r.client.ImageInspectWithRaw(ctx, imageID)
+}
+
+func (r *Client) ImageHistory(ctx context.Context, imageID string) ([]image.HistoryResponseItem, error) {
+	return r.client.ImageHistory(ctx, imageID)
 }
 
 func (r *Client) ImageBuild(ctx context.Context, context_ io.Reader, opts types.ImageBuildOptions) (types.ImageBuildResponse, error) {
@@ -255,6 +266,10 @@ func (r *Client) ServerVersion(ctx context.Context) (types.Version, error) {
 
 func (r *Client) DiskUsage(ctx context.Context, opts types.DiskUsageOptions) (types.DiskUsage, error) {
 	return r.client.DiskUsage(ctx, opts)
+}
+
+func (r *Client) BuildCachePrune(ctx context.Context, opts types.BuildCachePruneOptions) (*types.BuildCachePruneReport, error) {
+	return r.client.BuildCachePrune(ctx, opts)
 }
 
 func (r *Client) Events(ctx context.Context, opts types.EventsOptions) (<-chan events.Message, <-chan error) {

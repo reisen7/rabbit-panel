@@ -31,6 +31,7 @@ import { useComposeStore } from './store'
 import ComposeEditor from './components/ComposeEditor.vue'
 import ComposeActions from './components/ComposeActions.vue'
 import ComposeAiGenerateDialog from './components/ComposeAiGenerateDialog.vue'
+import ComposeLogsDialog from './components/ComposeLogsDialog.vue'
 import ContainerLogsDialog from '@/features/container/components/ContainerLogsDialog.vue'
 import ContainerTerminal from '@/features/container/components/ContainerTerminal.vue'
 import FileExplorer from '@/features/container/components/FileExplorer.vue'
@@ -92,6 +93,7 @@ const creating = ref(false)
 const editorRef = ref<InstanceType<typeof ComposeEditor> | null>(null)
 
 const showLogsDialog = ref(false)
+const showProjectLogsDialog = ref(false)
 const showTerminalDialog = ref(false)
 const showFilesDialog = ref(false)
 const showEditorDialog = ref(false)
@@ -243,6 +245,14 @@ const currentNodeName = computed(() => {
   return nodesStore.nodes.find((node) => node.id === nodesStore.currentNodeId)?.name || t('node.master')
 })
 
+const projectLogServices = computed(() => {
+  const services = new Set<string>()
+  for (const container of currentProject.value?.containers ?? []) {
+    if (container.service) services.add(container.service)
+  }
+  return Array.from(services).sort()
+})
+
 function openAiGenerateDialog() {
   if (!selectedProject.value || fileSaving.value || fileLoading.value || fileReadFailed.value) return
   aiTargetProject.value = selectedProject.value
@@ -333,6 +343,7 @@ watch(searchQuery, () => {
 
 watch(selectedProject, () => {
   showAiGenerateDialog.value = false
+  showProjectLogsDialog.value = false
   aiTargetProject.value = null
 })
 
@@ -341,6 +352,7 @@ watch(getTargetNodeId, () => {
   showCreateDialog.value = false
   showTerminalDialog.value = false
   showLogsDialog.value = false
+  showProjectLogsDialog.value = false
   showFilesDialog.value = false
   showAiGenerateDialog.value = false
   aiTargetProject.value = null
@@ -559,6 +571,7 @@ onMounted(async () => {
             @action="handleAction"
             @clear="handleClearOutput"
             @diagnose="handleDiagnoseCompose"
+            @logs="showProjectLogsDialog = true"
           />
 
           <!-- Editor -->
@@ -695,6 +708,13 @@ onMounted(async () => {
       v-model:visible="showLogsDialog"
       :container-id="selectedContainerId"
       :container-name="selectedContainerName"
+    />
+    <ComposeLogsDialog
+      v-model:visible="showProjectLogsDialog"
+      :project-name="selectedProject || ''"
+      :services="projectLogServices"
+      :node-id="getTargetNodeId()"
+      :node-name="currentNodeName"
     />
     <ContainerTerminal
       v-model:visible="showTerminalDialog"

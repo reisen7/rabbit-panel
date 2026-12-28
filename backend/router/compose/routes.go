@@ -30,6 +30,7 @@ func Register(api *gin.RouterGroup, svc *compose.Service) {
 	api.POST("/compose/delete", r.handleComposeDelete)
 	api.GET("/compose/status", r.handleComposeStatus)
 	api.POST("/compose/save", r.handleComposeSaveFile)
+	api.GET("/compose/logs", r.handleComposeLogs)
 }
 
 func (r *handlers) handleComposeList(c *gin.Context) {
@@ -292,7 +293,7 @@ func (r *handlers) handleComposeAction(c *gin.Context) {
 	}
 
 	if reqBody.Action == "logs" {
-		r.handleComposeLogs(c, reqBody.Project, reqBody.Action)
+		r.handleComposeActionLogs(c, reqBody.Project, reqBody.Action)
 		return
 	}
 
@@ -341,7 +342,7 @@ func (r *handlers) handleComposeAction(c *gin.Context) {
 	flusher.Flush()
 }
 
-func (r *handlers) handleComposeLogs(c *gin.Context, project, action string) {
+func (r *handlers) handleComposeActionLogs(c *gin.Context, project, action string) {
 	stream.SetSSEHeaders(c.Writer)
 
 	flusher, ok := c.Writer.(http.Flusher)

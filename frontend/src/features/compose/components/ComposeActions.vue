@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch, nextTick } from 'vue'
-import { Download, Loader2, Play, RotateCw, Sparkles, Square, Terminal, X } from 'lucide-vue-next'
+import { Download, FileText, Loader2, Play, RotateCw, Sparkles, Square, Terminal, X } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { renderLogBlock } from '@/utils/logHighlight'
 import { Badge } from '@/components/ui/badge'
@@ -30,6 +30,7 @@ const emit = defineEmits<{
   (e: 'action', action: ComposeAction): void
   (e: 'clear'): void
   (e: 'diagnose'): void
+  (e: 'logs'): void
 }>()
 
 const outputEl = ref<HTMLElement | null>(null)
@@ -135,6 +136,17 @@ function handleAction(action: ComposeAction) {
           <Loader2 v-if="loading && currentAction === 'pull'" class="animate-spin" />
           <Download v-else />
           {{ t('compose.pull') }}
+        </Button>
+
+        <Button
+          size="sm"
+          variant="outline"
+          :disabled="!projectName"
+          data-testid="project-logs-button"
+          @click="emit('logs')"
+        >
+          <FileText />
+          {{ t('compose.projectLogs') }}
         </Button>
 
         <Button

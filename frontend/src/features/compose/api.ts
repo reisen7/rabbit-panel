@@ -1,7 +1,9 @@
 import { isAxiosError } from 'axios'
 import request, { handleUnauthorized } from '@/utils/request'
-import { getTargetNodeId } from '@/features/node/targetNode'
+import { getTargetNodeId, withTargetNode } from '@/features/node/targetNode'
 import { isGatewayInterruption } from '@/utils/gateway'
+import { consumeSSEStream } from '@/utils/sse'
+import { stripDockerTimestamp } from '@/features/container/logs'
 import type { ComposeProject } from './types'
 
 export class ComposeUnauthorized extends Error {}
@@ -19,6 +21,18 @@ export interface ComposeActionStatus {
   error?: string
   started_at?: string
   finished_at?: string
+}
+
+export interface ComposeLogStreamOptions {
+  project: string
+  follow: boolean
+  tail?: number | 'all'
+  timestamps?: boolean
+  service?: string
+  nodeId?: string
+  signal: AbortSignal
+  onOpen: () => void
+  onLine: (line: string) => void
 }
 
 // Capture even the local target before Axios schedules its asynchronous interceptors.
@@ -254,6 +268,45 @@ export const composeApi = {
       params: { project },
     })
     return response.data
+  },
+
+  async streamLogs(options: ComposeLogStreamOptions): Promise<void> {
+    const { project, follow, timestamps, service, signal, onOpen, onLine } = options
+    const nodeId = options.nodeId ?? getTargetNodeId()
+    const tail = options.tail ?? (follow ? 100 : 'all')
+    const params = new URLSearchParams({
+      project,
+      tail: String(tail),
+      follow: String(follow),
+    })
+    if (timestamps !== undefined) params.set('timestamps', String(timestamps))
+    if (service) params.set('service', service)
+    const url = withTargetNode(`/api/compose/logs?${params.toString()}`, nodeId)
+    const response = await fetch(url, {
+      headers: { 'X-Target-Node': nodeId, Accept: 'text/event-stream' },
+      signal,
+    })
+    if (response.status === 401) {
+      handleUnauthorized()
+      throw Object.assign(new Error('HTTP 401'), { status: 401, handled: true })
+    }
+    if (!response.ok || !response.body) {
+      const message = (await response.text().catch(() => '')) || `HTTP ${response.status}`
+      throw Object.assign(new Error(message), { status: response.status })
+    }
+    const needsLegacyTimestampStrip = timestamps === false && !response.headers.get('X-Log-Timestamps')
+    signal.throwIfAborted()
+    onOpen()
+    await consumeSSEStream(response.body, ({ event, data }, stop) => {
+      if (event === 'done') {
+        stop()
+        return
+      }
+      if (event === 'error') {
+        throw new Error(data || 'Log stream failed')
+      }
+      onLine(needsLegacyTimestampStrip ? stripDockerTimestamp(data) : data)
+    }, signal)
   },
 }
 

@@ -1,5 +1,5 @@
 import request, { getErrorMessage, handleUnauthorized } from '@/utils/request'
-import type { AxiosRequestConfig } from 'axios'
+import { isAxiosError, type AxiosRequestConfig } from 'axios'
 import { targetNodeHeaders, withTargetNode, getTargetNodeId } from '@/features/node/targetNode'
 import { consumeSSEStream, isAbortError } from '@/utils/sse'
 import { stripDockerTimestamp } from './logs'
@@ -8,6 +8,7 @@ import type {
   ContainerOverview,
   ContainerConfig,
   ContainerPruneResult,
+  ContainerProcesses,
   ContainerStats,
   CreateContainerRequest,
   ContainerConfigRequest,
@@ -263,6 +264,25 @@ export const containerApi = {
       ...options,
     })
     return response.data
+  },
+
+  async processes(
+    containerId: string,
+    nodeId = getTargetNodeId(),
+    signal?: AbortSignal,
+  ): Promise<ContainerProcesses> {
+    try {
+      const response = await request.get<ContainerProcesses>('/containers/processes', {
+        params: { id: containerId },
+        headers: { 'X-Target-Node': nodeId },
+        signal,
+        suppressErrorMessage: true,
+      })
+      return response.data
+    } catch (error) {
+      if (isAxiosError(error) && error.response?.status === 401) handleUnauthorized()
+      throw error
+    }
   },
 
   /**

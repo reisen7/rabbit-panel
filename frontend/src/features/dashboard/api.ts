@@ -44,6 +44,27 @@ export interface HealthAuditResponse {
   scanned_at: string
 }
 
+export interface DiskUsageCategory {
+  count: number
+  activeCount: number
+  totalSize: number
+  reclaimableSize: number
+}
+
+export interface DiskUsageSummary {
+  images: DiskUsageCategory
+  containers: DiskUsageCategory
+  volumes: DiskUsageCategory
+  buildCache: DiskUsageCategory
+  totalSize: number
+  reclaimableSize: number
+}
+
+export interface BuildCachePruneReport {
+  cachesDeleted: string[]
+  spaceReclaimed: number
+}
+
 export type TopMetric = 'cpu' | 'memory'
 
 export function sortTopContainers(
@@ -101,6 +122,70 @@ type StatsResponse = Partial<SystemStats> & Pick<SystemStats, 'cpu' | 'memory' |
   memory_total?: number
   disk_used?: number
   disk_total?: number
+}
+
+function toFiniteNumber(value: unknown): number {
+  const num = Number(value ?? 0)
+  return Number.isFinite(num) ? num : 0
+}
+
+function normalizeDiskUsageCategory(input?: Partial<DiskUsageCategory> | null): DiskUsageCategory {
+  return {
+    count: toFiniteNumber(input?.count),
+    activeCount: toFiniteNumber(input?.activeCount),
+    totalSize: toFiniteNumber(input?.totalSize),
+    reclaimableSize: toFiniteNumber(input?.reclaimableSize),
+  }
+}
+
+export const diskUsageApi = {
+  async get(signal?: AbortSignal): Promise<DiskUsageSummary> {
+    try {
+      const { data } = await request.get<Partial<DiskUsageSummary>>('/docker/disk-usage', {
+        headers: { 'X-Target-Node': getTargetNodeId() },
+        params: { _t: Date.now() },
+        signal,
+        suppressErrorMessage: true,
+      })
+      return {
+        images: normalizeDiskUsageCategory(data?.images),
+        containers: normalizeDiskUsageCategory(data?.containers),
+        volumes: normalizeDiskUsageCategory(data?.volumes),
+        buildCache: normalizeDiskUsageCategory(data?.buildCache),
+        totalSize: toFiniteNumber(data?.totalSize),
+        reclaimableSize: toFiniteNumber(data?.reclaimableSize),
+      }
+    } catch (error) {
+      if (!signal?.aborted && isAxiosError(error) && error.response?.status === 401) handleUnauthorized()
+      throw error
+    }
+  },
+
+  async pruneBuildCache(
+    all = false,
+    nodeId = getTargetNodeId(),
+    signal?: AbortSignal,
+  ): Promise<BuildCachePruneReport> {
+    try {
+      const { data } = await request.post<Partial<BuildCachePruneReport>>(
+        '/docker/build-cache/prune',
+        { all },
+        {
+          headers: { 'X-Target-Node': nodeId },
+          timeout: 65000,
+          signal,
+          suppressErrorMessage: true,
+        },
+      )
+      return {
+        cachesDeleted: Array.isArray(data?.cachesDeleted) ? data.cachesDeleted.map(String) : [],
+        spaceReclaimed: toFiniteNumber(data?.spaceReclaimed),
+      }
+    } catch (error) {
+      if (!signal?.aborted && isAxiosError(error) && error.response?.status === 401) handleUnauthorized()
+      throw error
+    }
+  },
 }
 
 export const systemApi = {

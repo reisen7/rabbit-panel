@@ -17,6 +17,7 @@ func RegisterRead(api *gin.RouterGroup, app *config.App) {
 	api.GET("/containers/logs", r.handleContainerLogs)
 	api.GET("/containers/stats", r.handleContainerStats)
 	api.GET("/containers/top", r.handleContainersTop)
+	api.GET("/containers/processes", r.handleContainerProcesses)
 	api.GET("/containers/audit", r.handleContainersAudit)
 	api.GET("/containers/files", r.handleContainerFilesList)
 	api.GET("/containers/files/download", r.handleContainerFileDownload)

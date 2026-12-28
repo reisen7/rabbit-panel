@@ -141,9 +141,33 @@ function isJsonPrimitiveStopCode(code: number): boolean {
 // A bounded label prevents each incomplete marker from searching the rest of the line.
 const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]{0,60}PRIVATE KEY-----/i
 const PEM_END = /-----END [A-Z0-9 ]{0,60}PRIVATE KEY-----/i
+const COMPOSE_LOG_PREFIX = /^([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})\s*\|\s*/
+const PEM_BASE64_BODY = /^[A-Za-z0-9+/]{40,}={0,2}$/
+
+export function extractComposeStreamKey(line: string): string {
+  let body = line.trim()
+  const timestamped = stripDockerTimestamp(body)
+  if (timestamped !== body) body = timestamped.trimStart()
+  const match = COMPOSE_LOG_PREFIX.exec(body)
+  return match?.[1] ?? ''
+}
+
+export function stripLogLineEnvelope(line: string): string {
+  let body = line.trim()
+  // Compose and Docker may wrap log lines in either order.
+  for (let pass = 0; pass < 2; pass++) {
+    const previous = body
+    const compose = COMPOSE_LOG_PREFIX.exec(body)
+    if (compose) body = body.slice(compose[0].length).trimStart()
+    const timestamped = stripDockerTimestamp(body)
+    if (timestamped !== body) body = timestamped.trimStart()
+    if (body === previous) break
+  }
+  return body.trim()
+}
 
 function isPemBodyLine(line: string, position: 'tail' | 'body'): boolean {
-  const body = stripDockerTimestamp(line.trim())
+  const body = stripLogLineEnvelope(line)
   if (body.length < 8) {
     return position === 'tail' && body.length >= 2 && /^[A-Za-z0-9+/]+={0,2}$/.test(body)
   }
@@ -541,29 +565,76 @@ function redactSingleLine(line: string): string {
 
 function redactDiagnosticLines(rawLines: readonly string[]): string[] {
   const pemRedacted = new Array<boolean>(rawLines.length).fill(false)
-  let inPem = false
+  const streams = new Map<string, number[]>()
   for (let index = 0; index < rawLines.length; index++) {
-    const line = rawLines[index] ?? ''
-    if (inPem) {
-      pemRedacted[index] = true
-      if (PEM_END.test(line)) inPem = false
-      continue
+    const key = extractComposeStreamKey(rawLines[index] ?? '')
+    let indices = streams.get(key)
+    if (!indices) {
+      indices = []
+      streams.set(key, indices)
     }
-    const begin = PEM_BEGIN.exec(line)
-    if (begin) {
-      pemRedacted[index] = true
-      if (!PEM_END.test(line.slice(begin.index + begin[0].length))) inPem = true
-      continue
-    }
-    if (PEM_END.test(line)) {
-      pemRedacted[index] = true
-      let preceding = index - 1
-      while (preceding >= 0 && !pemRedacted[preceding]) {
-        const position = preceding === index - 1 ? 'tail' : 'body'
-        if (!isPemBodyLine(rawLines[preceding] ?? '', position)) break
-        pemRedacted[preceding] = true
-        preceding--
+    indices.push(index)
+  }
+
+  for (const streamIndices of streams.values()) {
+    let inPem = false
+    for (let position = 0; position < streamIndices.length; position++) {
+      const index = streamIndices[position]!
+      const line = rawLines[index] ?? ''
+      if (inPem) {
+        pemRedacted[index] = true
+        if (PEM_END.test(line)) inPem = false
+        continue
       }
+      const begin = PEM_BEGIN.exec(line)
+      if (begin) {
+        pemRedacted[index] = true
+        if (!PEM_END.test(line.slice(begin.index + begin[0].length))) inPem = true
+        continue
+      }
+      if (PEM_END.test(line)) {
+        pemRedacted[index] = true
+        let precedingPosition = position - 1
+        while (precedingPosition >= 0) {
+          const precedingIndex = streamIndices[precedingPosition]!
+          if (pemRedacted[precedingIndex]) break
+          const bodyPosition = precedingPosition === position - 1 ? 'tail' : 'body'
+          if (!isPemBodyLine(rawLines[precedingIndex] ?? '', bodyPosition)) break
+          pemRedacted[precedingIndex] = true
+          precedingPosition--
+        }
+      }
+    }
+
+    // Truncated PEM blocks can lose both markers; redact any run of key-body lines
+    // within each stream so interleaved Compose services cannot break the run.
+    let position = 0
+    while (position < streamIndices.length) {
+      const index = streamIndices[position]!
+      const startsRun = !pemRedacted[index]
+        && PEM_BASE64_BODY.test(stripLogLineEnvelope(rawLines[index] ?? ''))
+      if (!startsRun) {
+        position++
+        continue
+      }
+      let runEnd = position
+      while (runEnd + 1 < streamIndices.length) {
+        const nextIndex = streamIndices[runEnd + 1]!
+        if (pemRedacted[nextIndex]) break
+        if (!PEM_BASE64_BODY.test(stripLogLineEnvelope(rawLines[nextIndex] ?? ''))) break
+        runEnd++
+      }
+      if (runEnd - position + 1 >= 3) {
+        for (let runPosition = position; runPosition <= runEnd; runPosition++) {
+          pemRedacted[streamIndices[runPosition]!] = true
+        }
+        const trailingIndex = streamIndices[runEnd + 1]
+        if (trailingIndex !== undefined && !pemRedacted[trailingIndex]
+          && isPemBodyLine(rawLines[trailingIndex] ?? '', 'tail')) {
+          pemRedacted[trailingIndex] = true
+        }
+      }
+      position = runEnd + 1
     }
   }
 

@@ -439,6 +439,82 @@ describe('redaction fixture vectors', () => {
     expect(redacted).not.toContain('ORPHAN')
     expect(containsResidualSecret(redacted)).toBe(false)
   })
+
+  it.each([
+    'web-1  | ',
+    'web-1  | 2026-12-28T00:00:00.000000000Z ',
+  ])('redacts truncated Compose-prefixed PEM blocks with envelope %j', (prefix) => {
+    const orphanKeys = [
+      `MIIE${'A'.repeat(60)}`,
+      `MIIE${'B'.repeat(60)}`,
+    ]
+    const orphanInput = [
+      ...orphanKeys,
+      '-----END RSA PRIVATE KEY-----',
+      'normal log after end',
+    ].map((line) => `${prefix}${line}`).join('\n')
+    const orphanRedacted = redactDiagnosticText(orphanInput)
+    for (const key of orphanKeys) expect(orphanRedacted).not.toContain(key)
+    expect(orphanRedacted).toContain('normal log after end')
+    expect(containsResidualSecret(orphanRedacted)).toBe(false)
+
+    const markerlessKeys = [
+      `MIIE${'C'.repeat(60)}`,
+      `MIIE${'D'.repeat(60)}`,
+      `MIIE${'E'.repeat(60)}`,
+    ]
+    const markerlessInput = [...markerlessKeys, 'server started']
+      .map((line) => `${prefix}${line}`)
+      .join('\n')
+    const markerlessRedacted = redactDiagnosticText(markerlessInput)
+    for (const key of markerlessKeys) expect(markerlessRedacted).not.toContain(key)
+    expect(markerlessRedacted).toContain('server started')
+    expect(markerlessRedacted).not.toContain(markerlessKeys[0]!.slice(0, 16))
+    expect(containsResidualSecret(markerlessRedacted)).toBe(false)
+  })
+
+  it('redacts markerless Compose key runs and short tails across interleaved services', () => {
+    const keys = [
+      `MIIE${'F'.repeat(60)}`,
+      `MIIE${'G'.repeat(60)}`,
+      `MIIE${'H'.repeat(60)}`,
+    ]
+    const input = [
+      `web-1 | ${keys[0]}`,
+      'db-1 | SELECT 1',
+      `web-1 | ${keys[1]}`,
+      'db-1 | OK',
+      `web-1 | ${keys[2]}`,
+      'web-1 | abcd==',
+    ].join('\n')
+
+    const redacted = redactDiagnosticText(input)
+
+    for (const key of keys) expect(redacted).not.toContain(key)
+    expect(redacted).not.toContain('abcd==')
+    expect(redacted).toContain('db-1 | SELECT 1')
+    expect(redacted).toContain('db-1 | OK')
+    expect(containsResidualSecret(redacted)).toBe(false)
+  })
+
+  it('redacts orphan PEM END lookback across interleaved services', () => {
+    const keys = [
+      `MIIE${'I'.repeat(60)}`,
+      `MIIE${'J'.repeat(60)}`,
+    ]
+    const input = [
+      `web-1 | ${keys[0]}`,
+      'db-1 | info',
+      `web-1 | ${keys[1]}`,
+      'web-1 | -----END PRIVATE KEY-----',
+    ].join('\n')
+
+    const redacted = redactDiagnosticText(input)
+
+    for (const key of keys) expect(redacted).not.toContain(key)
+    expect(redacted).toContain('db-1 | info')
+    expect(containsResidualSecret(redacted)).toBe(false)
+  })
 })
 
 describe('selectDiagnosticLogs priority regressions', () => {

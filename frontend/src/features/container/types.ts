@@ -14,6 +14,11 @@ export interface ContainerPruneResult {
   spaceReclaimed: number
 }
 
+export interface ContainerProcesses {
+  titles: string[]
+  processes: string[][]
+}
+
 export interface ClusterContainer extends ContainerInfo {
   node_id: string
   node_name: string

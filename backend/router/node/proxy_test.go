@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -347,6 +348,13 @@ func newProxyAuditTestApp(t *testing.T, workerHandler http.Handler) (*config.App
 
 	engine := gin.New()
 	engine.Use(node.Proxy(app))
+	localOnly := func(c *gin.Context) {
+		c.String(http.StatusOK, "master-local")
+	}
+	engine.GET("/api/docker/disk-usage", localOnly)
+	engine.POST("/api/docker/build-cache/prune", localOnly)
+	engine.GET("/api/docker/config", localOnly)
+	engine.POST("/api/docker/config/update", localOnly)
 	masterSrv := httptest.NewServer(engine)
 	t.Cleanup(masterSrv.Close)
 
@@ -527,5 +535,149 @@ func TestNodeProxyRecordsFailedAuditForUnreachableWorker(t *testing.T) {
 	}
 	if got.Detail != "POST /api/containers/action (502)" {
 		t.Fatalf("unexpected unreachable audit detail: %q", got.Detail)
+	}
+}
+
+func TestNodeProxyForwardsDockerDiskUsageToTargetWorker(t *testing.T) {
+	var workerRequests atomic.Int32
+	app, masterSrv, userToken := newProxyAuditTestApp(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		workerRequests.Add(1)
+		if r.URL.Path != "/api/docker/disk-usage" {
+			t.Errorf("worker got unexpected path %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"source":"worker"}`))
+	}))
+
+	req, err := http.NewRequest(http.MethodGet, masterSrv.URL+"/api/docker/disk-usage", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+userToken)
+	req.Header.Set("X-Target-Node", "worker-1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("proxy status %d: %s", resp.StatusCode, body)
+	}
+	if string(body) != `{"source":"worker"}` {
+		t.Fatalf("expected response from worker, got %q", body)
+	}
+	if workerRequests.Load() != 1 {
+		t.Fatalf("worker requests = %d; want 1", workerRequests.Load())
+	}
+	records, err := app.AuditRepo.ListAuditLogs(sqlite.AuditLogFilter{})
+	if err != nil {
+		t.Fatalf("list audit logs: %v", err)
+	}
+	if len(records) != 0 {
+		t.Fatalf("GET must not be audited, got %d records: %+v", len(records), records)
+	}
+}
+
+func TestNodeProxyForwardsBuildCachePruneAndAuditsTargetWorker(t *testing.T) {
+	var workerRequests atomic.Int32
+	app, masterSrv, userToken := newProxyAuditTestApp(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		workerRequests.Add(1)
+		if r.URL.Path != "/api/docker/build-cache/prune" {
+			t.Errorf("worker got unexpected path %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"source":"worker"}`))
+	}))
+
+	req, err := http.NewRequest(http.MethodPost, masterSrv.URL+"/api/docker/build-cache/prune", strings.NewReader(`{"all":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+userToken)
+	req.Header.Set("X-Target-Node", "worker-1")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("proxy status %d: %s", resp.StatusCode, body)
+	}
+	if string(body) != `{"source":"worker"}` {
+		t.Fatalf("master handler executed instead of worker: %q", body)
+	}
+	if workerRequests.Load() != 1 {
+		t.Fatalf("worker requests = %d; want 1", workerRequests.Load())
+	}
+
+	var records []*sqlite.AuditLogRecord
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		var err error
+		records, err = app.AuditRepo.ListAuditLogs(sqlite.AuditLogFilter{})
+		if err != nil {
+			t.Fatalf("list audit logs: %v", err)
+		}
+		if len(records) == 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(records) != 1 {
+		t.Fatalf("expected 1 audit record, got %d", len(records))
+	}
+	got := records[0]
+	if got.Actor != "admin" || got.NodeID != "worker-1" || got.Resource != "docker" || got.Action != "docker/build-cache/prune" || got.Status != "success" {
+		t.Fatalf("unexpected proxied audit record: %+v", got)
+	}
+	if got.Target != "prune" || got.Detail != "POST /api/docker/build-cache/prune (200)" {
+		t.Fatalf("unexpected proxied audit target/detail: %+v", got)
+	}
+}
+
+func TestNodeProxyKeepsDockerConfigEndpointsLocalOnly(t *testing.T) {
+	var workerRequests atomic.Int32
+	_, masterSrv, userToken := newProxyAuditTestApp(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		workerRequests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"source":"worker"}`))
+	}))
+
+	requests := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{method: http.MethodGet, path: "/api/docker/config"},
+		{method: http.MethodPost, path: "/api/docker/config/update", body: `{"action":"update"}`},
+	}
+	for _, tc := range requests {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			req, err := http.NewRequest(tc.method, masterSrv.URL+tc.path, strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+userToken)
+			req.Header.Set("X-Target-Node", "worker-1")
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status %d: %s", resp.StatusCode, body)
+			}
+			if string(body) != "master-local" {
+				t.Fatalf("expected local master response, got %q", body)
+			}
+		})
+	}
+	if workerRequests.Load() != 0 {
+		t.Fatalf("docker config endpoints must stay local-only, worker got %d requests", workerRequests.Load())
 	}
 }

@@ -12,6 +12,7 @@ import UpdateBanner from '@/features/update/components/UpdateBanner.vue'
 import NodeTopologyCard from './components/NodeTopologyCard.vue'
 import TopContainersCard from './components/TopContainersCard.vue'
 import HealthAuditCard from './components/HealthAuditCard.vue'
+import DiskUsageCard from './components/DiskUsageCard.vue'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
@@ -384,6 +385,9 @@ watch(theme, () => {
       <TopContainersCard />
       <HealthAuditCard />
     </div>
+
+    <!-- Docker Disk Usage -->
+    <DiskUsageCard />
 
     <!-- Charts Row 1 -->
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">

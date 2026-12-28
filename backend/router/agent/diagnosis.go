@@ -32,6 +32,7 @@ var (
 	diagnosisBase64LineRe       = regexp.MustCompile(`^[A-Za-z0-9+/=]{48,}$`)
 	diagnosisURLUserinfoRe      = regexp.MustCompile(`://([^@/\s]*)@`)
 	diagnosisDockerTimestampRe  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2}) `)
+	diagnosisComposePrefixRe    = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})\s*\|\s*`)
 	diagnosisProviderTokenRe    = regexp.MustCompile(`(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})`)
 	diagnosisAuthHeaderRe       = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization\b\s*[:=]\s*([^\r\n]*)`)
 	diagnosisCookieHeaderRe     = regexp.MustCompile(`(?i)\b(?:set-)?cookie\s*[:=]\s*([^\r\n]*)`)
@@ -56,18 +57,34 @@ func isRedactedDiagnosisValue(value string) bool {
 }
 
 func hasConsecutiveBase64KeyLines(message string) bool {
-	consecutive := 0
+	counts := map[string]int{}
 	for _, line := range strings.Split(message, "\n") {
-		line = strings.TrimRight(line, "\r")
-		line = diagnosisDockerTimestampRe.ReplaceAllString(line, "")
-		if diagnosisBase64LineRe.MatchString(line) {
-			consecutive++
-			if consecutive >= 3 {
+		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
+		keyLine := diagnosisDockerTimestampRe.ReplaceAllString(line, "")
+		streamKey := ""
+		if match := diagnosisComposePrefixRe.FindStringSubmatch(keyLine); match != nil {
+			streamKey = match[1]
+		}
+		body := line
+		for {
+			stripped := diagnosisComposePrefixRe.ReplaceAllString(body, "")
+			stripped = diagnosisDockerTimestampRe.ReplaceAllString(stripped, "")
+			stripped = strings.TrimSpace(stripped)
+			if stripped == body {
+				break
+			}
+			body = stripped
+		}
+		if diagnosisBase64LineRe.MatchString(body) {
+			counts[streamKey]++
+			if counts[streamKey] >= 3 {
 				return true
 			}
 			continue
 		}
-		consecutive = 0
+		// Only reset the stream that emitted this line so interleaved
+		// Compose service logs do not hide consecutive key lines.
+		counts[streamKey] = 0
 	}
 	return false
 }

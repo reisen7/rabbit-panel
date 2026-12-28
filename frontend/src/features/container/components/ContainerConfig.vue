@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { Eye, EyeOff, Loader2, Plus, Trash2 } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { Eye, EyeOff, Loader2, Plus, RefreshCw, Search, Trash2 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { containerApi } from '../api'
-import type { ContainerConfig, RecreationCheckInput } from '../types'
+import type { ContainerConfig, ContainerProcesses, RecreationCheckInput } from '../types'
 import { buildSaveRequest, makeDraft, mergeEnv, planChanges, type ConfigDraft } from '../config'
 import RecreateContainerDialog from './RecreateContainerDialog.vue'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -16,6 +17,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 const props = defineProps<{ visible: boolean; containerId: string; containerName: string; nodeId: string; nodeName?: string }>()
 const emit = defineEmits<{ 'update:visible': [value: boolean]; updated: [] }>()
@@ -23,28 +25,90 @@ const { t } = useI18n()
 const toast = useToast()
 const { confirm } = useConfirm()
 const tabs = ['config.basicInfo', 'config.network', 'config.storage', 'container.envVars',
-  'config.resources', 'config.security', 'config.command']
+  'config.resources', 'config.security', 'config.command', 'config.processes']
 const restartPolicies = { no: 'no', always: 'always', 'on-failure': 'onFailure', 'unless-stopped': 'unlessStopped' }
 const config = ref<ContainerConfig>()
 const draft = ref<ConfigDraft>()
+const activeTab = ref('config.basicInfo')
 const reviewingChanges = ref(false)
 const saving = ref(false)
 const importing = ref(false)
 const bulk = ref('')
 const reveal = ref(false)
+const processes = ref<ContainerProcesses | null>(null)
+const processesLoading = ref(false)
+const processesError = ref<'' | 'notRunning' | 'failed'>('')
+const processesFilter = ref('')
+let processController: AbortController | null = null
+let processGeneration = 0
 const plan = computed(() => config.value && draft.value && planChanges(config.value, draft.value))
 const shortId = computed(() => props.containerId.slice(0, 12))
 const error = computed(() => bulk.value.trim() ? 'importPending' : plan.value?.error)
 const changed = computed(() => !!plan.value?.rows.length)
 const canSave = computed(() => changed.value && !error.value && !plan.value?.blocked && !saving.value)
+const filteredProcesses = computed(() => {
+  const rows = processes.value?.processes ?? []
+  const query = processesFilter.value.trim().toLowerCase()
+  if (!query) return rows
+  return rows.filter(row => row.some(cell => String(cell ?? '').toLowerCase().includes(query)))
+})
+
+function abortProcessRequest() {
+  processController?.abort()
+  processController = null
+  processGeneration++
+  processesLoading.value = false
+}
+
+function resetProcesses() {
+  abortProcessRequest()
+  processes.value = null
+  processesError.value = ''
+  processesFilter.value = ''
+}
+
+function errorStatus(value: unknown): number | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const status = (value as { response?: { status?: unknown } }).response?.status
+  return typeof status === 'number' ? status : undefined
+}
+
+async function loadProcesses() {
+  if (!props.visible || !props.containerId || activeTab.value !== 'config.processes') return
+  abortProcessRequest()
+  const current = ++processGeneration
+  const ctrl = new AbortController()
+  processController = ctrl
+  processesLoading.value = true
+  processesError.value = ''
+  try {
+    const data = await containerApi.processes(props.containerId, props.nodeId, ctrl.signal)
+    if (current !== processGeneration) return
+    processes.value = {
+      titles: Array.isArray(data?.titles) ? data.titles : [],
+      processes: Array.isArray(data?.processes) ? data.processes : [],
+    }
+  } catch (err) {
+    if (current !== processGeneration || ctrl.signal.aborted) return
+    processes.value = null
+    processesError.value = errorStatus(err) === 409 ? 'notRunning' : 'failed'
+  } finally {
+    if (current === processGeneration) {
+      processesLoading.value = false
+      if (processController === ctrl) processController = null
+    }
+  }
+}
 
 watch(() => [props.visible, props.containerId, props.nodeId] as const, async ([open, id, nodeId], _, onCleanup) => {
   let stale = false
   onCleanup(() => { stale = true })
   config.value = undefined
   draft.value = undefined
+  activeTab.value = 'config.basicInfo'
   reviewingChanges.value = reveal.value = importing.value = false
   bulk.value = ''
+  resetProcesses()
   if (!open || !id) return
   try {
     const data = await containerApi.inspect(id, nodeId)
@@ -58,6 +122,16 @@ watch(() => [props.visible, props.containerId, props.nodeId] as const, async ([o
     }
   }
 }, { immediate: true })
+
+watch([activeTab, () => props.visible, () => props.containerId, () => props.nodeId], ([tab, open, id]) => {
+  if (tab !== 'config.processes' || !open || !id) {
+    abortProcessRequest()
+    return
+  }
+  void loadProcesses()
+}, { immediate: true })
+
+onBeforeUnmount(() => { abortProcessRequest() })
 
 async function close() {
   if (saving.value || reviewingChanges.value) return
@@ -128,7 +202,7 @@ async function submitChanges(check?: RecreationCheckInput) {
           <p v-if="config.autoRemove">{{ t('config.auto') }}</p>
           <p v-if="config.labels?.['com.docker.compose.project']">{{ t('config.compose') }}</p>
         </div>
-        <Tabs default-value="config.basicInfo" class="min-h-0 flex-1 gap-0">
+        <Tabs v-model="activeTab" class="min-h-0 flex-1 gap-0">
           <div class="mx-5 overflow-x-auto">
             <TabsList class="min-w-full">
               <TabsTrigger v-for="tab in tabs" :key="tab" :value="tab">{{ t(tab) }}</TabsTrigger>
@@ -261,6 +335,54 @@ async function submitChanges(check?: RecreationCheckInput) {
                 {{ t('config.' + key) }} ({{ key }})<Textarea v-model="draft[key]" class="font-mono" spellcheck="false" />
               </label>
               <label>{{ t('config.workingDir') }}<Input v-model="draft.workingDir" placeholder="/app" /></label>
+            </TabsContent>
+            <TabsContent value="config.processes">
+              <div class="flex flex-wrap items-center gap-2">
+                <Badge variant="secondary" class="tabular-nums">
+                  {{ t('config.processesCount', { count: filteredProcesses.length }) }}
+                </Badge>
+                <div class="relative min-w-[180px] flex-1">
+                  <Search class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    v-model="processesFilter"
+                    class="bg-background pl-9"
+                    :placeholder="t('config.processesFilter')"
+                    :aria-label="t('config.processesFilter')"
+                  />
+                </div>
+                <Button variant="outline" size="sm" :disabled="processesLoading" @click="loadProcesses">
+                  <RefreshCw :class="{ 'animate-spin': processesLoading }" />
+                  {{ t('common.refresh') }}
+                </Button>
+              </div>
+              <div v-if="processesLoading && !processes" class="flex items-center justify-center py-10 text-muted-foreground">
+                <Loader2 class="size-5 animate-spin" />
+              </div>
+              <div v-else-if="processesError" class="rounded-md border px-3 py-4 text-center text-sm text-muted-foreground">
+                {{ processesError === 'notRunning' ? t('config.processesNotRunning') : t('config.processesLoadFailed') }}
+              </div>
+              <div v-else-if="!processes || processes.processes.length === 0" class="rounded-md border px-3 py-4 text-center text-sm text-muted-foreground">
+                {{ t('config.processesEmpty') }}
+              </div>
+              <div v-else class="max-h-[420px] overflow-auto rounded-md border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead v-for="(title, index) in processes.titles" :key="index">{{ title }}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    <TableRow v-for="(row, rowIndex) in filteredProcesses" :key="rowIndex">
+                      <TableCell v-for="(cell, cellIndex) in row" :key="cellIndex" class="font-mono text-xs">
+                        {{ cell }}
+                      </TableCell>
+                    </TableRow>
+                  </TableBody>
+                </Table>
+                <div v-if="filteredProcesses.length === 0" class="px-3 py-4 text-center text-sm text-muted-foreground">
+                  {{ t('common.none') }}
+                </div>
+              </div>
             </TabsContent>
           </fieldset>
         </Tabs>

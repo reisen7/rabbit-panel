@@ -21,6 +21,8 @@ func RegisterResources(api *gin.RouterGroup, app *config.App) {
 	api.POST("/volumes/create", r.handleVolumesCreate)
 	api.POST("/volumes/remove", r.handleVolumesRemove)
 	api.POST("/volumes/prune", r.handleVolumesPrune)
+	api.GET("/docker/disk-usage", r.handleDiskUsage)
+	api.POST("/docker/build-cache/prune", r.handleBuildCachePrune)
 }
 
 func RegisterRegistries(api *gin.RouterGroup, app *config.App) {
