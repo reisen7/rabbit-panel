@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { Container, Cpu, HardDrive, MemoryStick } from 'lucide-vue-next'
+import { Container, Cpu, HardDrive, MemoryStick, RefreshCw } from 'lucide-vue-next'
 import * as echarts from './charts'
 import StatsNotice from './components/StatsNotice.vue'
 import { useSystemStore } from './store'
+import { systemApi, escapeHtml, formatHistoryAxisLabel, type MetricsChartRange, type MetricsHistoryRange, type SystemMetricPoint } from './api'
+import { getTargetNodeId } from '@/features/node/targetNode'
 import { useContainerStore } from '@/features/container/store'
 import { useTheme } from '@/composables/useTheme'
 import { useI18n } from '@/composables/useI18n'
@@ -14,6 +16,7 @@ import TopContainersCard from './components/TopContainersCard.vue'
 import HealthAuditCard from './components/HealthAuditCard.vue'
 import DiskUsageCard from './components/DiskUsageCard.vue'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 
@@ -29,6 +32,55 @@ const gaugeChartRef = ref<HTMLElement | null>(null)
 const lineChart = shallowRef<echarts.ECharts | null>(null)
 const pieChart = shallowRef<echarts.ECharts | null>(null)
 const gaugeChart = shallowRef<echarts.ECharts | null>(null)
+
+type HistoryStatus = 'idle' | 'ready' | 'empty' | 'unsupported' | 'failed'
+
+const chartRange = ref<MetricsChartRange>('live')
+const historyPoints = ref<SystemMetricPoint[]>([])
+const historyLoading = ref(false)
+const historyStatus = ref<HistoryStatus>('idle')
+
+let historyController: AbortController | null = null
+let historyRequestSeq = 0
+
+const rangeOptions = computed<Array<{ value: MetricsChartRange; label: string }>>(() => [
+  { value: 'live', label: t('dashboard.metricsHistory.live') },
+  { value: '1h', label: t('dashboard.metricsHistory.range1h') },
+  { value: '6h', label: t('dashboard.metricsHistory.range6h') },
+  { value: '24h', label: t('dashboard.metricsHistory.range24h') },
+])
+
+const isHistorical = computed(() => chartRange.value !== 'live')
+
+const chartPoints = computed<SystemMetricPoint[]>(() => {
+  if (chartRange.value !== 'live') return historyPoints.value
+  return systemStore.history.map((sample, index) => ({
+    timestamp: index,
+    time: sample.time,
+    cpu: sample.cpu,
+    memory: sample.memory,
+    disk: sample.disk,
+    memoryUsed: sample.memoryUsed,
+    memoryTotal: sample.memoryTotal,
+    diskUsed: sample.diskUsed,
+    diskTotal: sample.diskTotal,
+  }))
+})
+
+const chartOverlay = computed<{ testId: string; text: string } | null>(() => {
+  if (!isHistorical.value) return null
+  if (historyLoading.value) return { testId: 'metrics-history-loading', text: t('common.loading') }
+  if (historyStatus.value === 'unsupported') {
+    return { testId: 'metrics-history-unsupported', text: t('dashboard.metricsHistory.unsupported') }
+  }
+  if (historyStatus.value === 'failed') {
+    return { testId: 'metrics-history-error', text: t('dashboard.metricsHistory.loadFailed') }
+  }
+  if (historyStatus.value === 'empty') {
+    return { testId: 'metrics-history-empty', text: t('dashboard.metricsHistory.empty') }
+  }
+  return null
+})
 
 const chartPalette = computed(() => {
   const isDark = theme.value === 'dark'
@@ -57,23 +109,50 @@ function initLineChart() {
   updateLineChart()
 }
 
+function lineSeries(name: string, data: number[], color: string, rgb: string) {
+  return {
+    name,
+    type: 'line' as const,
+    smooth: true,
+    showSymbol: data.length === 1,
+    data,
+    itemStyle: { color },
+    areaStyle: {
+      color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+        { offset: 0, color: `rgba(${rgb},0.28)` },
+        { offset: 1, color: `rgba(${rgb},0.02)` },
+      ]),
+    },
+  }
+}
+
 function updateLineChart() {
   if (!lineChart.value) return
   const colors = chartPalette.value
+  const points = chartPoints.value
+  const range = chartRange.value
   const option: echarts.EChartsOption = {
     tooltip: {
       trigger: 'axis',
       formatter: (params: unknown) => {
-        if (!Array.isArray(params)) return ''
-        let result = (params[0] as { axisValue?: string })?.axisValue || ''
-        params.forEach((item: { marker?: string; seriesName?: string; value?: number }) => {
-          result += `<br/>${item.marker}${item.seriesName}: ${(item.value ?? 0).toFixed(1)}%`
+        if (!Array.isArray(params) || params.length === 0) return ''
+        const first = params[0] as { axisValue?: unknown }
+        const axisValue = typeof first?.axisValue === 'string' ? first.axisValue : String(first?.axisValue ?? '')
+        let result = escapeHtml(axisValue)
+        params.forEach((item: { color?: unknown; seriesName?: unknown; value?: unknown }) => {
+          const color = typeof item.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(item.color) ? item.color : null
+          const marker = color
+            ? `<span style="display:inline-block;margin-right:4px;border-radius:10px;width:10px;height:10px;background-color:${color};"></span>`
+            : ''
+          const seriesName = typeof item.seriesName === 'string' ? item.seriesName : String(item.seriesName ?? '')
+          const value = typeof item.value === 'number' && Number.isFinite(item.value) ? item.value : 0
+          result += `<br/>${marker}${escapeHtml(seriesName)}: ${value.toFixed(1)}%`
         })
         return result
       },
     },
     legend: {
-      data: ['CPU', t('system.memory')],
+      data: ['CPU', t('system.memory'), t('system.disk')],
       bottom: 0,
       textStyle: { color: colors.text, fontSize: 12 },
     },
@@ -81,7 +160,7 @@ function updateLineChart() {
     xAxis: {
       type: 'category',
       boundaryGap: false,
-      data: systemStore.history.map(sample => sample.time.slice(-8)),
+      data: points.map(point => escapeHtml(formatHistoryAxisLabel(point.time, range))),
       axisLabel: { fontSize: 10, rotate: 30, color: colors.text },
       axisLine: { lineStyle: { color: colors.splitLine } },
     },
@@ -93,37 +172,49 @@ function updateLineChart() {
       splitLine: { lineStyle: { color: colors.splitLine } },
     },
     series: [
-      {
-        name: 'CPU',
-        type: 'line',
-        smooth: true,
-        showSymbol: systemStore.history.length === 1,
-        data: systemStore.history.map(sample => sample.cpu),
-        itemStyle: { color: '#3b82f6' },
-        areaStyle: {
-          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: 'rgba(59,130,246,0.28)' },
-            { offset: 1, color: 'rgba(59,130,246,0.02)' },
-          ]),
-        },
-      },
-      {
-        name: t('system.memory'),
-        type: 'line',
-        smooth: true,
-        showSymbol: systemStore.history.length === 1,
-        data: systemStore.history.map(sample => sample.memory),
-        itemStyle: { color: '#10b981' },
-        areaStyle: {
-          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: 'rgba(16,185,129,0.28)' },
-            { offset: 1, color: 'rgba(16,185,129,0.02)' },
-          ]),
-        },
-      },
+      lineSeries('CPU', points.map(point => point.cpu), '#3b82f6', '59,130,246'),
+      lineSeries(t('system.memory'), points.map(point => point.memory), '#10b981', '16,185,129'),
+      lineSeries(t('system.disk'), points.map(point => point.disk), '#f59e0b', '245,158,11'),
     ],
   }
-  lineChart.value.setOption(option)
+  lineChart.value.setOption(option, true)
+}
+
+function cancelHistoryRequest() {
+  historyController?.abort()
+  historyController = null
+  historyRequestSeq += 1
+  historyLoading.value = false
+}
+
+async function loadHistory(range: MetricsHistoryRange) {
+  historyController?.abort()
+  const controller = new AbortController()
+  historyController = controller
+  const seq = ++historyRequestSeq
+  historyLoading.value = true
+  historyStatus.value = 'idle'
+  try {
+    const data = await systemApi.history(range, controller.signal)
+    if (seq !== historyRequestSeq || controller.signal.aborted) return
+    historyPoints.value = data.points
+    historyStatus.value = data.points.length === 0 ? 'empty' : 'ready'
+  } catch (error) {
+    if (seq !== historyRequestSeq || controller.signal.aborted) return
+    const status = (error as { response?: { status?: number } } | null)?.response?.status
+    historyPoints.value = []
+    historyStatus.value = status === 404 ? 'unsupported' : 'failed'
+  } finally {
+    if (seq === historyRequestSeq) {
+      historyLoading.value = false
+      historyController = null
+    }
+  }
+}
+
+function refreshHistory() {
+  if (chartRange.value === 'live') return
+  void loadHistory(chartRange.value)
 }
 
 function initPieChart() {
@@ -257,6 +348,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   systemStore.stopPolling()
+  cancelHistoryRequest()
   if (initChartsTimer) clearTimeout(initChartsTimer)
   window.removeEventListener('resize', handleResize)
   lineChart.value?.dispose()
@@ -265,9 +357,22 @@ onUnmounted(() => {
 })
 
 watch(() => containerStore.containers, () => updatePieChart(), { deep: true })
-watch(() => systemStore.history, () => {
-  updateLineChart()
-  updateGaugeChart()
+watch(() => systemStore.history, () => updateGaugeChart())
+watch([chartPoints, chartRange], () => updateLineChart())
+watch(chartRange, (next) => {
+  historyPoints.value = []
+  historyStatus.value = 'idle'
+  if (next === 'live') {
+    cancelHistoryRequest()
+    return
+  }
+  void loadHistory(next)
+})
+watch(getTargetNodeId, () => {
+  const range = chartRange.value
+  if (range === 'live') return
+  historyPoints.value = []
+  void loadHistory(range)
 })
 watch(theme, () => {
   updateLineChart()
@@ -392,13 +497,50 @@ watch(theme, () => {
     <!-- Charts Row 1 -->
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
       <Card class="lg:col-span-2">
-        <CardHeader>
+        <CardHeader class="flex flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle class="text-base">
-            CPU / {{ t('system.memory') }} {{ t('system.usage') }}
+            {{ t('dashboard.metricsHistory.title') }}
           </CardTitle>
+          <div class="flex items-center gap-1.5">
+            <div class="inline-flex rounded-md border p-0.5 bg-muted/40" data-testid="metrics-range-selector">
+              <Button
+                v-for="opt in rangeOptions"
+                :key="opt.value"
+                type="button"
+                size="sm"
+                class="h-6 px-2 text-xs"
+                :variant="chartRange === opt.value ? 'default' : 'ghost'"
+                :data-testid="`metrics-range-${opt.value}`"
+                @click="chartRange = opt.value"
+              >
+                {{ opt.label }}
+              </Button>
+            </div>
+            <Button
+              v-if="isHistorical"
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              :disabled="historyLoading"
+              :title="t('common.refresh')"
+              data-testid="metrics-history-refresh"
+              @click="refreshHistory"
+            >
+              <RefreshCw class="size-3.5" :class="{ 'animate-spin': historyLoading }" />
+            </Button>
+          </div>
         </CardHeader>
         <CardContent>
-          <div ref="lineChartRef" class="w-full h-[250px]" />
+          <div class="relative w-full h-[250px]" data-testid="metrics-chart-container">
+            <div ref="lineChartRef" class="w-full h-full" />
+            <div
+              v-if="chartOverlay"
+              class="absolute inset-0 flex items-center justify-center rounded-md bg-background/70 px-4 text-center text-xs text-muted-foreground"
+              :data-testid="chartOverlay.testId"
+            >
+              {{ chartOverlay.text }}
+            </div>
+          </div>
         </CardContent>
       </Card>
 

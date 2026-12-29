@@ -60,6 +60,17 @@ func (s *Service) recreateContainer(ctx context.Context, plan *configPlan, markE
 		s.protectRecreationID(created.ID)
 		defer s.unprotectRecreationID(created.ID)
 	}
+	if err == nil && plan.mode == UpgradeImage && plan.ExpectedImageID != "" {
+		verifyCtx, cancelVerify := context.WithTimeout(detached, finalReplacementCheckTimeout)
+		createdInfo, verifyErr := s.dockerRepo.ContainerInspect(verifyCtx, created.ID)
+		cancelVerify()
+		switch {
+		case verifyErr != nil:
+			err = fmt.Errorf("验证新容器镜像失败: %w", verifyErr)
+		case createdInfo.Image == "" || createdInfo.Image != plan.ExpectedImageID:
+			err = errors.New("新容器镜像与预期不一致")
+		}
+	}
 	if err == nil && backup.wasRunning {
 		err = s.startAndVerifyReplacement(detached, created.ID, plan.checks)
 	}
@@ -110,26 +121,31 @@ func (s *Service) prepareReplacement(ctx context.Context, plan *configPlan) (*co
 	if err := applyReplacementChanges(original, &config, &plan.host, changes); err != nil {
 		return nil, err
 	}
-	if config.Image != original.Config.Image {
-		s.resetInheritedHealthcheck(ctx, original, &config)
-	}
-
 	image, _, err := s.dockerRepo.ImageInspectWithRaw(ctx, config.Image)
 	if err != nil {
 		return nil, fmt.Errorf("请先在目标节点确认本地镜像: %w", err)
 	}
-	if config.Image == original.Config.Image && original.Image != "" && image.ID != original.Image {
+	if plan.mode == UpgradeImage {
+		if plan.ExpectedImageID == "" || image.ID != plan.ExpectedImageID {
+			return nil, errors.New("镜像标签已发生变化，请重新尝试升级")
+		}
+	} else if config.Image == original.Config.Image && original.Image != "" && image.ID != original.Image {
 		return nil, errors.New("镜像标签已指向其他版本，请明确指定镜像 ID 或其他标签")
+	}
+	if config.Image != original.Config.Image || (original.Image != "" && image.ID != original.Image) {
+		if err := s.resetInheritedHealthcheck(ctx, original, &config, plan.mode); err != nil {
+			return nil, err
+		}
 	}
 	return &config, nil
 }
 
 // resetInheritedHealthcheck lets Docker apply the replacement image's HEALTHCHECK
 // when the original healthcheck merely came from the old image.
-func (s *Service) resetInheritedHealthcheck(ctx context.Context, original types.ContainerJSON, config *container.Config) {
+func (s *Service) resetInheritedHealthcheck(ctx context.Context, original types.ContainerJSON, config *container.Config, mode ConfigSaveMode) error {
 	originalHealth := original.Config.Healthcheck
 	if originalHealth == nil {
-		return
+		return nil
 	}
 	ref := original.Image
 	if ref == "" {
@@ -138,14 +154,18 @@ func (s *Service) resetInheritedHealthcheck(ctx context.Context, original types.
 	originalImage, _, err := s.dockerRepo.ImageInspectWithRaw(ctx, ref)
 	if err != nil {
 		if isHealthcheckDisabled(originalHealth) {
-			return
+			return nil
+		}
+		if mode == UpgradeImage {
+			return fmt.Errorf("无法确认原镜像健康检查配置，已中止升级: %w", err)
 		}
 		config.Healthcheck = nil
-		return
+		return nil
 	}
 	if originalImage.Config != nil && reflect.DeepEqual(originalHealth, originalImage.Config.Healthcheck) {
 		config.Healthcheck = nil
 	}
+	return nil
 }
 
 func isHealthcheckDisabled(health *container.HealthConfig) bool {

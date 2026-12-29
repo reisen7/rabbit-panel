@@ -197,6 +197,10 @@ func (r *Store) initTables() error {
 		return err
 	}
 
+	if err := r.initSystemMetrics(); err != nil {
+		return err
+	}
+
 	return r.initSchedules()
 }
 

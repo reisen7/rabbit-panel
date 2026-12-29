@@ -499,6 +499,189 @@ func TestRecreationFirstInspectIsBoundedByCheckWindow(t *testing.T) {
 	}
 }
 
+type upgradeImageRecreationDocker struct {
+	*configDocker
+	createdImage           string
+	overrideCreatedImageID string
+	emptyCreatedImageID    bool
+}
+
+func (d *upgradeImageRecreationDocker) ContainerCreate(ctx context.Context, c *container.Config, h *container.HostConfig, n *network.NetworkingConfig, p interface{}, name string) (container.CreateResponse, error) {
+	response, err := d.configDocker.ContainerCreate(ctx, c, h, n, p, name)
+	if err == nil {
+		d.createdImage = c.Image
+	}
+	return response, err
+}
+
+func (d *upgradeImageRecreationDocker) ContainerInspect(ctx context.Context, id string) (types.ContainerJSON, error) {
+	if id == "replacement" {
+		imageID := d.overrideCreatedImageID
+		if !d.emptyCreatedImageID && imageID == "" {
+			if image, ok := d.images[d.createdImage]; ok {
+				imageID = image.ID
+			}
+		}
+		return types.ContainerJSON{
+			ContainerJSONBase: &types.ContainerJSONBase{ID: id, Image: imageID},
+			Config:            &container.Config{Image: d.createdImage},
+		}, nil
+	}
+	return d.configDocker.ContainerInspect(ctx, id)
+}
+
+func TestRecreationOrdinaryEditRejectsResubmittedImageTagDrift(t *testing.T) {
+	d := configFixture()
+	d.inspect.State.Running = false
+	d.inspect.Config.Image = "fixture:1"
+	d.inspect.Image = "sha256:old"
+	d.images = map[string]types.ImageInspect{
+		"fixture:1": {ID: "sha256:new"},
+	}
+	same := "fixture:1"
+	_, err := d.save(model.ContainerChanges{Image: &same}, true)
+	if err == nil || !strings.Contains(err.Error(), "镜像标签已指向其他版本") || len(d.events) != 0 {
+		t.Fatalf("tag drift not rejected: err=%v events=%v", err, d.events)
+	}
+}
+
+func TestUpgradeContainerResetsInheritedHealthcheckByImageID(t *testing.T) {
+	oldHealth := &container.HealthConfig{Test: []string{"CMD", "old-check"}}
+	customHealth := &container.HealthConfig{Test: []string{"CMD", "custom"}, Interval: time.Second}
+	for _, tc := range []struct {
+		name            string
+		containerHealth *container.HealthConfig
+		wantNil         bool
+	}{
+		{"same tag inherited healthcheck is cleared", oldHealth, true},
+		{"same tag custom healthcheck override is preserved", customHealth, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := configFixture()
+			d.inspect.State.Running = false
+			d.inspect.Config.Image = "nginx:latest"
+			d.inspect.Image = "sha256:old"
+			d.inspect.Config.Healthcheck = tc.containerHealth
+			d.images = map[string]types.ImageInspect{
+				"nginx:latest": {ID: "sha256:new"},
+				"sha256:old":   {ID: "sha256:old", Config: &container.Config{Healthcheck: oldHealth}},
+			}
+			wrapped := &upgradeImageRecreationDocker{configDocker: d}
+			result, err := New(wrapped, nil).UpgradeContainer(context.Background(), "original", "nginx:latest", "sha256:new", model.RecreationChecks{}, nil)
+			if err != nil || !result.Recreated {
+				t.Fatalf("upgrade failed: result=%+v err=%v events=%v", result, err, d.events)
+			}
+			if tc.wantNil {
+				if d.config.Healthcheck != nil {
+					t.Fatalf("inherited healthcheck not cleared: %+v", d.config.Healthcheck)
+				}
+				return
+			}
+			if !reflect.DeepEqual(d.config.Healthcheck, tc.containerHealth) {
+				t.Fatalf("healthcheck = %+v, want %+v", d.config.Healthcheck, tc.containerHealth)
+			}
+		})
+	}
+}
+
+func TestUpgradeContainerRejectsImageIDDriftBeforeAndAfterCreation(t *testing.T) {
+	t.Run("tag drift detected before creation", func(t *testing.T) {
+		d := configFixture()
+		d.inspect.State.Running = false
+		d.inspect.Config.Image = "nginx:latest"
+		d.inspect.Image = "sha256:old"
+		d.images = map[string]types.ImageInspect{
+			"nginx:latest": {ID: "sha256:other"},
+			"sha256:old":   {ID: "sha256:old"},
+		}
+		_, err := New(d, nil).UpgradeContainer(context.Background(), "original", "nginx:latest", "sha256:new", model.RecreationChecks{}, nil)
+		if err == nil || !strings.Contains(err.Error(), "镜像标签已发生变化") || len(d.events) != 0 {
+			t.Fatalf("drift not rejected before mutation: err=%v events=%v", err, d.events)
+		}
+	})
+
+	t.Run("tag drift after creation triggers rollback", func(t *testing.T) {
+		d := configFixture()
+		d.inspect.State.Running = false
+		d.inspect.Config.Image = "nginx:latest"
+		d.inspect.Image = "sha256:old"
+		d.images = map[string]types.ImageInspect{
+			"nginx:latest": {ID: "sha256:expected"},
+			"sha256:old":   {ID: "sha256:old"},
+		}
+		wrapped := &upgradeImageRecreationDocker{configDocker: d, overrideCreatedImageID: "sha256:unexpected"}
+		result, err := New(wrapped, nil).UpgradeContainer(context.Background(), "original", "nginx:latest", "sha256:expected", model.RecreationChecks{}, nil)
+		if err == nil || result.Recreated || !strings.Contains(err.Error(), "已恢复原容器") || !strings.Contains(err.Error(), "镜像与预期不一致") {
+			t.Fatalf("post-create drift did not roll back: result=%+v err=%v events=%v", result, err, d.events)
+		}
+		wantEvents := []string{"rename:backup", "create:web", "remove:replacement", "rename:web"}
+		if !slices.Equal(d.events, wantEvents) {
+			t.Fatalf("events = %v, want %v", d.events, wantEvents)
+		}
+	})
+
+	t.Run("empty created image id triggers rollback", func(t *testing.T) {
+		d := configFixture()
+		d.inspect.State.Running = false
+		d.inspect.Config.Image = "nginx:latest"
+		d.inspect.Image = "sha256:old"
+		d.images = map[string]types.ImageInspect{
+			"nginx:latest": {ID: "sha256:expected"},
+			"sha256:old":   {ID: "sha256:old"},
+		}
+		wrapped := &upgradeImageRecreationDocker{configDocker: d, emptyCreatedImageID: true}
+		result, err := New(wrapped, nil).UpgradeContainer(context.Background(), "original", "nginx:latest", "sha256:expected", model.RecreationChecks{}, nil)
+		if err == nil || result.Recreated || !strings.Contains(err.Error(), "已恢复原容器") || !strings.Contains(err.Error(), "镜像与预期不一致") {
+			t.Fatalf("empty created image did not roll back: result=%+v err=%v events=%v", result, err, d.events)
+		}
+		wantEvents := []string{"rename:backup", "create:web", "remove:replacement", "rename:web"}
+		if !slices.Equal(d.events, wantEvents) {
+			t.Fatalf("events = %v, want %v", d.events, wantEvents)
+		}
+	})
+}
+
+func TestUpgradeContainerAbortsWhenOriginalImageHealthcheckCannotBeInspected(t *testing.T) {
+	customHealth := &container.HealthConfig{Test: []string{"CMD", "custom"}, Interval: time.Second}
+	for _, tc := range []struct {
+		name            string
+		containerHealth *container.HealthConfig
+		wantErr         bool
+	}{
+		{"custom healthcheck inspection failure aborts before mutation", customHealth, true},
+		{"explicit NONE healthcheck inspection failure keeps going", &container.HealthConfig{Test: []string{"NONE"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := configFixture()
+			d.inspect.State.Running = tc.wantErr
+			d.inspect.Config.Image = "nginx:latest"
+			d.inspect.Image = "sha256:old"
+			d.inspect.Config.Healthcheck = tc.containerHealth
+			d.images = map[string]types.ImageInspect{
+				"nginx:latest": {ID: "sha256:new"},
+			}
+			d.imageErrors = map[string]error{"sha256:old": errors.New("inspect unavailable")}
+			wrapped := &upgradeImageRecreationDocker{configDocker: d}
+			result, err := New(wrapped, nil).UpgradeContainer(context.Background(), "original", "nginx:latest", "sha256:new", model.RecreationChecks{}, nil)
+			if tc.wantErr {
+				if err == nil || result.Recreated || !strings.Contains(err.Error(), "无法确认原镜像健康检查配置，已中止升级") {
+					t.Fatalf("upgrade did not abort: result=%+v err=%v events=%v", result, err, d.events)
+				}
+				if len(d.events) != 0 {
+					t.Fatalf("aborted upgrade mutated container: %v", d.events)
+				}
+				if !reflect.DeepEqual(d.inspect.Config.Healthcheck, tc.containerHealth) {
+					t.Fatalf("healthcheck changed: %+v", d.inspect.Config.Healthcheck)
+				}
+				return
+			}
+			if err != nil || !result.Recreated || !reflect.DeepEqual(d.config.Healthcheck, tc.containerHealth) {
+				t.Fatalf("NONE upgrade failed: result=%+v err=%v healthcheck=%+v events=%v", result, err, d.config.Healthcheck, d.events)
+			}
+		})
+	}
+}
+
 func TestRecreationAcceptsHealthcheckAtFinalDeadlineProbe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		starting := runningWithHealth("starting")

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +85,87 @@ func (s *ImageService) PullImage(ctx context.Context, name string, opts types.Im
 	}
 	defer s.cacheRepo.InvalidateImages()
 	return dockerrepo.PullImage(ctx, s.dockerRepo, dockerrepo.PullRequest{Name: name, Options: opts})
+}
+
+var imagePullDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+type imagePullMessage struct {
+	ID       string `json:"id"`
+	Status   string `json:"status"`
+	Progress string `json:"progress"`
+	Aux      struct {
+		Digest string `json:"Digest"`
+	} `json:"aux"`
+	Error       string `json:"error"`
+	ErrorDetail *struct {
+		Message string `json:"message"`
+	} `json:"errorDetail"`
+}
+
+// PullImageWithDigest 拉取镜像并返回 Docker 拉取流中报告的摘要（若存在）。
+func (s *ImageService) PullImageWithDigest(ctx context.Context, name string, opts types.ImagePullOptions) (string, error) {
+	if strings.TrimSpace(name) == "" {
+		return "", fmt.Errorf("镜像名称不能为空")
+	}
+	defer s.cacheRepo.InvalidateImages()
+	body, err := s.dockerRepo.ImagePull(ctx, name, opts)
+	if err != nil {
+		return "", err
+	}
+	complete, digest, err := readImagePullDigestStream(body)
+	if err != nil {
+		return "", err
+	}
+	if digest != "" {
+		if !imagePullDigestPattern.MatchString(digest) {
+			return "", fmt.Errorf("%w: 镜像摘要无效", dockerrepo.ErrPullUnconfirmed)
+		}
+		return digest, nil
+	}
+	if complete {
+		return "", nil
+	}
+	return "", dockerrepo.ErrPullUnconfirmed
+}
+
+func readImagePullDigestStream(body io.ReadCloser) (bool, string, error) {
+	defer body.Close()
+	decoder := json.NewDecoder(body)
+	complete := false
+	digest := ""
+	for {
+		var msg imagePullMessage
+		err := decoder.Decode(&msg)
+		if err == io.EOF {
+			return complete, digest, nil
+		}
+		if err != nil {
+			return false, "", fmt.Errorf("%w: 读取镜像拉取进度: %w", dockerrepo.ErrPullUnconfirmed, err)
+		}
+		if msg.ErrorDetail != nil && msg.ErrorDetail.Message != "" {
+			return false, "", errors.New(msg.ErrorDetail.Message)
+		}
+		if msg.Error != "" {
+			return false, "", errors.New(msg.Error)
+		}
+		if msg.ErrorDetail != nil {
+			return false, "", errors.New("镜像拉取失败，Docker 未返回错误详情")
+		}
+		if msg.ID != "" {
+			continue
+		}
+		for _, prefix := range []string{"Status: Downloaded newer image for ", "Status: Image is up to date for "} {
+			if pulled, ok := strings.CutPrefix(msg.Status, prefix); ok && strings.TrimSpace(pulled) != "" {
+				complete = true
+				break
+			}
+		}
+		if value, ok := strings.CutPrefix(msg.Status, "Digest: "); ok {
+			digest = strings.TrimSpace(value)
+		} else if msg.Aux.Digest != "" {
+			digest = msg.Aux.Digest
+		}
+	}
 }
 
 // ExportImage 将镜像导出为 tar 流。

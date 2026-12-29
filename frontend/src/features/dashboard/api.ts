@@ -67,6 +67,63 @@ export interface BuildCachePruneReport {
 
 export type TopMetric = 'cpu' | 'memory'
 
+export type MetricsHistoryRange = '1h' | '6h' | '24h'
+export type MetricsChartRange = 'live' | MetricsHistoryRange
+
+export interface SystemMetricPoint {
+  timestamp: number
+  time: string
+  cpu: number
+  memory: number
+  disk: number
+  memoryUsed: number
+  memoryTotal: number
+  diskUsed: number
+  diskTotal: number
+}
+
+export interface SystemMetricsHistory {
+  range: MetricsHistoryRange
+  intervalSeconds: number
+  points: SystemMetricPoint[]
+}
+
+export function formatTimestampLocal(unixSeconds: number): string {
+  if (!Number.isFinite(unixSeconds) || unixSeconds <= 0) return ''
+  const date = new Date(unixSeconds * 1000)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${String(date.getFullYear()).padStart(4, '0')}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+export function formatHistoryAxisLabel(time: string, range: MetricsChartRange): string {
+  const raw = typeof time === 'string' ? time.trim() : ''
+  if (!raw) return ''
+  const hasDate = /\s/.test(raw)
+  const [datePart = '', clockPart = ''] = hasDate ? raw.split(/\s+/, 2) : ['', raw]
+  const [hh = '', mm = '', ss = ''] = clockPart.split(':')
+  const pad = (value: string) => value.padStart(2, '0')
+  const clockMinutes = hh && mm ? `${pad(hh)}:${pad(mm)}` : clockPart
+  if (range === 'live') {
+    if (!hh || !mm) return clockPart
+    return `${pad(hh)}:${pad(mm)}:${ss ? pad(ss.slice(0, 2)) : '00'}`
+  }
+  if (range === '24h') {
+    const dateLabel = /^\d{4}-\d{2}-\d{2}$/.test(datePart) ? datePart.slice(5) : datePart
+    return dateLabel ? `${dateLabel} ${clockMinutes}` : clockMinutes
+  }
+  return clockMinutes
+}
+
 export function sortTopContainers(
   items: readonly TopContainerStat[],
   metric: TopMetric,
@@ -127,6 +184,32 @@ type StatsResponse = Partial<SystemStats> & Pick<SystemStats, 'cpu' | 'memory' |
 function toFiniteNumber(value: unknown): number {
   const num = Number(value ?? 0)
   return Number.isFinite(num) ? num : 0
+}
+
+function parseHistoryTimestamp(input: unknown): number | null {
+  const point = (input && typeof input === 'object' ? input : {}) as Partial<SystemMetricPoint>
+  const timestamp = Number(point.timestamp)
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return null
+  return timestamp
+}
+
+function normalizeMetricPoint(input: unknown, timestamp: number): SystemMetricPoint {
+  const point = (input && typeof input === 'object' ? input : {}) as Partial<SystemMetricPoint>
+  return {
+    timestamp,
+    time: formatTimestampLocal(timestamp),
+    cpu: toFiniteNumber(point.cpu),
+    memory: toFiniteNumber(point.memory),
+    disk: toFiniteNumber(point.disk),
+    memoryUsed: toFiniteNumber(point.memoryUsed),
+    memoryTotal: toFiniteNumber(point.memoryTotal),
+    diskUsed: toFiniteNumber(point.diskUsed),
+    diskTotal: toFiniteNumber(point.diskTotal),
+  }
+}
+
+function isMetricsHistoryRange(value: unknown): value is MetricsHistoryRange {
+  return value === '1h' || value === '6h' || value === '24h'
 }
 
 function normalizeDiskUsageCategory(input?: Partial<DiskUsageCategory> | null): DiskUsageCategory {
@@ -209,6 +292,32 @@ export const systemApi = {
         diskUsed: data.disk_used ?? data.diskUsed ?? 0,
         diskTotal: data.disk_total ?? data.diskTotal ?? 0,
         time: data.time,
+      }
+    } catch (error) {
+      if (!signal?.aborted && isAxiosError(error) && error.response?.status === 401) handleUnauthorized()
+      throw error
+    }
+  },
+
+  async history(range: MetricsHistoryRange, signal?: AbortSignal): Promise<SystemMetricsHistory> {
+    try {
+      const { data } = await request.get<Partial<SystemMetricsHistory>>('/system/stats/history', {
+        headers: targetNodeHeaders(),
+        params: { range, _t: Date.now() },
+        signal,
+        suppressErrorMessage: true,
+      })
+      const rawPoints = Array.isArray(data?.points) ? data.points : []
+      const points: SystemMetricPoint[] = []
+      for (const rawPoint of rawPoints) {
+        const timestamp = parseHistoryTimestamp(rawPoint)
+        if (timestamp === null) continue
+        points.push(normalizeMetricPoint(rawPoint, timestamp))
+      }
+      return {
+        range: isMetricsHistoryRange(data?.range) ? data.range : range,
+        intervalSeconds: toFiniteNumber(data?.intervalSeconds),
+        points,
       }
     } catch (error) {
       if (!signal?.aborted && isAxiosError(error) && error.response?.status === 401) handleUnauthorized()

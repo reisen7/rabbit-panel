@@ -24,6 +24,8 @@ const (
 	SaveChanges ConfigSaveMode = iota
 	// The old /recreate endpoint accepts short IDs, has no revision and always rebuilds.
 	LegacyRecreate
+	// UpgradeImage adopts a freshly pulled image tag and pins it to an immutable image ID.
+	UpgradeImage
 )
 
 type configPlan struct {
@@ -36,6 +38,7 @@ type configPlan struct {
 	host            container.HostConfig
 	liveUpdate      container.UpdateConfig
 	needsLiveUpdate bool
+	ExpectedImageID string
 }
 
 func (s *Service) SaveConfig(ctx context.Context, req model.ContainerConfigRequest, mode ConfigSaveMode, markExpectedStop func(string)) (model.ConfigResult, error) {
@@ -76,20 +79,70 @@ func (s *Service) SaveConfig(ctx context.Context, req model.ContainerConfigReque
 }
 
 func validateConfigRequest(original types.ContainerJSON, req model.ContainerConfigRequest, mode ConfigSaveMode) error {
-	if original.ContainerJSONBase == nil || original.Config == nil || original.HostConfig == nil || original.State == nil {
-		return errors.New("容器配置不完整")
+	if err := validateContainerModificationState(original); err != nil {
+		return err
 	}
 	if mode != LegacyRecreate && (req.ContainerID != original.ID || req.Revision != ConfigRevision(original)) {
 		return errors.New("容器已变化，请重新打开配置")
-	}
-	state := original.State
-	if state.Paused || state.Restarting || state.Dead || state.Status == "removing" {
-		return errors.New("当前容器状态不支持修改")
 	}
 	if name := req.Changes.Name; name != nil && !dockerNamePattern.MatchString(*name) {
 		return errors.New("容器名称无效")
 	}
 	return nil
+}
+
+func validateContainerModificationState(original types.ContainerJSON) error {
+	if original.ContainerJSONBase == nil || original.Config == nil || original.HostConfig == nil || original.State == nil {
+		return errors.New("容器配置不完整")
+	}
+	state := original.State
+	if state.Paused || state.Restarting || state.Dead || state.Status == "removing" {
+		return errors.New("当前容器状态不支持修改")
+	}
+	return nil
+}
+
+// UpgradeContainer recreates a container with a freshly pulled image while
+// requiring the target image ID to stay immutable throughout the recreation.
+func (s *Service) UpgradeContainer(ctx context.Context, containerID, imageRef, expectedImageID string, checks model.RecreationChecks, markExpectedStop func(string)) (model.ConfigResult, error) {
+	if err := checks.Validate(); err != nil {
+		return model.ConfigResult{}, err
+	}
+	if err := ValidateUpgradeImageRef(imageRef); err != nil {
+		return model.ConfigResult{}, err
+	}
+	lock := s.configOperationLock()
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	default:
+		return model.ConfigResult{}, errors.New("另一个容器配置保存或清理操作正在进行，请稍后重试")
+	}
+
+	original, err := s.dockerRepo.ContainerInspect(ctx, strings.TrimSpace(containerID))
+	if err != nil {
+		return model.ConfigResult{}, err
+	}
+	if err := validateContainerModificationState(original); err != nil {
+		return model.ConfigResult{}, err
+	}
+	if IsPanel(original) {
+		return model.ConfigResult{}, errors.New("禁止在面板内重建 Rabbit Panel 自身")
+	}
+	plan := configPlan{
+		mode:            UpgradeImage,
+		changes:         model.ContainerChanges{Image: &imageRef},
+		confirmed:       true,
+		checks:          checks,
+		original:        original,
+		name:            strings.TrimPrefix(original.Name, "/"),
+		host:            *original.HostConfig,
+		ExpectedImageID: expectedImageID,
+	}
+	if s.cacheRepo != nil {
+		defer s.cacheRepo.InvalidateContainers()
+	}
+	return s.recreateContainer(ctx, &plan, markExpectedStop)
 }
 
 var dockerNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]+$`)

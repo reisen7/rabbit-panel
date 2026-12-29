@@ -184,3 +184,39 @@ export type ContainerConfigRequest = {
   changes: ContainerChanges
   confirm_recreate: boolean
 } & Partial<RecreationCheckInput>
+
+export type ContainerUpdateStatus = 'update_available' | 'up_to_date' | 'skipped' | 'error'
+
+export interface ContainerUpdateItem {
+  containerId: string
+  containerName: string
+  image: string
+  status: ContainerUpdateStatus
+  reason?: string
+  localDigest?: string
+  remoteDigest?: string
+  isSelf?: boolean
+  error?: string
+  checkedAt: string
+}
+
+export interface ContainerUpdatesSummary {
+  updateAvailable: number
+  upToDate: number
+  skipped: number
+  failed: number
+}
+
+export interface ContainerUpdatesResponse {
+  items: ContainerUpdateItem[]
+  checkedAt: string
+  summary: ContainerUpdatesSummary
+}
+
+export interface ContainerUpgradeResult {
+  status: 'success' | 'up_to_date'
+  containerId: string
+  recreated: boolean
+  updated: boolean
+  warning?: string
+}

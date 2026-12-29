@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,10 @@ type Service struct {
 	recreatingMu                sync.Mutex
 	recreatingIDs               map[string]struct{}
 	topCache                    topStatsCache
+	updateCacheMu               sync.Mutex
+	updateCache                 map[string]imageUpdateCacheEntry
+	updateHTTPClient            *http.Client
+	registryBaseOverride        string
 }
 
 // New 创建容器服务

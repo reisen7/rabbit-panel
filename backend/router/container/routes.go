@@ -14,6 +14,7 @@ type handlers struct {
 func RegisterRead(api *gin.RouterGroup, app *config.App) {
 	r := handlers{app: app}
 	api.GET("/containers", r.handleContainersList)
+	api.GET("/containers/updates", r.handleContainerUpdatesCheck)
 	api.GET("/containers/logs", r.handleContainerLogs)
 	api.GET("/containers/stats", r.handleContainerStats)
 	api.GET("/containers/top", r.handleContainersTop)
@@ -36,6 +37,7 @@ func RegisterOperations(api *gin.RouterGroup, app *config.App) {
 	api.POST("/containers/update", r.handleContainerUpdate)
 	api.POST("/containers/rename", r.handleContainerRename)
 	api.POST("/containers/recreate", r.handleContainerRecreate)
+	api.POST("/containers/upgrade", r.handleContainerUpgrade)
 	api.POST("/containers/prune", r.handleContainersPrune)
 	api.POST("/containers/files/mkdir", r.handleContainerFileMkdir)
 	api.POST("/containers/files/delete", r.handleContainerFileDelete)

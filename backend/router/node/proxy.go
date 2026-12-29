@@ -111,7 +111,7 @@ func Proxy(app *config.App) gin.HandlerFunc {
 }
 
 func isNodeProxyPath(path string) bool {
-	if path == "/api/system/stats" || path == "/api/docker/disk-usage" || path == "/api/docker/build-cache/prune" || isContainerProxyPath(path) {
+	if path == "/api/system/stats" || path == "/api/system/stats/history" || path == "/api/docker/disk-usage" || path == "/api/docker/build-cache/prune" || isContainerProxyPath(path) {
 		return true
 	}
 	for _, prefix := range []string{"/api/networks", "/api/volumes", "/api/compose", "/api/schedules", "/api/registries", "/api/images"} {

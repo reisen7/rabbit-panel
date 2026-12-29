@@ -16,6 +16,7 @@ func RegisterPublic(api *gin.Engine, app *config.App) {
 func RegisterRead(api *gin.RouterGroup, app *config.App) {
 	r := handlers{app: app}
 	api.GET("/system/stats", r.handleSystemStats)
+	api.GET("/system/stats/history", r.handleSystemStatsHistory)
 }
 
 func RegisterFallback(engine *gin.Engine, app *config.App) {

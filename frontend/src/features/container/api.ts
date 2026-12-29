@@ -12,7 +12,10 @@ import type {
   ContainerStats,
   CreateContainerRequest,
   ContainerConfigRequest,
+  ContainerUpdatesResponse,
+  ContainerUpgradeResult,
 } from './types'
+import { isUnauthorizedError } from './updates'
 import type { FileInfo } from '@/types'
 
 type ContainerRunEvent = { type: string; message?: string; container_id?: string; id?: string }
@@ -88,6 +91,62 @@ export const containerApi = {
       suppressErrorMessage: true,
     })
     return response.data
+  },
+
+  async checkUpdates(options: {
+    id?: string
+    refresh?: boolean
+    nodeId?: string
+    signal?: AbortSignal
+  } = {}): Promise<ContainerUpdatesResponse> {
+    const nodeId = options.nodeId ?? getTargetNodeId()
+    const params: Record<string, string | number> = { _t: Date.now() }
+    if (options.id) params.id = options.id
+    if (options.refresh) params.refresh = 'true'
+    const config: AxiosRequestConfig = {
+      headers: { 'X-Target-Node': nodeId },
+      params,
+      timeout: 60000,
+      suppressErrorMessage: true,
+    }
+    if (options.signal) config.signal = options.signal
+    try {
+      const response = await request.get<ContainerUpdatesResponse>('/containers/updates', config)
+      const data = response.data
+      return {
+        ...data,
+        items: Array.isArray(data?.items) ? data.items : [],
+        summary: data?.summary ?? { updateAvailable: 0, upToDate: 0, skipped: 0, failed: 0 },
+        checkedAt: data?.checkedAt ?? '',
+      }
+    } catch (error) {
+      if (isUnauthorizedError(error)) handleUnauthorized()
+      throw error
+    }
+  },
+
+  async upgrade(
+    containerId: string,
+    nodeId = getTargetNodeId(),
+    signal?: AbortSignal,
+  ): Promise<ContainerUpgradeResult> {
+    const config: AxiosRequestConfig = {
+      headers: { 'X-Target-Node': nodeId },
+      timeout: 360000,
+      suppressErrorMessage: true,
+    }
+    if (signal) config.signal = signal
+    try {
+      const response = await request.post<ContainerUpgradeResult>(
+        '/containers/upgrade',
+        { container_id: containerId },
+        config,
+      )
+      return response.data
+    } catch (error) {
+      if (isUnauthorizedError(error)) handleUnauthorized()
+      throw error
+    }
   },
 
   /**

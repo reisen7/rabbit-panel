@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { isAxiosError } from 'axios'
 import { ref, onMounted, watch, computed, onUnmounted } from 'vue'
-import { Plus, RefreshCw, Search, Monitor, Trash2, Loader2, TriangleAlert } from 'lucide-vue-next'
+import { Plus, RefreshCw, Search, Monitor, Trash2, Loader2, TriangleAlert, ArrowUpCircle } from 'lucide-vue-next'
 import { useContainerStore, type ContainerState, type SortField, type ContainerAction } from './store'
 import { useContainerCreateStore } from './createStore'
 import { useI18n } from '@/composables/useI18n'
@@ -16,6 +16,16 @@ import { useContainerLocation } from './useContainerLocation'
 import { useContainerSelection } from './useContainerSelection'
 import { containerApi } from './api'
 import { buildCloneFormFromInspect } from './clone'
+import {
+  applyUpgradeToUpdateMap,
+  buildUpdateItemMap,
+  describeUpdatesSummary,
+  extractUpgradeErrorDetail,
+  findUpdateItem,
+  isPanelContainerProtectedError,
+  isUnauthorizedError,
+} from './updates'
+import type { ContainerUpdateItem, ContainerUpgradeResult } from './types'
 import {
   isActionEligible,
   runWithConcurrency,
@@ -106,6 +116,7 @@ onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
   cloneSeq++
   pendingCloneKey = ''
+  resetUpdateState()
 })
 
 const statusFilterValue = ref<ContainerState>(containerStore.statusFilter)
@@ -163,6 +174,108 @@ let batchSeq = 0
 let cloneSeq = 0
 let pendingCloneKey = ''
 
+const checkingUpdates = ref(false)
+const updateItems = ref<Map<string, ContainerUpdateItem>>(new Map())
+const upgradeBusyKey = ref('')
+const upgradingKey = ref('')
+let updatesAbort: AbortController | null = null
+let updatesSeq = 0
+
+function resetUpdateState() {
+  updatesSeq++
+  updatesAbort?.abort()
+  updatesAbort = null
+  checkingUpdates.value = false
+  updateItems.value = new Map()
+  upgradeBusyKey.value = ''
+  upgradingKey.value = ''
+}
+
+function updateItemFor(containerId: string): ContainerUpdateItem | undefined {
+  return findUpdateItem(updateItems.value, containerId)
+}
+
+function isUpgradeTargetStale(startAllNodes: boolean, targetNode: string): boolean {
+  if (containerStore.allNodes !== startAllNodes) return true
+  return !startAllNodes && getTargetNodeId() !== targetNode
+}
+
+async function handleCheckUpdates() {
+  if (checkingUpdates.value || containerStore.allNodes) return
+  updatesAbort?.abort()
+  const controller = new AbortController()
+  updatesAbort = controller
+  const seq = ++updatesSeq
+  const nodeId = getTargetNodeId()
+  checkingUpdates.value = true
+  try {
+    const response = await containerApi.checkUpdates({ refresh: true, nodeId, signal: controller.signal })
+    if (seq !== updatesSeq || controller.signal.aborted) return
+    if (nodeId !== getTargetNodeId() || containerStore.allNodes) return
+    updateItems.value = buildUpdateItemMap(response.items)
+    const notice = describeUpdatesSummary(response.items, response.summary)
+    if (notice.level === 'success') toast.success(t(notice.key, notice.params))
+    else toast.info(t(notice.key, notice.params))
+  } catch (error) {
+    if (seq !== updatesSeq || controller.signal.aborted) return
+    if (nodeId !== getTargetNodeId() || containerStore.allNodes) return
+    if (isUnauthorizedError(error)) return
+    toast.error(t('container.updates.checkFailed'))
+  } finally {
+    if (seq === updatesSeq) {
+      checkingUpdates.value = false
+      if (updatesAbort === controller) updatesAbort = null
+    }
+  }
+}
+
+async function handleUpgradeContainer(row: ContainerRow, item: ContainerUpdateItem) {
+  if (item.isSelf) {
+    toast.warning(t('container.updates.selfProtected'))
+    return
+  }
+  if (containerStore.isBatchBusy || upgradeBusyKey.value) return
+  const targetNode = row.nodeId
+  const startAllNodes = containerStore.allNodes
+  const key = rowKey(row)
+  upgradeBusyKey.value = key
+  try {
+    const confirmed = await confirm({
+      title: t('container.updates.upgradeTitle'),
+      description: t('container.updates.upgradeConfirm', { image: row.image, name: row.name }),
+      confirmText: t('container.updates.upgradeAction'),
+      cancelText: t('common.cancel'),
+      destructive: true,
+    })
+    if (!confirmed) return
+    if (isUpgradeTargetStale(startAllNodes, targetNode)) return
+
+    upgradingKey.value = key
+    let result: ContainerUpgradeResult
+    try {
+      result = await containerApi.upgrade(row.id, targetNode)
+    } catch (error) {
+      if (isUnauthorizedError(error)) return
+      if (isPanelContainerProtectedError(error)) {
+        toast.warning(t('container.updates.selfProtected'))
+        return
+      }
+      toast.error(extractUpgradeErrorDetail(error) || t('container.updates.upgradeFailed'))
+      return
+    }
+    if (isUpgradeTargetStale(startAllNodes, targetNode)) return
+    if (result.warning) toast.warning(result.warning)
+    else if (!result.updated) toast.info(t('container.updates.upgradeAlreadyLatest', { name: row.name }))
+    else toast.success(t('container.updates.upgradeSuccess', { name: row.name }))
+    updateItems.value = applyUpgradeToUpdateMap(updateItems.value, row.id, item, result)
+    upgradingKey.value = ''
+    await containerStore.refreshDisplayedList(true)
+  } finally {
+    upgradingKey.value = ''
+    if (upgradeBusyKey.value === key) upgradeBusyKey.value = ''
+  }
+}
+
 function resolveRowNodeName(row: Pick<ContainerRow, 'nodeId' | 'nodeName'>): string {
   if (row.nodeName) return row.nodeName
   if (!row.nodeId) return t('node.master')
@@ -187,11 +300,6 @@ const unavailableOverviewNodeIds = computed(() => {
   }
   return bad
 })
-
-function isInspectUnauthorized(error: unknown): boolean {
-  if (isAxiosError(error)) return error.response?.status === 401
-  return (error as { status?: number })?.status === 401
-}
 
 function batchActionLabel(action: BatchAction): string {
   switch (action) {
@@ -274,7 +382,7 @@ async function handleBatchAction(action: BatchAction) {
           }
           return { ok: true, target: { ...target, fullId: config.fullId } }
         } catch (error) {
-          if (isInspectUnauthorized(error)) {
+          if (isUnauthorizedError(error)) {
             if (!unauthorized) {
               unauthorized = true
               controller.abort()
@@ -461,7 +569,7 @@ async function handleCloneContainer(row: ContainerRow) {
     }
   } catch (error) {
     if (requestSeq !== cloneSeq) return
-    if (isInspectUnauthorized(error)) {
+    if (isUnauthorizedError(error)) {
       handleUnauthorized()
       return
     }
@@ -560,6 +668,7 @@ watch(getTargetNodeId, () => {
   batchSeq++
   cloneSeq++
   pendingCloneKey = ''
+  resetUpdateState()
   selection.clearSelection()
   if (!containerStore.allNodes) {
     for (const dialog of Object.values(dialogs)) dialog.value = false
@@ -577,6 +686,7 @@ watch(() => containerStore.allNodes, () => {
   batchSeq++
   cloneSeq++
   pendingCloneKey = ''
+  resetUpdateState()
   selection.clearSelection()
 })
 
@@ -625,6 +735,17 @@ onMounted(() => {
         <Button variant="outline" @click="showDockerRunDialog = true">
           <Monitor />
           {{ t('container.dockerRun') }}
+        </Button>
+        <Button
+          variant="outline"
+          :disabled="checkingUpdates || containerStore.allNodes"
+          :title="containerStore.allNodes ? t('container.updates.singleNodeOnly') : undefined"
+          data-testid="check-updates-button"
+          @click="handleCheckUpdates"
+        >
+          <Loader2 v-if="checkingUpdates" class="animate-spin" />
+          <ArrowUpCircle v-else />
+          {{ checkingUpdates ? t('container.updates.checking') : t('container.updates.check') }}
         </Button>
         <Button
           v-if="!containerStore.allNodes"
@@ -815,9 +936,51 @@ onMounted(() => {
               <span class="block truncate text-xs" :title="row.nodeName">{{ row.nodeName }}</span>
             </TableCell>
             <TableCell class="max-[767px]:hidden">
-              <span class="truncate font-mono text-xs" :class="containerStore.allNodes || isCompactTable ? 'block' : 'inline-block align-bottom max-w-[136px] 2xl:max-w-[240px]'" :title="row.image">
-                {{ row.image }}
-              </span>
+              <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span class="truncate font-mono text-xs" :class="containerStore.allNodes || isCompactTable ? 'block' : 'inline-block align-bottom max-w-[136px] 2xl:max-w-[240px]'" :title="row.image">
+                  {{ row.image }}
+                </span>
+                <template v-if="updateItemFor(row.id)">
+                  <template v-if="updateItemFor(row.id)!.status === 'update_available'">
+                    <Badge
+                      v-if="updateItemFor(row.id)!.isSelf"
+                      variant="warning"
+                      class="px-1.5 py-0 text-[10px]"
+                      :title="t('container.updates.selfProtected')"
+                      data-testid="update-self-protected-badge"
+                    >
+                      {{ t('container.updates.available') }}
+                    </Badge>
+                    <Button
+                      v-else
+                      variant="outline"
+                      size="sm"
+                      class="h-6 gap-1 px-2 text-[11px] text-amber-700 dark:text-amber-400"
+                      :disabled="upgradeBusyKey !== '' || containerStore.isBatchBusy"
+                      data-testid="upgrade-container-button"
+                      @click="handleUpgradeContainer(row, updateItemFor(row.id)!)"
+                    >
+                      <Loader2 v-if="upgradingKey === rowKey(row)" class="size-3 animate-spin" />
+                      {{ upgradingKey === rowKey(row) ? t('container.updates.upgrading') : t('container.updates.available') }}
+                    </Button>
+                  </template>
+                  <Badge
+                    v-else-if="updateItemFor(row.id)!.status === 'up_to_date'"
+                    variant="success"
+                    class="px-1.5 py-0 text-[10px]"
+                  >
+                    {{ t('container.updates.upToDate') }}
+                  </Badge>
+                  <Badge
+                    v-else-if="updateItemFor(row.id)!.status === 'error'"
+                    variant="warning"
+                    class="px-1.5 py-0 text-[10px]"
+                    :title="updateItemFor(row.id)!.error"
+                  >
+                    {{ t('container.updates.checkFailed') }}
+                  </Badge>
+                </template>
+              </div>
             </TableCell>
             <TableCell>
               <Badge :variant="getStateTagType(row.state)" :title="getStateLabel(row.state)"

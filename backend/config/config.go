@@ -29,6 +29,7 @@ import (
 	"rabbit-panel/service/notify"
 	"rabbit-panel/service/schedule"
 	"rabbit-panel/service/ssh"
+	systemsvc "rabbit-panel/service/system"
 	"rabbit-panel/service/update"
 	"rabbit-panel/service/wechat"
 )
@@ -54,11 +55,12 @@ type App struct {
 	TLS          https.TLSConfig
 
 	// Repositories
-	DockerRepo dockerrepo.Repository
-	SQLiteRepo *sqlite.Store
-	AuditRepo  sqlite.IAuditLogRepository
-	FileRepo   filerepo.Repository
-	CacheRepo  cacherepo.Repository
+	DockerRepo  dockerrepo.Repository
+	SQLiteRepo  *sqlite.Store
+	AuditRepo   sqlite.IAuditLogRepository
+	MetricsRepo sqlite.ISystemMetricsRepository
+	FileRepo    filerepo.Repository
+	CacheRepo   cacherepo.Repository
 
 	// Services
 	ContainerService    *container.Service
@@ -77,6 +79,7 @@ type App struct {
 	Schedules           *schedule.Service
 	UpdateService       *update.Service
 	SshService          *ssh.Service
+	MetricsService      *systemsvc.MetricsService
 
 	// Terminal service
 	TerminalService *exec.TerminalService
@@ -247,6 +250,11 @@ func (app *App) initServices() {
 	}
 	app.UpdateService = update.New(app.FileRepo, app.BuildInfo, service.UpdateManifestPublicKey)
 
+	// Host metrics history collector runs on both Master and Worker nodes.
+	app.MetricsRepo = app.SQLiteRepo
+	app.MetricsService = systemsvc.NewMetricsService(app.MetricsRepo)
+	app.MetricsService.Start(app.Context())
+
 	// Master-only services
 	if app.Mode == "master" {
 		app.Scheduler = node.NewScheduler(app.NodeService, app.DockerRepo, app.NodeSecret, app.RegistryService)
@@ -296,6 +304,9 @@ func (app *App) Close(ctx context.Context) {
 		}
 		if app.ComposeService != nil {
 			app.ComposeService.Close(ctx)
+		}
+		if app.MetricsService != nil {
+			app.MetricsService.Close(ctx)
 		}
 		middleware.StopCaptcha()
 		node.CloseNodeTransportIdleConnections()

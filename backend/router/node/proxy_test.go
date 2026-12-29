@@ -681,3 +681,46 @@ func TestNodeProxyKeepsDockerConfigEndpointsLocalOnly(t *testing.T) {
 		t.Fatalf("docker config endpoints must stay local-only, worker got %d requests", workerRequests.Load())
 	}
 }
+
+func TestNodeProxyForwardsStatsHistoryToTargetWorker(t *testing.T) {
+	var gotPath, gotRange string
+	app, masterSrv, userToken := newProxyAuditTestApp(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotRange = r.URL.Query().Get("range")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"range":"24h","intervalSeconds":600,"points":[]}`))
+	}))
+
+	req, err := http.NewRequest(http.MethodGet, masterSrv.URL+"/api/system/stats/history?range=24h", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+userToken)
+	req.Header.Set("X-Target-Node", "worker-1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("proxy status %d: %s", resp.StatusCode, body)
+	}
+	if gotPath != "/api/system/stats/history" {
+		t.Fatalf("worker got unexpected path %q", gotPath)
+	}
+	if gotRange != "24h" {
+		t.Fatalf("worker got range %q, want 24h", gotRange)
+	}
+	if string(body) != `{"range":"24h","intervalSeconds":600,"points":[]}` {
+		t.Fatalf("expected response from worker, got %q", body)
+	}
+
+	records, err := app.AuditRepo.ListAuditLogs(sqlite.AuditLogFilter{})
+	if err != nil {
+		t.Fatalf("list audit logs: %v", err)
+	}
+	if len(records) != 0 {
+		t.Fatalf("GET stats history must not be audited, got %d records: %+v", len(records), records)
+	}
+}

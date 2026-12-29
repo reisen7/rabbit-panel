@@ -119,6 +119,17 @@ func (s *RegistryService) DeleteRegistry(rawURL string) error {
 	return nil
 }
 
+// CredentialsForImage returns saved credentials matching the image registry host.
+// It never logs or mutates stored secrets.
+func (s *RegistryService) CredentialsForImage(image string) (username, password string, insecureHTTP bool, found bool) {
+	record := s.matchRegistry(image)
+	if record == nil {
+		return "", "", false, false
+	}
+	insecureHTTP = strings.HasPrefix(strings.ToLower(strings.TrimSpace(record.URL)), "http://")
+	return record.Username, record.Password, insecureHTTP, true
+}
+
 // PullOptions 按镜像地址匹配已保存的仓库账号。
 func (s *RegistryService) PullOptions(image string) types.ImagePullOptions {
 	record := s.matchRegistry(image)
