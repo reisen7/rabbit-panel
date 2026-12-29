@@ -221,6 +221,39 @@ describe('DiskUsageCard', () => {
     expect(getSpy).toHaveBeenCalledTimes(3)
   })
 
+  it('suggests pruning all cache when dangling prune reclaims nothing but cache is reclaimable and renders prominent actions', async () => {
+    const { t } = useI18n()
+    const { handleResult } = useConfirm()
+    vi.spyOn(diskUsageApi, 'get').mockResolvedValue(sampleSummary)
+    const pruneSpy = vi.spyOn(diskUsageApi, 'pruneBuildCache')
+      .mockResolvedValueOnce({ cachesDeleted: [], spaceReclaimed: 0 })
+
+    const wrapper = mountCard()
+    await flushPromises()
+
+    const danglingButton = wrapper.get('[data-testid="prune-build-cache"]')
+    const allButton = wrapper.get('[data-testid="prune-all-build-cache"]')
+    expect(danglingButton.classes()).toEqual(expect.arrayContaining([
+      'bg-amber-500/15', 'text-amber-700', 'dark:text-amber-300', 'border-amber-500/40',
+    ]))
+    expect(allButton.classes()).toEqual(expect.arrayContaining([
+      'bg-destructive/15', 'text-destructive', 'border-destructive/50',
+    ]))
+    expect(danglingButton.find('svg').exists()).toBe(true)
+    expect(allButton.find('svg').exists()).toBe(true)
+
+    await danglingButton.trigger('click')
+    await flushPromises()
+    handleResult(true)
+    await flushPromises()
+
+    expect(pruneSpy).toHaveBeenCalledWith(false, '')
+    expect(toastMocks.info).toHaveBeenCalledWith(t('dashboard.diskUsage.pruneEmptyUseAll', {
+      size: formatBytes(sampleSummary.buildCache.reclaimableSize),
+    }))
+    expect(toastMocks.info).not.toHaveBeenCalledWith(t('dashboard.diskUsage.pruneEmpty'))
+  })
+
   it('aborts pruning without calling the API when the node changes while confirming', async () => {
     const { pending, handleResult } = useConfirm()
     setTargetNodeId('worker-a')

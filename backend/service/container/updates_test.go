@@ -2,13 +2,10 @@ package container
 
 import (
 	"context"
-	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +14,9 @@ import (
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/registry"
+	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	dockerrepo "rabbit-panel/repository/docker"
 	filerepo "rabbit-panel/repository/file"
@@ -48,13 +48,32 @@ func (r *updatesTestRegistryRepo) SaveRegistries(registries map[string]*filerepo
 
 type updatesTestDocker struct {
 	dockerrepo.Repository
-	list         []types.Container
-	inspects     map[string]types.ContainerJSON
-	inspectErrs  map[string]error
-	images       map[string]types.ImageInspect
-	imageErrs    map[string]error
-	listErr      error
-	inspectCalls atomic.Int32
+	info             types.Info
+	infoErr          error
+	infoCalls        atomic.Int32
+	list             []types.Container
+	inspects         map[string]types.ContainerJSON
+	inspectErrs      map[string]error
+	images           map[string]types.ImageInspect
+	imageErrs        map[string]error
+	listErr          error
+	inspectCalls     atomic.Int32
+	distributions    map[string]registry.DistributionInspect
+	distributionErrs map[string]error
+	distributionErr  error
+	distributionFn   func(ctx context.Context, image, auth string) (registry.DistributionInspect, error)
+	distributionMu   sync.Mutex
+	distributionAuth map[string]string
+	distributionSeen []string
+	distributionCall atomic.Int32
+}
+
+func (d *updatesTestDocker) Info(context.Context) (types.Info, error) {
+	d.infoCalls.Add(1)
+	if d.infoErr != nil {
+		return types.Info{}, d.infoErr
+	}
+	return d.info, nil
 }
 
 func (d *updatesTestDocker) ContainerList(context.Context, types.ContainerListOptions) ([]types.Container, error) {
@@ -85,6 +104,43 @@ func (d *updatesTestDocker) ImageInspectWithRaw(_ context.Context, imageID strin
 		return types.ImageInspect{}, nil, errors.New("No such image")
 	}
 	return image, nil, nil
+}
+
+func (d *updatesTestDocker) DistributionInspect(ctx context.Context, image, encodedRegistryAuth string) (registry.DistributionInspect, error) {
+	d.distributionCall.Add(1)
+	d.distributionMu.Lock()
+	if d.distributionAuth == nil {
+		d.distributionAuth = map[string]string{}
+	}
+	d.distributionAuth[image] = encodedRegistryAuth
+	d.distributionSeen = append(d.distributionSeen, image)
+	d.distributionMu.Unlock()
+	if d.distributionFn != nil {
+		return d.distributionFn(ctx, image, encodedRegistryAuth)
+	}
+	if err := d.distributionErrs[image]; err != nil {
+		return registry.DistributionInspect{}, err
+	}
+	if d.distributionErr != nil {
+		return registry.DistributionInspect{}, d.distributionErr
+	}
+	distribution, ok := d.distributions[image]
+	if !ok {
+		return registry.DistributionInspect{}, errors.New("No such image")
+	}
+	return distribution, nil
+}
+
+func (d *updatesTestDocker) authFor(image string) string {
+	d.distributionMu.Lock()
+	defer d.distributionMu.Unlock()
+	return d.distributionAuth[image]
+}
+
+func testDistribution(digestText string) registry.DistributionInspect {
+	var distribution registry.DistributionInspect
+	distribution.Descriptor.Digest = digest.Digest(digestText)
+	return distribution
 }
 
 func testDigest(fill string) string {
@@ -160,15 +216,29 @@ func TestParseRegistryImageRefNormalizesAndRejectsInvalidRefs(t *testing.T) {
 	}
 }
 
-func TestCheckContainerUpdatesSkipsLocalPinnedAndInvalidWithoutRegistry(t *testing.T) {
-	var remoteHits atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		remoteHits.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer server.Close()
+func TestRepoDigestHelpers(t *testing.T) {
+	if !HasMatchingRepoDigest([]string{"docker.io/library/nginx@" + testDigest("a")}, "nginx:latest") {
+		t.Fatal("normalized Docker Hub repo digest did not match")
+	}
+	if HasMatchingRepoDigest([]string{"ghcr.io/other/app@" + testDigest("a")}, "ghcr.io/org/app:v1") {
+		t.Fatal("mismatched repository digest matched")
+	}
+	ref, ok := DigestReference("ghcr.io/org/app:v1", testDigest("b"))
+	if !ok || ref != "ghcr.io/org/app@"+testDigest("b") {
+		t.Fatalf("DigestReference = %q, %v", ref, ok)
+	}
+	if _, ok := DigestReference("ghcr.io/org/app:v1", "invalid"); ok {
+		t.Fatal("invalid digest accepted")
+	}
+	if err := ValidateUpgradeImageRef("nginx:latest"); err != nil {
+		t.Fatalf("valid ref rejected: %v", err)
+	}
+	if err := ValidateUpgradeImageRef("nginx@sha256:" + strings.Repeat("a", 64)); err == nil {
+		t.Fatal("pinned digest accepted for upgrade")
+	}
+}
 
-	localImage := testDigest("a")
+func TestCheckContainerUpdatesSkipsLocalPinnedAndInvalidWithoutDistributionInspect(t *testing.T) {
 	info := testContainerInfo("local", "local", "nginx:latest", "img-local")
 	pinned := testContainerInfo("pinned", "pinned", "nginx@sha256:"+strings.Repeat("b", 64), "img-pinned")
 	invalid := testContainerInfo("invalid", "invalid", "sha256:"+strings.Repeat("c", 64), "img-invalid")
@@ -189,14 +259,13 @@ func TestCheckContainerUpdatesSkipsLocalPinnedAndInvalidWithoutRegistry(t *testi
 		},
 	}
 	svc := New(docker, nil)
-	svc.registryBaseOverride = server.URL
 
 	response, err := svc.CheckContainerUpdates(context.Background(), nil, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if remoteHits.Load() != 0 {
-		t.Fatalf("local-only scan hit registry %d times", remoteHits.Load())
+	if docker.distributionCall.Load() != 0 {
+		t.Fatalf("local-only scan called DistributionInspect %d times", docker.distributionCall.Load())
 	}
 	if len(response.Items) != 3 || response.Summary.Skipped != 3 || response.Summary.UpdateAvailable != 0 {
 		t.Fatalf("unexpected response: %+v", response)
@@ -213,252 +282,241 @@ func TestCheckContainerUpdatesSkipsLocalPinnedAndInvalidWithoutRegistry(t *testi
 	if response.CheckedAt == "" || response.Items[0].CheckedAt != response.CheckedAt {
 		t.Fatalf("checkedAt missing: %+v", response)
 	}
-	_ = localImage
 }
 
-func TestCheckContainerUpdatesAnonymousBearerToken(t *testing.T) {
+func TestCheckContainerUpdatesComparesDistributionDigest(t *testing.T) {
 	localDigest := testDigest("a")
 	remoteDigest := testDigest("b")
-	var server *httptest.Server
-	mux := http.NewServeMux()
-	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "" {
-			t.Errorf("anonymous token request unexpectedly sent auth")
-		}
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"token":"anon-token"}`)
-	})
-	mux.HandleFunc("/v2/library/nginx/manifests/latest", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodHead {
-			t.Errorf("unexpected method %s", r.Method)
-		}
-		for _, accept := range []string{
-			"application/vnd.oci.image.index.v1+json",
-			"application/vnd.docker.distribution.manifest.list.v2+json",
-			"application/vnd.oci.image.manifest.v1+json",
-			"application/vnd.docker.distribution.manifest.v2+json",
-		} {
-			if !strings.Contains(r.Header.Get("Accept"), accept) {
-				t.Errorf("missing accept header %s", accept)
-			}
-		}
-		if r.Header.Get("Authorization") == "" {
-			w.Header().Set("Www-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="registry",scope="repository:library/nginx:pull"`, server.URL))
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		if r.Header.Get("Authorization") != "Bearer anon-token" {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		w.Header().Set("Docker-Content-Digest", remoteDigest)
-		w.Header().Set("Content-Type", "application/vnd.docker.distribution.manifest.v2+json")
-		w.WriteHeader(http.StatusOK)
-	})
-	server = httptest.NewServer(mux)
-	defer server.Close()
-
-	docker := &updatesTestDocker{
-		inspects: map[string]types.ContainerJSON{
-			"c1": testContainerInfo("c1", "web", "nginx:latest", "img-1"),
-		},
-		images: map[string]types.ImageInspect{
-			"img-1": {Os: "linux", Architecture: "amd64", RepoDigests: []string{"nginx@" + localDigest}},
-		},
-	}
-	svc := New(docker, nil)
-	svc.registryBaseOverride = server.URL
-
-	response, err := svc.CheckContainerUpdates(context.Background(), nil, "c1", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(response.Items) != 1 || response.Items[0].Status != "update_available" || response.Summary.UpdateAvailable != 1 {
-		t.Fatalf("unexpected response: %+v", response)
-	}
-	if response.Items[0].LocalDigest != localDigest || response.Items[0].RemoteDigest != remoteDigest {
-		t.Fatalf("digests: %+v", response.Items[0])
-	}
-}
-
-func TestCheckContainerUpdatesAuthenticatedBearerTokenAndCredentialLookup(t *testing.T) {
-	localDigest := testDigest("c")
-	registryRepo := &updatesTestRegistryRepo{records: map[string]*filerepo.RegistryRecord{
-		"https://ghcr.io": {URL: "https://ghcr.io", Username: "robot", Password: "s3cret-pass"},
-	}}
-	registrySvc := dockerservice.NewRegistryService(registryRepo)
-	username, password, insecure, found := registrySvc.CredentialsForImage("ghcr.io/org/app:v1")
-	if !found || username != "robot" || password != "s3cret-pass" || insecure {
-		t.Fatalf("credentials lookup: %q %q %v %v", username, password, insecure, found)
-	}
-	stored, _ := registryRepo.LoadRegistries()
-	if stored["https://ghcr.io"].Password != "s3cret-pass" {
-		t.Fatal("credential lookup mutated stored secret")
-	}
-
-	var server *httptest.Server
-	mux := http.NewServeMux()
-	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		user, pass, ok := r.BasicAuth()
-		if !ok || user != "robot" || pass != "s3cret-pass" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"token":"auth-token"}`)
-	})
-	mux.HandleFunc("/v2/org/app/manifests/v1", func(w http.ResponseWriter, r *http.Request) {
-		switch r.Header.Get("Authorization") {
-		case "":
-			w.Header().Set("Www-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="registry",scope="repository:org/app:pull"`, server.URL))
-			w.WriteHeader(http.StatusUnauthorized)
-		case "Bearer auth-token":
-			w.Header().Set("Docker-Content-Digest", localDigest)
-			w.Header().Set("Content-Type", "application/vnd.docker.distribution.manifest.v2+json")
-			w.WriteHeader(http.StatusOK)
-		default:
-			w.WriteHeader(http.StatusForbidden)
-		}
-	})
-	server = httptest.NewServer(mux)
-	defer server.Close()
-
-	docker := &updatesTestDocker{
-		inspects: map[string]types.ContainerJSON{
-			"c1": testContainerInfo("c1", "app", "ghcr.io/org/app:v1", "img-1"),
-		},
-		images: map[string]types.ImageInspect{
-			"img-1": {Os: "linux", Architecture: "amd64", RepoDigests: []string{"ghcr.io/org/app@" + localDigest}},
-		},
-	}
-	svc := New(docker, nil)
-	svc.registryBaseOverride = server.URL
-
-	response, err := svc.CheckContainerUpdates(context.Background(), registrySvc, "c1", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(response.Items) != 1 || response.Items[0].Status != "up_to_date" || response.Summary.UpToDate != 1 {
-		t.Fatalf("unexpected response: %+v", response)
-	}
-	if response.Items[0].LocalDigest != localDigest || response.Items[0].RemoteDigest != localDigest {
-		t.Fatalf("digests: %+v", response.Items[0])
-	}
-}
-
-func TestCheckContainerUpdatesMultiArchIndexPreventsFalsePositive(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		localDigest  string
-		indexDigests []string
-		contentType  string
-		wantStatus   string
-		wantGetCount int32
-		directMatch  bool
+		name       string
+		remote     string
+		wantStatus string
 	}{
-		{
-			name:         "matching platform digest is up to date",
-			localDigest:  testDigest("a"),
-			indexDigests: []string{testDigest("a"), testDigest("c")},
-			contentType:  "application/vnd.oci.image.index.v1+json",
-			wantStatus:   "up_to_date",
-			wantGetCount: 1,
-		},
-		{
-			name:         "unmatched platform digest reports update",
-			localDigest:  testDigest("d"),
-			indexDigests: []string{testDigest("e"), testDigest("f")},
-			contentType:  "application/vnd.docker.distribution.manifest.list.v2+json",
-			wantStatus:   "update_available",
-			wantGetCount: 1,
-		},
-		{
-			name:         "direct index digest match skips index download",
-			localDigest:  testDigest("9"),
-			contentType:  "application/vnd.oci.image.index.v1+json",
-			wantStatus:   "up_to_date",
-			wantGetCount: 0,
-			directMatch:  true,
-		},
+		{"matching digest is up to date", localDigest, updateStatusUpToDate},
+		{"different digest reports update", remoteDigest, updateStatusUpdateAvailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			indexDigest := testDigest("8")
-			if tc.directMatch {
-				indexDigest = tc.localDigest
-			}
-			var getCount atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.Method {
-				case http.MethodHead:
-					w.Header().Set("Docker-Content-Digest", indexDigest)
-					w.Header().Set("Content-Type", tc.contentType)
-					w.WriteHeader(http.StatusOK)
-				case http.MethodGet:
-					getCount.Add(1)
-					w.Header().Set("Content-Type", tc.contentType)
-					manifests := make([]map[string]any, 0, len(tc.indexDigests))
-					platforms := []string{"linux/amd64", "linux/arm64"}
-					for i, digest := range tc.indexDigests {
-						osName, arch, _ := strings.Cut(platforms[i], "/")
-						manifests = append(manifests, map[string]any{
-							"digest":   digest,
-							"platform": map[string]string{"os": osName, "architecture": arch},
-						})
-					}
-					encoded, err := json.Marshal(manifests)
-					if err != nil {
-						t.Fatal(err)
-					}
-					fmt.Fprintf(w, `{"manifests":%s}`, encoded)
-				default:
-					w.WriteHeader(http.StatusMethodNotAllowed)
-				}
-			}))
-			defer server.Close()
-
 			docker := &updatesTestDocker{
 				inspects: map[string]types.ContainerJSON{
 					"c1": testContainerInfo("c1", "web", "nginx:latest", "img-1"),
 				},
 				images: map[string]types.ImageInspect{
-					"img-1": {Os: "linux", Architecture: "amd64", RepoDigests: []string{"nginx@" + tc.localDigest}},
+					"img-1": {ID: "img-1", Os: "linux", Architecture: "amd64", RepoDigests: []string{"nginx@" + localDigest}},
+				},
+				distributions: map[string]registry.DistributionInspect{
+					"nginx:latest": testDistribution(tc.remote),
 				},
 			}
-			svc := New(docker, nil)
-			svc.registryBaseOverride = server.URL
-
-			response, err := svc.CheckContainerUpdates(context.Background(), nil, "c1", false)
+			response, err := New(docker, nil).CheckContainerUpdates(context.Background(), nil, "c1", false)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(response.Items) != 1 || response.Items[0].Status != tc.wantStatus {
 				t.Fatalf("unexpected response: %+v", response)
 			}
-			if response.Items[0].RemoteDigest != indexDigest {
-				t.Fatalf("remote digest = %q, want %q", response.Items[0].RemoteDigest, indexDigest)
+			item := response.Items[0]
+			if item.RemoteDigest != tc.remote || item.LocalDigest != localDigest {
+				t.Fatalf("digests: %+v", item)
 			}
-			if getCount.Load() != tc.wantGetCount {
-				t.Fatalf("index GET count = %d, want %d", getCount.Load(), tc.wantGetCount)
+			if tc.wantStatus == updateStatusUpToDate && (response.Summary.UpToDate != 1 || response.Summary.UpdateAvailable != 0) {
+				t.Fatalf("unexpected summary: %+v", response.Summary)
+			}
+			if tc.wantStatus == updateStatusUpdateAvailable && (response.Summary.UpdateAvailable != 1 || response.Summary.UpToDate != 0) {
+				t.Fatalf("unexpected summary: %+v", response.Summary)
+			}
+			if docker.authFor("nginx:latest") != "" {
+				t.Fatalf("unexpected auth for anonymous image lookup")
 			}
 		})
 	}
 }
 
-func TestCheckContainerUpdatesCacheRefreshAndDedup(t *testing.T) {
+func TestCheckContainerUpdatesInvalidRemoteDigestReturnsError(t *testing.T) {
+	docker := &updatesTestDocker{
+		inspects: map[string]types.ContainerJSON{
+			"c1": testContainerInfo("c1", "web", "ghcr.io/org/app:v1", "img-1"),
+		},
+		images: map[string]types.ImageInspect{
+			"img-1": {ID: "img-1", RepoDigests: []string{"ghcr.io/org/app@" + testDigest("a")}},
+		},
+		distributions: map[string]registry.DistributionInspect{
+			"ghcr.io/org/app:v1": testDistribution(""),
+		},
+	}
+	response, err := New(docker, nil).CheckContainerUpdates(context.Background(), nil, "c1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Items) != 1 || response.Items[0].Status != updateStatusError || response.Items[0].Error == "" {
+		t.Fatalf("unexpected response: %+v", response)
+	}
+	if response.Summary.Failed != 1 {
+		t.Fatalf("unexpected summary: %+v", response.Summary)
+	}
+}
+
+func TestCheckContainerUpdatesSyntheticContainerdLocalImageIsSkipped(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		image   string
+		imageID string
+		errText string
+	}{
+		{
+			name:    "denied unqualified image with synthetic digest",
+			image:   "wjx-wjx",
+			imageID: testDigest("d"),
+			errText: "Error response from daemon: denied: requested access to the resource is denied",
+		},
+		{
+			name:    "not found unqualified tagged image with synthetic digest",
+			image:   "studentinformation:1.0.0",
+			imageID: testDigest("e"),
+			errText: "Error response from daemon: manifest for studentinformation:1.0.0 not found: manifest unknown",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docker := &updatesTestDocker{
+				inspects: map[string]types.ContainerJSON{
+					"c1": testContainerInfo("c1", "app", tc.image, tc.imageID),
+				},
+				images: map[string]types.ImageInspect{
+					tc.imageID: {ID: tc.imageID, RepoDigests: []string{tc.image + "@" + tc.imageID}},
+				},
+				distributionErrs: map[string]error{
+					tc.image: errors.New(tc.errText),
+				},
+			}
+			response, err := New(docker, nil).CheckContainerUpdates(context.Background(), nil, "c1", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(response.Items) != 1 || response.Items[0].Status != updateStatusSkipped || response.Items[0].Reason != updateReasonLocalImage {
+				t.Fatalf("unexpected response: %+v", response)
+			}
+			if response.Items[0].Error != "" || response.Summary.Skipped != 1 {
+				t.Fatalf("unexpected item/summary: %+v %+v", response.Items[0], response.Summary)
+			}
+		})
+	}
+}
+
+func TestCheckContainerUpdatesSyntheticLocalDetectionDoesNotHideRealErrors(t *testing.T) {
+	officialDigest := testDigest("a")
+	for _, tc := range []struct {
+		name       string
+		image      string
+		imageID    string
+		repoDigest string
+		err        error
+		auth       bool
+	}{
+		{
+			name:       "official image denied is still an error",
+			image:      "postgres:16-alpine",
+			imageID:    testDigest("f"),
+			repoDigest: "postgres@" + officialDigest,
+			err:        errors.New("denied: requested access to the resource is denied"),
+		},
+		{
+			name:       "unqualified image network timeout is an error",
+			image:      "wjx-wjx",
+			imageID:    testDigest("d"),
+			repoDigest: "wjx-wjx@" + testDigest("d"),
+			err:        context.DeadlineExceeded,
+		},
+		{
+			name:       "unqualified image with registry credentials is an error",
+			image:      "wjx-wjx",
+			imageID:    testDigest("d"),
+			repoDigest: "wjx-wjx@" + testDigest("d"),
+			err:        errors.New("unauthorized: authentication required"),
+			auth:       true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			registrySvc := dockerservice.NewRegistryService(&updatesTestRegistryRepo{records: map[string]*filerepo.RegistryRecord{
+				"https://index.docker.io/v1/": {URL: "https://index.docker.io/v1/", Username: "user", Password: "secret-pass"},
+			}})
+			docker := &updatesTestDocker{
+				info: types.Info{RegistryConfig: &registry.ServiceConfig{}},
+				inspects: map[string]types.ContainerJSON{
+					"c1": testContainerInfo("c1", "app", tc.image, tc.imageID),
+				},
+				images: map[string]types.ImageInspect{
+					tc.imageID: {ID: tc.imageID, RepoDigests: []string{tc.repoDigest}},
+				},
+				distributionErrs: map[string]error{tc.image: tc.err},
+			}
+			var providedRegistry *dockerservice.RegistryService
+			if tc.auth {
+				providedRegistry = registrySvc
+			}
+			response, err := New(docker, nil).CheckContainerUpdates(context.Background(), providedRegistry, "c1", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(response.Items) != 1 || response.Items[0].Status != updateStatusError || response.Items[0].Error == "" {
+				t.Fatalf("unexpected response: %+v", response)
+			}
+			if strings.Contains(response.Items[0].Error, "secret-pass") {
+				t.Fatalf("error leaked secret: %q", response.Items[0].Error)
+			}
+		})
+	}
+}
+
+func TestCheckContainerUpdatesPrivateRegistryPassesEncodedAuth(t *testing.T) {
+	localDigest := testDigest("c")
+	registryRepo := &updatesTestRegistryRepo{records: map[string]*filerepo.RegistryRecord{
+		"https://ghcr.io": {URL: "https://ghcr.io", Username: "robot", Password: "s3cret-pass"},
+	}}
+	registrySvc := dockerservice.NewRegistryService(registryRepo)
+	docker := &updatesTestDocker{
+		inspects: map[string]types.ContainerJSON{
+			"c1": testContainerInfo("c1", "app", "ghcr.io/org/app:v1", "img-1"),
+		},
+		images: map[string]types.ImageInspect{
+			"img-1": {ID: "img-1", RepoDigests: []string{"ghcr.io/org/app@" + localDigest}},
+		},
+		distributions: map[string]registry.DistributionInspect{
+			"ghcr.io/org/app:v1": testDistribution(localDigest),
+		},
+	}
+	response, err := New(docker, nil).CheckContainerUpdates(context.Background(), registrySvc, "c1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Items) != 1 || response.Items[0].Status != updateStatusUpToDate {
+		t.Fatalf("unexpected response: %+v", response)
+	}
+	encoded := docker.authFor("ghcr.io/org/app:v1")
+	if encoded == "" {
+		t.Fatal("DistributionInspect was not given encoded registry auth")
+	}
+	if encoded != registrySvc.PullOptions("ghcr.io/org/app:v1").RegistryAuth {
+		t.Fatal("encoded auth did not come from RegistryService.PullOptions")
+	}
+	raw, err := base64.URLEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["username"] != "robot" || payload["password"] != "s3cret-pass" || payload["serveraddress"] != "ghcr.io" {
+		t.Fatalf("unexpected auth payload: %+v", payload)
+	}
+	stored, _ := registryRepo.LoadRegistries()
+	if stored["https://ghcr.io"].Password != "s3cret-pass" {
+		t.Fatal("auth lookup mutated stored secret")
+	}
+}
+
+func TestCheckContainerUpdatesCacheRefreshInvalidationAndDedup(t *testing.T) {
 	localDigest := testDigest("a")
 	remoteDigest := testDigest("b")
-	var headCount atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodHead {
-			t.Errorf("unexpected method %s", r.Method)
-		}
-		headCount.Add(1)
-		w.Header().Set("Docker-Content-Digest", remoteDigest)
-		w.Header().Set("Content-Type", "application/vnd.docker.distribution.manifest.v2+json")
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
 	docker := &updatesTestDocker{
 		list: []types.Container{
 			{ID: "c1", Names: []string{"/one"}, Image: "nginx:latest"},
@@ -469,219 +527,90 @@ func TestCheckContainerUpdatesCacheRefreshAndDedup(t *testing.T) {
 			"c2": testContainerInfo("c2", "two", "docker.io/library/nginx:latest", "img-1"),
 		},
 		images: map[string]types.ImageInspect{
-			"img-1": {Os: "linux", Architecture: "amd64", RepoDigests: []string{"nginx@" + localDigest}},
+			"img-1": {ID: "img-1", RepoDigests: []string{"nginx@" + localDigest}},
+		},
+		distributions: map[string]registry.DistributionInspect{
+			"nginx:latest": testDistribution(remoteDigest),
 		},
 	}
 	svc := New(docker, nil)
-	svc.registryBaseOverride = server.URL
 
 	first, err := svc.CheckContainerUpdates(context.Background(), nil, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if headCount.Load() != 1 || len(first.Items) != 2 || first.Summary.UpdateAvailable != 2 {
-		t.Fatalf("first scan: heads=%d summary=%+v items=%+v", headCount.Load(), first.Summary, first.Items)
+	if docker.distributionCall.Load() != 1 || len(first.Items) != 2 || first.Summary.UpdateAvailable != 2 {
+		t.Fatalf("first scan: calls=%d summary=%+v items=%+v", docker.distributionCall.Load(), first.Summary, first.Items)
 	}
 	for _, item := range first.Items {
 		if item.Status != "update_available" || item.RemoteDigest != remoteDigest || item.LocalDigest != localDigest {
 			t.Fatalf("first scan item: %+v", item)
 		}
-		// Different raw references share one cached remote lookup.
-		if item.ContainerID == "c1" && item.Image != "nginx:latest" {
-			t.Fatalf("unexpected image %q", item.Image)
-		}
 	}
 
 	second, err := svc.CheckContainerUpdates(context.Background(), nil, "", false)
-	if err != nil || headCount.Load() != 1 || second.Summary.UpdateAvailable != 2 {
-		t.Fatalf("cache hit: err=%v heads=%d summary=%+v", err, headCount.Load(), second.Summary)
+	if err != nil || docker.distributionCall.Load() != 1 || second.Summary.UpdateAvailable != 2 {
+		t.Fatalf("cache hit: err=%v calls=%d summary=%+v", err, docker.distributionCall.Load(), second.Summary)
 	}
 	third, err := svc.CheckContainerUpdates(context.Background(), nil, "", true)
-	if err != nil || headCount.Load() != 2 || third.Summary.UpdateAvailable != 2 {
-		t.Fatalf("refresh bypass: err=%v heads=%d summary=%+v", err, headCount.Load(), third.Summary)
+	if err != nil || docker.distributionCall.Load() != 2 || third.Summary.UpdateAvailable != 2 {
+		t.Fatalf("refresh bypass: err=%v calls=%d summary=%+v", err, docker.distributionCall.Load(), third.Summary)
 	}
 	svc.InvalidateImageUpdateCache("docker.io/library/nginx:latest")
 	fourth, err := svc.CheckContainerUpdates(context.Background(), nil, "", false)
-	if err != nil || headCount.Load() != 3 || fourth.Summary.UpdateAvailable != 2 {
-		t.Fatalf("cache invalidation: err=%v heads=%d summary=%+v", err, headCount.Load(), fourth.Summary)
+	if err != nil || docker.distributionCall.Load() != 3 || fourth.Summary.UpdateAvailable != 2 {
+		t.Fatalf("cache invalidation: err=%v calls=%d summary=%+v", err, docker.distributionCall.Load(), fourth.Summary)
 	}
 }
 
-// hostMappedTransport routes virtual test hostnames to real local listeners so
-// redirect tests can exercise cross-host behavior without using blocked loopback
-// host:port origins.
-func hostMappedTransport(routes map[string]string) *http.Transport {
-	return &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if target, ok := routes[addr]; ok {
-				addr = target
-			}
-			return (&net.Dialer{}).DialContext(ctx, network, addr)
-		},
+func TestImageUpdateCacheTTLAndMaxEntries(t *testing.T) {
+	svc := New(&updatesTestDocker{}, nil)
+	now := time.Now()
+	svc.setUpdateCache("expired", imageUpdateCacheEntry{digest: testDigest("a")}, now)
+	svc.updateCacheMu.Lock()
+	entry := svc.updateCache["expired"]
+	entry.expiresAt = now.Add(-time.Second)
+	svc.updateCache["expired"] = entry
+	svc.updateCacheMu.Unlock()
+	if _, ok := svc.getUpdateCache("expired", now); ok {
+		t.Fatal("expired cache entry was returned")
 	}
-}
 
-func TestCheckContainerUpdatesRedirectStripsAuthorization(t *testing.T) {
-	const primaryURL = "http://registry.example.test"
-	const redirectURL = "http://redirect.example.test"
-	localDigest := testDigest("a")
-	var forwardedAuth atomic.Value
-	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		forwardedAuth.Store(r.Header.Get("Authorization"))
-		w.Header().Set("Docker-Content-Digest", localDigest)
-		w.Header().Set("Content-Type", "application/vnd.docker.distribution.manifest.v2+json")
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer redirectTarget.Close()
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"token":"redirect-token"}`)
-	})
-	mux.HandleFunc("/v2/library/nginx/manifests/latest", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") == "" {
-			w.Header().Set("Www-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="registry",scope="repository:library/nginx:pull"`, primaryURL))
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		if r.Header.Get("Authorization") != "Bearer redirect-token" {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		http.Redirect(w, r, redirectURL+r.URL.Path, http.StatusFound)
-	})
-	primary := httptest.NewServer(mux)
-	defer primary.Close()
-
-	docker := &updatesTestDocker{
-		inspects: map[string]types.ContainerJSON{
-			"c1": testContainerInfo("c1", "web", "nginx:latest", "img-1"),
-		},
-		images: map[string]types.ImageInspect{
-			"img-1": {Os: "linux", Architecture: "amd64", RepoDigests: []string{"nginx@" + localDigest}},
-		},
+	for i := 0; i < imageUpdateCacheMaxEntries+25; i++ {
+		svc.setUpdateCache(fmt.Sprintf("image-%d", i), imageUpdateCacheEntry{digest: testDigest("b")}, now.Add(time.Duration(i)*time.Second))
 	}
-	svc := New(docker, nil)
-	svc.registryBaseOverride = primaryURL
-	svc.updateHTTPClient = &http.Client{Transport: hostMappedTransport(map[string]string{
-		"registry.example.test:80": primary.Listener.Addr().String(),
-		"redirect.example.test:80": redirectTarget.Listener.Addr().String(),
-	})}
-
-	response, err := svc.CheckContainerUpdates(context.Background(), nil, "c1", false)
-	if err != nil {
-		t.Fatal(err)
+	svc.updateCacheMu.Lock()
+	defer svc.updateCacheMu.Unlock()
+	if len(svc.updateCache) > imageUpdateCacheMaxEntries {
+		t.Fatalf("cache size = %d, want <= %d", len(svc.updateCache), imageUpdateCacheMaxEntries)
 	}
-	if len(response.Items) != 1 || response.Items[0].Status != "up_to_date" {
-		t.Fatalf("unexpected response: %+v", response)
-	}
-	if got := forwardedAuth.Load(); got != "" {
-		t.Fatalf("Authorization header was forwarded across hosts: %v", got)
-	}
-}
-
-func TestCheckContainerUpdatesRedirectLimitsAndSanitizedErrors(t *testing.T) {
-	t.Run("redirect to non-http scheme is rejected", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, "ftp://example.com/manifest", http.StatusFound)
-		}))
-		defer server.Close()
-		status, errorText := checkSingleOutcome(t, server.URL, "nginx:latest", nil)
-		if status != "error" || !strings.Contains(errorText, "unsupported redirect scheme") {
-			t.Fatalf("unexpected result: status=%s error=%q", status, errorText)
-		}
-	})
-
-	t.Run("too many redirects are rejected", func(t *testing.T) {
-		var hits atomic.Int32
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			hits.Add(1)
-			http.Redirect(w, r, r.URL.Path, http.StatusFound)
-		}))
-		defer server.Close()
-		status, errorText := checkSingleOutcome(t, server.URL, "nginx:latest", nil)
-		if status != "error" || !strings.Contains(errorText, "too many redirects") {
-			t.Fatalf("unexpected result: status=%s error=%q", status, errorText)
-		}
-		if hits.Load() > 5 {
-			t.Fatalf("redirect chain was not bounded: %d", hits.Load())
-		}
-	})
-
-	t.Run("token and password are never included in errors", func(t *testing.T) {
-		var server *httptest.Server
-		mux := http.NewServeMux()
-		mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusInternalServerError)
-			fmt.Fprint(w, `{"error":"bad password top-secret-password leaked-token-xyz"}`)
-		})
-		mux.HandleFunc("/v2/org/app/manifests/v1", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Www-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="registry"`, server.URL))
-			w.WriteHeader(http.StatusUnauthorized)
-		})
-		server = httptest.NewServer(mux)
-		defer server.Close()
-
-		registryRepo := &updatesTestRegistryRepo{records: map[string]*filerepo.RegistryRecord{
-			"https://registry.example.com": {URL: "https://registry.example.com", Username: "user", Password: "top-secret-password"},
-		}}
-		registrySvc := dockerservice.NewRegistryService(registryRepo)
-		status, errorText := checkSingleOutcome(t, server.URL, "registry.example.com/org/app:v1", registrySvc)
-		if status != "error" || errorText == "" {
-			t.Fatalf("unexpected result: status=%s error=%q", status, errorText)
-		}
-		if strings.Contains(errorText, "top-secret-password") || strings.Contains(errorText, "leaked-token-xyz") {
-			t.Fatalf("error leaked secret: %q", errorText)
-		}
-	})
-}
-
-func checkSingleOutcome(t *testing.T, baseURL, image string, registrySvc *dockerservice.RegistryService) (string, string) {
-	t.Helper()
-	localDigest := testDigest("a")
-	repoDigest := "nginx@" + localDigest
-	if strings.Contains(image, "registry.example.com") {
-		repoDigest = "registry.example.com/org/app@" + localDigest
-	}
-	docker := &updatesTestDocker{
-		inspects: map[string]types.ContainerJSON{
-			"c1": testContainerInfo("c1", "web", image, "img-1"),
-		},
-		images: map[string]types.ImageInspect{
-			"img-1": {Os: "linux", Architecture: "amd64", RepoDigests: []string{repoDigest}},
-		},
-	}
-	svc := New(docker, nil)
-	svc.registryBaseOverride = baseURL
-	response, err := svc.CheckContainerUpdates(context.Background(), registrySvc, "c1", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(response.Items) != 1 {
-		t.Fatalf("unexpected items: %+v", response.Items)
-	}
-	return response.Items[0].Status, response.Items[0].Error
 }
 
 func TestCheckContainerUpdatesBoundedWorkersAndScanCap(t *testing.T) {
 	t.Run("worker pool is bounded to four", func(t *testing.T) {
 		const containerCount = 8
-		digestByPath := map[string]string{}
 		list := make([]types.Container, 0, containerCount)
 		inspects := map[string]types.ContainerJSON{}
 		images := map[string]types.ImageInspect{}
+		digestsByImage := map[string]string{}
 		for i := 0; i < containerCount; i++ {
 			id := fmt.Sprintf("c%d", i)
 			imageID := fmt.Sprintf("img-%d", i)
 			repo := fmt.Sprintf("ghcr.io/org/app%d", i)
+			imageRef := repo + ":v1"
 			localDigest := fmt.Sprintf("sha256:%064x", i+1)
-			list = append(list, types.Container{ID: id, Names: []string{"/app"}, Image: repo + ":v1"})
-			inspects[id] = testContainerInfo(id, "app", repo+":v1", imageID)
-			images[imageID] = types.ImageInspect{Os: "linux", Architecture: "amd64", RepoDigests: []string{repo + "@" + localDigest}}
-			digestByPath[fmt.Sprintf("/v2/org/app%d/manifests/v1", i)] = localDigest
+			list = append(list, types.Container{ID: id, Names: []string{"/app"}, Image: imageRef})
+			inspects[id] = testContainerInfo(id, "app", imageRef, imageID)
+			images[imageID] = types.ImageInspect{ID: imageID, Os: "linux", Architecture: "amd64", RepoDigests: []string{repo + "@" + localDigest}}
+			digestsByImage[imageRef] = localDigest
 		}
 		var current, peak atomic.Int32
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		docker := &updatesTestDocker{
+			list:     list,
+			inspects: inspects,
+			images:   images,
+		}
+		docker.distributionFn = func(_ context.Context, image, _ string) (registry.DistributionInspect, error) {
 			now := current.Add(1)
 			for {
 				seen := peak.Load()
@@ -691,15 +620,9 @@ func TestCheckContainerUpdatesBoundedWorkersAndScanCap(t *testing.T) {
 			}
 			time.Sleep(25 * time.Millisecond)
 			current.Add(-1)
-			w.Header().Set("Docker-Content-Digest", digestByPath[r.URL.Path])
-			w.Header().Set("Content-Type", "application/vnd.docker.distribution.manifest.v2+json")
-			w.WriteHeader(http.StatusOK)
-		}))
-		defer server.Close()
-
-		docker := &updatesTestDocker{list: list, inspects: inspects, images: images}
+			return testDistribution(digestsByImage[image]), nil
+		}
 		svc := New(docker, nil)
-		svc.registryBaseOverride = server.URL
 		response, err := svc.CheckContainerUpdates(context.Background(), nil, "", false)
 		if err != nil {
 			t.Fatal(err)
@@ -737,6 +660,102 @@ func TestCheckContainerUpdatesBoundedWorkersAndScanCap(t *testing.T) {
 	})
 }
 
+func TestCheckContainerUpdatesTimeoutAndSanitizedErrors(t *testing.T) {
+	t.Run("per-call timeout is fifteen seconds and timeout propagates as error", func(t *testing.T) {
+		localDigest := testDigest("a")
+		var observedDeadline time.Time
+		docker := &updatesTestDocker{
+			inspects: map[string]types.ContainerJSON{
+				"c1": testContainerInfo("c1", "app", "ghcr.io/org/app:v1", "img-1"),
+			},
+			images: map[string]types.ImageInspect{
+				"img-1": {ID: "img-1", RepoDigests: []string{"ghcr.io/org/app@" + localDigest}},
+			},
+		}
+		docker.distributionFn = func(ctx context.Context, _, _ string) (registry.DistributionInspect, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				t.Fatal("DistributionInspect context had no deadline")
+			}
+			observedDeadline = deadline
+			return registry.DistributionInspect{}, context.DeadlineExceeded
+		}
+		response, err := New(docker, nil).CheckContainerUpdates(context.Background(), nil, "c1", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(response.Items) != 1 || response.Items[0].Status != updateStatusError {
+			t.Fatalf("unexpected response: %+v", response)
+		}
+		if response.Items[0].Error != "registry request timed out" {
+			t.Fatalf("unexpected error: %q", response.Items[0].Error)
+		}
+		remaining := time.Until(observedDeadline)
+		if remaining <= 14*time.Second || remaining > 15*time.Second {
+			t.Fatalf("DistributionInspect deadline remaining = %v, want ~15s", remaining)
+		}
+	})
+
+	t.Run("daemon errors are sanitized and never leak credentials", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			errText string
+			want    string
+		}{
+			{
+				name:    "denied error with token and password",
+				errText: "denied: requested access to the resource is denied token=leaked-token password=top-secret-password",
+				want:    "registry authentication failed",
+			},
+			{
+				name:    "not found error",
+				errText: "manifest unknown: manifest for ghcr.io/org/app:v1 not found",
+				want:    "registry image not found",
+			},
+			{
+				name:    "network error",
+				errText: "dial tcp 10.0.0.5:443: connect: connection refused user=secret-user pass=top-secret-password",
+				want:    "registry request failed: network error",
+			},
+			{
+				name:    "raw daemon noise",
+				errText: "Error response from daemon: unexpected internal failure stack trace token=leaked-token-xyz",
+				want:    "registry request failed",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				localDigest := testDigest("a")
+				docker := &updatesTestDocker{
+					inspects: map[string]types.ContainerJSON{
+						"c1": testContainerInfo("c1", "app", "ghcr.io/org/app:v1", "img-1"),
+					},
+					images: map[string]types.ImageInspect{
+						"img-1": {ID: "img-1", RepoDigests: []string{"ghcr.io/org/app@" + localDigest}},
+					},
+					distributionErrs: map[string]error{
+						"ghcr.io/org/app:v1": errors.New(tc.errText),
+					},
+				}
+				response, err := New(docker, nil).CheckContainerUpdates(context.Background(), nil, "c1", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(response.Items) != 1 || response.Items[0].Status != updateStatusError {
+					t.Fatalf("unexpected response: %+v", response)
+				}
+				if response.Items[0].Error != tc.want {
+					t.Fatalf("error = %q, want %q", response.Items[0].Error, tc.want)
+				}
+				for _, secret := range []string{"leaked-token", "top-secret-password", "secret-user"} {
+					if strings.Contains(response.Items[0].Error, secret) {
+						t.Fatalf("error leaked secret: %q", response.Items[0].Error)
+					}
+				}
+			})
+		}
+	})
+}
+
 func TestCheckContainerUpdatesMissingSingleContainerReturnsNotFound(t *testing.T) {
 	docker := &updatesTestDocker{}
 	_, err := New(docker, nil).CheckContainerUpdates(context.Background(), nil, "missing", false)
@@ -745,366 +764,421 @@ func TestCheckContainerUpdatesMissingSingleContainerReturnsNotFound(t *testing.T
 	}
 }
 
-type updatesRecordingTransport struct {
-	base      http.RoundTripper
-	mu        sync.Mutex
-	hosts     []string
-	authHosts []string
+type updatesTestNetError struct {
+	message   string
+	timeout   bool
+	temporary bool
 }
 
-func (t *updatesRecordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	t.mu.Lock()
-	t.hosts = append(t.hosts, req.URL.Host)
-	if req.Header.Get("Authorization") != "" {
-		t.authHosts = append(t.authHosts, req.URL.Host)
-	}
-	t.mu.Unlock()
-	return t.base.RoundTrip(req)
-}
+func (e updatesTestNetError) Error() string   { return e.message }
+func (e updatesTestNetError) Timeout() bool   { return e.timeout }
+func (e updatesTestNetError) Temporary() bool { return e.temporary }
 
-func TestCheckContainerUpdatesRejectsUntrustedHTTPSRealmWithoutCredentials(t *testing.T) {
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Www-Authenticate", `Bearer realm="https://evil.example.com/token",service="registry"`)
-		w.WriteHeader(http.StatusUnauthorized)
-		_ = server
-	}))
-	defer server.Close()
-
-	docker := &updatesTestDocker{
-		inspects: map[string]types.ContainerJSON{
-			"c1": testContainerInfo("c1", "app", "registry.example.com/org/app:v1", "img-1"),
-		},
-		images: map[string]types.ImageInspect{
-			"img-1": {Os: "linux", Architecture: "amd64", RepoDigests: []string{"registry.example.com/org/app@" + testDigest("a")}},
-		},
-	}
-	registryRepo := &updatesTestRegistryRepo{records: map[string]*filerepo.RegistryRecord{
-		"https://registry.example.com": {URL: "https://registry.example.com", Username: "user", Password: "secret-pass"},
-	}}
-	registrySvc := dockerservice.NewRegistryService(registryRepo)
-	recorder := &updatesRecordingTransport{base: http.DefaultTransport}
-	svc := New(docker, nil)
-	svc.registryBaseOverride = server.URL
-	svc.updateHTTPClient = &http.Client{Transport: recorder}
-
-	response, err := svc.CheckContainerUpdates(context.Background(), registrySvc, "c1", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(response.Items) != 1 || response.Items[0].Status != updateStatusError {
-		t.Fatalf("unexpected response: %+v", response)
-	}
-	if !strings.Contains(response.Items[0].Error, "not trusted") {
-		t.Fatalf("unexpected error: %q", response.Items[0].Error)
-	}
-	recorder.mu.Lock()
-	defer recorder.mu.Unlock()
-	for _, host := range recorder.hosts {
-		if strings.Contains(host, "evil.example.com") {
-			t.Fatalf("request sent to untrusted realm host %q", host)
-		}
-	}
-	if len(recorder.authHosts) != 0 {
-		t.Fatalf("credentials were sent to %v", recorder.authHosts)
-	}
-}
-
-func TestCheckContainerUpdatesRejectsLoopbackHTTPRealmFromRemoteRegistry(t *testing.T) {
-	var tokenHits atomic.Int32
-	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tokenHits.Add(1)
-		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, `{"token":"leaked-token"}`)
-	}))
-	defer tokenServer.Close()
-
-	var registryServer *httptest.Server
-	registryServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Www-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="registry"`, tokenServer.URL))
-		w.WriteHeader(http.StatusUnauthorized)
-		_ = registryServer
-	}))
-	defer registryServer.Close()
-
-	docker := &updatesTestDocker{
-		inspects: map[string]types.ContainerJSON{
-			"c1": testContainerInfo("c1", "app", "ghcr.io/org/app:v1", "img-1"),
-		},
-		images: map[string]types.ImageInspect{
-			"img-1": {Os: "linux", Architecture: "amd64", RepoDigests: []string{"ghcr.io/org/app@" + testDigest("a")}},
-		},
-	}
-	recorder := &updatesRecordingTransport{base: http.DefaultTransport}
-	svc := New(docker, nil)
-	svc.registryBaseOverride = registryServer.URL
-	svc.updateHTTPClient = &http.Client{Transport: recorder}
-
-	response, err := svc.CheckContainerUpdates(context.Background(), nil, "c1", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(response.Items) != 1 || response.Items[0].Status != updateStatusError {
-		t.Fatalf("unexpected response: %+v", response)
-	}
-	if tokenHits.Load() != 0 {
-		t.Fatalf("loopback realm received %d requests", tokenHits.Load())
-	}
-	if _, err := svc.validateTrustedRealmURL("ghcr.io", tokenServer.URL+"/token", false, false); err == nil {
-		t.Fatal("remote registry accepted loopback HTTP realm")
-	}
-	recorder.mu.Lock()
-	defer recorder.mu.Unlock()
-	if len(recorder.authHosts) != 0 {
-		t.Fatalf("credentials were sent to %v", recorder.authHosts)
-	}
-}
-
-func TestCheckContainerUpdatesRejectsRedirectSchemeDowngrade(t *testing.T) {
-	var targetHits atomic.Int32
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		targetHits.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer target.Close()
-
-	primary := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
-	}))
-	defer primary.Close()
-
-	docker := &updatesTestDocker{
-		inspects: map[string]types.ContainerJSON{
-			"c1": testContainerInfo("c1", "web", "nginx:latest", "img-1"),
-		},
-		images: map[string]types.ImageInspect{
-			"img-1": {Os: "linux", Architecture: "amd64", RepoDigests: []string{"nginx@" + testDigest("a")}},
-		},
-	}
-	svc := New(docker, nil)
-	svc.registryBaseOverride = primary.URL
-	svc.updateHTTPClient = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
-
-	response, err := svc.CheckContainerUpdates(context.Background(), nil, "c1", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(response.Items) != 1 || response.Items[0].Status != updateStatusError || !strings.Contains(response.Items[0].Error, "redirect") {
-		t.Fatalf("unexpected response: %+v", response)
-	}
-	if targetHits.Load() != 0 {
-		t.Fatalf("downgraded redirect target received %d requests", targetHits.Load())
-	}
-
-	svc.registryBaseOverride = ""
-	client := svc.newRegistryHTTPClient("ghcr.io", false)
-	from, _ := http.NewRequest(http.MethodGet, "https://ghcr.io/v2/", nil)
-	to, _ := http.NewRequest(http.MethodGet, "https://127.0.0.1/token", nil)
-	if err := client.CheckRedirect(to, []*http.Request{from}); err == nil || !strings.Contains(err.Error(), "internal address") {
-		t.Fatalf("loopback redirect not rejected: %v", err)
-	}
-}
-
-func TestCheckContainerUpdatesRejectsRedirectToInternalIP(t *testing.T) {
-	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data", http.StatusFound)
-	}))
-	defer primary.Close()
-
-	docker := &updatesTestDocker{
-		inspects: map[string]types.ContainerJSON{
-			"c1": testContainerInfo("c1", "app", "ghcr.io/org/app:v1", "img-1"),
-		},
-		images: map[string]types.ImageInspect{
-			"img-1": {Os: "linux", Architecture: "amd64", RepoDigests: []string{"ghcr.io/org/app@" + testDigest("a")}},
-		},
-	}
-	svc := New(docker, nil)
-	svc.registryBaseOverride = primary.URL
-
-	response, err := svc.CheckContainerUpdates(context.Background(), nil, "c1", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(response.Items) != 1 || response.Items[0].Status != updateStatusError || !strings.Contains(response.Items[0].Error, "redirect") {
-		t.Fatalf("unexpected response: %+v", response)
-	}
-}
-
-func TestRegistryValidationTrustedHostsAndPrivateRealmRejection(t *testing.T) {
-	svc := New(&updatesTestDocker{}, nil)
-	cases := []struct {
-		registryHost string
-		realm        string
-		wantErr      bool
+func TestIsNetworkOrTimeoutErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
 	}{
-		{"registry.example.com", "https://evil.example.com/token", true},
-		{"registry.example.com", "https://169.254.169.254/token", true},
-		{"registry.example.com", "https://registry.example.com/token", false},
-		{"registry.example.com", "https://registry.example.com:5000/token", true},
-		{"registry.example.com:443", "https://registry.example.com/token", false},
-		{"registry.example.com:5000", "https://registry.example.com/token", true},
-		{"registry.example.com:5000", "https://registry.example.com:8443/token", true},
-		{"registry.example.com:5000", "https://registry.example.com:5000/token", false},
-		{"registry-1.docker.io", "https://auth.docker.io/token", false},
-		{"registry.gitlab.com", "https://gitlab.com/token", false},
-		{"ghcr.io", "https://evil.example.com/token", true},
-		{"ghcr.io", "https://user:pass@ghcr.io/token", true},
-	}
-	for _, tc := range cases {
-		if _, err := svc.validateTrustedRealmURL(tc.registryHost, tc.realm, false, false); (err != nil) != tc.wantErr {
-			t.Fatalf("%s -> %s: err = %v, wantErr %v", tc.registryHost, tc.realm, err, tc.wantErr)
-		}
-	}
-	if !HasMatchingRepoDigest([]string{"docker.io/library/nginx@" + testDigest("a")}, "nginx:latest") {
-		t.Fatal("normalized Docker Hub repo digest did not match")
-	}
-	if HasMatchingRepoDigest([]string{"ghcr.io/other/app@" + testDigest("a")}, "ghcr.io/org/app:v1") {
-		t.Fatal("mismatched repository digest matched")
+		{"nil", nil, false},
+		{"context canceled", context.Canceled, false},
+		{"wrapped context canceled", fmt.Errorf("lookup: %w", context.Canceled), false},
+		{"context deadline exceeded", context.DeadlineExceeded, true},
+		{"wrapped deadline exceeded", fmt.Errorf("lookup: %w", context.DeadlineExceeded), true},
+		{"net error timeout", updatesTestNetError{message: "network op failed", timeout: true}, true},
+		{"net error temporary", updatesTestNetError{message: "network op failed", temporary: true}, true},
+		{"plain net error", updatesTestNetError{message: "network op failed"}, false},
+		{"dial tcp timeout", errors.New("dial tcp 10.0.0.5:443: i/o timeout"), true},
+		{"proxy connect eof", errors.New("Get https://registry-1.docker.io/v2/: proxyconnect tcp: EOF"), true},
+		{"tls handshake failure", errors.New("remote error: tls: tls handshake failure"), true},
+		{"network unreachable", errors.New("connect: network is unreachable"), true},
+		{"connection reset", errors.New("read tcp: connection reset by peer"), true},
+		{"no such host", errors.New("dial tcp: lookup registry-1.docker.io: no such host"), true},
+		{"connection refused", errors.New("dial tcp 10.0.0.5:443: connect: connection refused"), true},
+		{"denied even with timeout token", errors.New("denied: requested access timeout"), false},
+		{"unauthorized", errors.New("unauthorized: authentication required"), false},
+		{"not found", errors.New("manifest for postgres:16-alpine not found"), false},
+		{"manifest unknown", errors.New("manifest unknown"), false},
+		{"name unknown", errors.New("name unknown"), false},
+		{"unrelated error", errors.New("unexpected internal failure"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isNetworkOrTimeoutError(tc.err); got != tc.want {
+				t.Fatalf("isNetworkOrTimeoutError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
 	}
 }
 
-func TestCheckContainerUpdatesMultiHopRedirectNeverRestoresAuthorization(t *testing.T) {
+func TestCheckContainerUpdatesFallsBackToDockerHubMirrorForPublicImage(t *testing.T) {
 	localDigest := testDigest("a")
-	const primaryURL = "http://primary.example.test"
-	const secondaryURL = "http://secondary.example.test"
-	var finalAuth atomic.Value
-	var secondaryAuth atomic.Value
-	secondaryMux := http.NewServeMux()
-	secondaryMux.HandleFunc("/v2/library/nginx/manifests/latest", func(w http.ResponseWriter, r *http.Request) {
-		secondaryAuth.Store(r.Header.Get("Authorization"))
-		if r.URL.Query().Get("step") == "2" {
-			http.Redirect(w, r, primaryURL+"/v2/library/nginx/manifests/latest?back=1", http.StatusFound)
-			return
+	remoteDigest := testDigest("b")
+	mirrorRef := "docker.1ms.run/library/postgres:16-alpine"
+	var mirrorHadDeadline bool
+	docker := &updatesTestDocker{
+		inspects: map[string]types.ContainerJSON{
+			"c1": testContainerInfo("c1", "db", "postgres:16-alpine", "img-1"),
+		},
+		images: map[string]types.ImageInspect{
+			"img-1": {ID: "img-1", RepoDigests: []string{"postgres@" + localDigest}},
+		},
+	}
+	docker.distributionFn = func(ctx context.Context, image, _ string) (registry.DistributionInspect, error) {
+		if image == "postgres:16-alpine" {
+			return registry.DistributionInspect{}, context.DeadlineExceeded
 		}
-		http.Redirect(w, r, secondaryURL+"/v2/library/nginx/manifests/latest?step=2", http.StatusFound)
-	})
-	primaryMux := http.NewServeMux()
-	primaryMux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"token":"hop-token"}`)
-	})
-	primaryMux.HandleFunc("/v2/library/nginx/manifests/latest", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("back") == "1" {
-			finalAuth.Store(r.Header.Get("Authorization"))
-			w.Header().Set("Docker-Content-Digest", localDigest)
-			w.Header().Set("Content-Type", "application/vnd.docker.distribution.manifest.v2+json")
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		if r.Header.Get("Authorization") == "" {
-			w.Header().Set("Www-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="registry",scope="repository:library/nginx:pull"`, primaryURL))
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		if r.Header.Get("Authorization") != "Bearer hop-token" {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		http.Redirect(w, r, secondaryURL+r.URL.Path, http.StatusFound)
-	})
-	primary := httptest.NewServer(primaryMux)
-	defer primary.Close()
-	secondary := httptest.NewServer(secondaryMux)
-	defer secondary.Close()
+		_, mirrorHadDeadline = ctx.Deadline()
+		return testDistribution(remoteDigest), nil
+	}
+	response, err := New(docker, nil).CheckContainerUpdates(context.Background(), nil, "c1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Items) != 1 || response.Items[0].Status != updateStatusUpdateAvailable || response.Items[0].RemoteDigest != remoteDigest {
+		t.Fatalf("unexpected response: %+v", response)
+	}
+	if docker.distributionCall.Load() != 2 {
+		t.Fatalf("DistributionInspect calls = %d, want 2", docker.distributionCall.Load())
+	}
+	docker.distributionMu.Lock()
+	seen := append([]string(nil), docker.distributionSeen...)
+	docker.distributionMu.Unlock()
+	if len(seen) != 2 || seen[0] != "postgres:16-alpine" || seen[1] != mirrorRef {
+		t.Fatalf("DistributionInspect calls = %v, want [postgres:16-alpine %s]", seen, mirrorRef)
+	}
+	if auth := docker.authFor(mirrorRef); auth != "" {
+		t.Fatalf("mirror received auth %q, want empty", auth)
+	}
+	if !mirrorHadDeadline {
+		t.Fatal("mirror DistributionInspect context had no deadline")
+	}
+}
 
+func TestCheckContainerUpdatesMirrorFailureKeepsOriginalNetworkError(t *testing.T) {
+	localDigest := testDigest("a")
+	docker := &updatesTestDocker{
+		inspects: map[string]types.ContainerJSON{
+			"c1": testContainerInfo("c1", "db", "postgres:16-alpine", "img-1"),
+		},
+		images: map[string]types.ImageInspect{
+			"img-1": {ID: "img-1", RepoDigests: []string{"postgres@" + localDigest}},
+		},
+	}
+	docker.distributionFn = func(_ context.Context, image, _ string) (registry.DistributionInspect, error) {
+		if image == "postgres:16-alpine" {
+			return registry.DistributionInspect{}, context.DeadlineExceeded
+		}
+		return registry.DistributionInspect{}, errors.New("no such host")
+	}
+	response, err := New(docker, nil).CheckContainerUpdates(context.Background(), nil, "c1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Items) != 1 || response.Items[0].Status != updateStatusError {
+		t.Fatalf("unexpected response: %+v", response)
+	}
+	if response.Items[0].Error != "registry request timed out" {
+		t.Fatalf("error = %q, want registry request timed out", response.Items[0].Error)
+	}
+	if docker.distributionCall.Load() != 2 {
+		t.Fatalf("DistributionInspect calls = %d, want 2", docker.distributionCall.Load())
+	}
+}
+
+func TestCheckContainerUpdatesDockerHubWithCredentialsNeverFallsBackToMirror(t *testing.T) {
+	localDigest := testDigest("a")
+	registrySvc := dockerservice.NewRegistryService(&updatesTestRegistryRepo{records: map[string]*filerepo.RegistryRecord{
+		"https://index.docker.io/v1/": {URL: "https://index.docker.io/v1/", Username: "user", Password: "secret-pass"},
+	}})
+	docker := &updatesTestDocker{
+		info: types.Info{RegistryConfig: &registry.ServiceConfig{}},
+		inspects: map[string]types.ContainerJSON{
+			"c1": testContainerInfo("c1", "db", "postgres:16-alpine", "img-1"),
+		},
+		images: map[string]types.ImageInspect{
+			"img-1": {ID: "img-1", RepoDigests: []string{"postgres@" + localDigest}},
+		},
+		distributionErrs: map[string]error{
+			"postgres:16-alpine": context.DeadlineExceeded,
+		},
+	}
+	response, err := New(docker, nil).CheckContainerUpdates(context.Background(), registrySvc, "c1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Items) != 1 || response.Items[0].Status != updateStatusError {
+		t.Fatalf("unexpected response: %+v", response)
+	}
+	if docker.distributionCall.Load() != 1 {
+		t.Fatalf("DistributionInspect calls = %d, want 1", docker.distributionCall.Load())
+	}
+	docker.distributionMu.Lock()
+	seen := append([]string(nil), docker.distributionSeen...)
+	docker.distributionMu.Unlock()
+	for _, image := range seen {
+		if strings.HasPrefix(image, defaultDockerHubMirror+"/") {
+			t.Fatalf("credentialed Docker Hub lookup fell back to mirror: %v", seen)
+		}
+	}
+	if docker.authFor("postgres:16-alpine") == "" {
+		t.Fatal("DistributionInspect did not receive saved Docker Hub credentials")
+	}
+}
+
+func TestCheckContainerUpdatesAuthOrNotFoundErrorsNeverFallBackToMirror(t *testing.T) {
+	localDigest := testDigest("a")
+	for _, tc := range []struct {
+		name    string
+		errText string
+	}{
+		{"denied", "denied: requested access to the resource is denied"},
+		{"manifest unknown", "manifest unknown: manifest for postgres:16-alpine not found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docker := &updatesTestDocker{
+				inspects: map[string]types.ContainerJSON{
+					"c1": testContainerInfo("c1", "db", "postgres:16-alpine", "img-1"),
+				},
+				images: map[string]types.ImageInspect{
+					"img-1": {ID: "img-1", RepoDigests: []string{"postgres@" + localDigest}},
+				},
+				distributionErrs: map[string]error{
+					"postgres:16-alpine": errors.New(tc.errText),
+				},
+			}
+			response, err := New(docker, nil).CheckContainerUpdates(context.Background(), nil, "c1", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(response.Items) != 1 || response.Items[0].Status != updateStatusError {
+				t.Fatalf("unexpected response: %+v", response)
+			}
+			if docker.distributionCall.Load() != 1 {
+				t.Fatalf("DistributionInspect calls = %d, want 1", docker.distributionCall.Load())
+			}
+		})
+	}
+}
+
+func TestCheckContainerUpdatesDockerHubMirrorsNeverReceiveCredentials(t *testing.T) {
+	localDigest := testDigest("a")
+	registrySvc := dockerservice.NewRegistryService(&updatesTestRegistryRepo{records: map[string]*filerepo.RegistryRecord{
+		"https://index.docker.io/v1/": {URL: "https://index.docker.io/v1/", Username: "user", Password: "secret-pass"},
+	}})
+	docker := &updatesTestDocker{
+		info: types.Info{RegistryConfig: &registry.ServiceConfig{Mirrors: []string{"https://mirror.example.com"}}},
+		inspects: map[string]types.ContainerJSON{
+			"c1": testContainerInfo("c1", "db", "postgres:16-alpine", "img-1"),
+		},
+		images: map[string]types.ImageInspect{
+			"img-1": {ID: "img-1", Os: "linux", Architecture: "amd64", RepoDigests: []string{"postgres@" + localDigest}},
+		},
+		distributions: map[string]registry.DistributionInspect{
+			"postgres:16-alpine": testDistribution(localDigest),
+		},
+	}
+	response, err := New(docker, nil).CheckContainerUpdates(context.Background(), registrySvc, "c1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Items) != 1 || response.Items[0].Status != updateStatusUpToDate {
+		t.Fatalf("unexpected response: %+v", response)
+	}
+	if auth := docker.authFor("postgres:16-alpine"); auth != "" {
+		t.Fatalf("DistributionInspect received credentials despite configured mirrors: %q", auth)
+	}
+}
+
+func TestCheckContainerUpdatesDockerHubInfoErrorFailsClosed(t *testing.T) {
+	localDigest := testDigest("a")
+	registrySvc := dockerservice.NewRegistryService(&updatesTestRegistryRepo{records: map[string]*filerepo.RegistryRecord{
+		"https://index.docker.io/v1/": {URL: "https://index.docker.io/v1/", Username: "user", Password: "secret-pass"},
+	}})
+	docker := &updatesTestDocker{
+		infoErr: errors.New("daemon info failed"),
+		inspects: map[string]types.ContainerJSON{
+			"c1": testContainerInfo("c1", "db", "postgres:16-alpine", "img-1"),
+		},
+		images: map[string]types.ImageInspect{
+			"img-1": {ID: "img-1", Os: "linux", Architecture: "amd64", RepoDigests: []string{"postgres@" + localDigest}},
+		},
+		distributionErrs: map[string]error{
+			"postgres:16-alpine": errors.New("denied: requested access to the resource is denied"),
+		},
+	}
+	response, err := New(docker, nil).CheckContainerUpdates(context.Background(), registrySvc, "c1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Items) != 1 || response.Items[0].Status != updateStatusError {
+		t.Fatalf("unexpected response: %+v", response)
+	}
+	if response.Items[0].Error != errDockerHubCredentialMirrorIsolation.Error() {
+		t.Fatalf("error = %q, want %q", response.Items[0].Error, errDockerHubCredentialMirrorIsolation.Error())
+	}
+	if auth := docker.authFor("postgres:16-alpine"); auth != "" {
+		t.Fatalf("DistributionInspect received credentials when daemon info failed: %q", auth)
+	}
+	if docker.distributionCall.Load() != 1 {
+		t.Fatalf("DistributionInspect calls = %d, want 1", docker.distributionCall.Load())
+	}
+}
+
+func TestCheckContainerUpdatesNilRegistryConfigFailsClosed(t *testing.T) {
+	localDigest := testDigest("a")
+	registrySvc := dockerservice.NewRegistryService(&updatesTestRegistryRepo{records: map[string]*filerepo.RegistryRecord{
+		"https://index.docker.io/v1/": {URL: "https://index.docker.io/v1/", Username: "user", Password: "secret-pass"},
+	}})
+	docker := &updatesTestDocker{
+		info: types.Info{RegistryConfig: nil},
+		inspects: map[string]types.ContainerJSON{
+			"c1": testContainerInfo("c1", "db", "postgres:16-alpine", "img-1"),
+		},
+		images: map[string]types.ImageInspect{
+			"img-1": {ID: "img-1", Os: "linux", Architecture: "amd64", RepoDigests: []string{"postgres@" + localDigest}},
+		},
+		distributionErrs: map[string]error{
+			"postgres:16-alpine": errors.New("denied: requested access to the resource is denied"),
+		},
+	}
+	response, err := New(docker, nil).CheckContainerUpdates(context.Background(), registrySvc, "c1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Items) != 1 || response.Items[0].Status != updateStatusError {
+		t.Fatalf("unexpected response: %+v", response)
+	}
+	if response.Items[0].Error != errDockerHubCredentialMirrorIsolation.Error() {
+		t.Fatalf("error = %q, want %q", response.Items[0].Error, errDockerHubCredentialMirrorIsolation.Error())
+	}
+	if auth := docker.authFor("postgres:16-alpine"); auth != "" {
+		t.Fatalf("DistributionInspect received credentials when registry config was nil: %q", auth)
+	}
+	if docker.distributionCall.Load() != 1 {
+		t.Fatalf("DistributionInspect calls = %d, want 1", docker.distributionCall.Load())
+	}
+}
+
+func TestCheckContainerUpdatesUserRepositoryNeverFallsBackToMirror(t *testing.T) {
+	localDigest := testDigest("a")
+	docker := &updatesTestDocker{
+		inspects: map[string]types.ContainerJSON{
+			"c1": testContainerInfo("c1", "app", "myorg/private-app:v1", "img-1"),
+		},
+		images: map[string]types.ImageInspect{
+			"img-1": {ID: "img-1", Os: "linux", Architecture: "amd64", RepoDigests: []string{"myorg/private-app@" + localDigest}},
+		},
+		distributionErrs: map[string]error{
+			"myorg/private-app:v1": context.DeadlineExceeded,
+		},
+	}
+	response, err := New(docker, nil).CheckContainerUpdates(context.Background(), nil, "c1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Items) != 1 || response.Items[0].Status != updateStatusError {
+		t.Fatalf("unexpected response: %+v", response)
+	}
+	if docker.distributionCall.Load() != 1 {
+		t.Fatalf("DistributionInspect calls = %d, want 1", docker.distributionCall.Load())
+	}
+	docker.distributionMu.Lock()
+	seen := append([]string(nil), docker.distributionSeen...)
+	docker.distributionMu.Unlock()
+	for _, image := range seen {
+		if strings.HasPrefix(image, defaultDockerHubMirror+"/") {
+			t.Fatalf("user repository lookup fell back to mirror: %v", seen)
+		}
+	}
+}
+
+func TestCheckContainerUpdatesMultiArchIndexPreventsFalsePositive(t *testing.T) {
+	localDigest := testDigest("a")
+	indexDigest := testDigest("b")
+	armDigest := testDigest("c")
+	dist := testDistribution(indexDigest)
+	dist.Platforms = []ocispec.Platform{
+		{OS: "linux", Architecture: "amd64"},
+		{OS: "linux", Architecture: "arm64"},
+	}
 	docker := &updatesTestDocker{
 		inspects: map[string]types.ContainerJSON{
 			"c1": testContainerInfo("c1", "web", "nginx:latest", "img-1"),
 		},
 		images: map[string]types.ImageInspect{
-			"img-1": {Os: "linux", Architecture: "amd64", RepoDigests: []string{"nginx@" + localDigest}},
+			"img-1": {ID: "img-1", Os: "linux", Architecture: "amd64", RepoDigests: []string{"nginx@" + localDigest}},
+		},
+		distributions: map[string]registry.DistributionInspect{
+			"nginx:latest": dist,
 		},
 	}
 	svc := New(docker, nil)
-	svc.registryBaseOverride = primaryURL
-	svc.updateHTTPClient = &http.Client{Transport: hostMappedTransport(map[string]string{
-		"primary.example.test:80":   primary.Listener.Addr().String(),
-		"secondary.example.test:80": secondary.Listener.Addr().String(),
-	})}
-
+	var resolvedCalls atomic.Int32
+	svc.platformDigestResolver = func(_ context.Context, ref registryImageRef, remoteDigest, localOS, localArch, encodedAuth string) (string, error) {
+		resolvedCalls.Add(1)
+		if ref.host != "registry-1.docker.io" || ref.repository != "library/nginx" {
+			t.Fatalf("unexpected ref: %+v", ref)
+		}
+		if remoteDigest != indexDigest || localOS != "linux" || localArch != "amd64" || encodedAuth != "" {
+			t.Fatalf("unexpected resolver args: remote=%s os=%s arch=%s auth=%q", remoteDigest, localOS, localArch, encodedAuth)
+		}
+		return localDigest, nil
+	}
 	response, err := svc.CheckContainerUpdates(context.Background(), nil, "c1", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Items) != 1 || response.Items[0].Status != "up_to_date" {
+	if len(response.Items) != 1 || response.Items[0].Status != updateStatusUpToDate {
 		t.Fatalf("unexpected response: %+v", response)
 	}
-	if got := secondaryAuth.Load(); got != "" {
-		t.Fatalf("Authorization was forwarded to secondary hop: %v", got)
+	item := response.Items[0]
+	if item.RemoteDigest != indexDigest || item.LocalDigest != localDigest {
+		t.Fatalf("unexpected digests: %+v", item)
 	}
-	if got := finalAuth.Load(); got != "" {
-		t.Fatalf("Authorization was restored on hop back to primary: %v", got)
+	if resolvedCalls.Load() != 1 {
+		t.Fatalf("platform resolver calls = %d, want 1", resolvedCalls.Load())
 	}
-
-	client := svc.newRegistryHTTPClient("ghcr.io", false)
-	fromA, _ := http.NewRequest(http.MethodGet, "https://a.example.com/v2/", nil)
-	fromB, _ := http.NewRequest(http.MethodGet, "https://b.example.com/v2/", nil)
-	backToA, _ := http.NewRequest(http.MethodGet, "https://a.example.com/v2/library/app/manifests/latest", nil)
-	backToA.Header.Set("Authorization", "Bearer secret")
-	backToA.Header.Set("Cookie", "session=secret")
-	backToA.Header.Set("Proxy-Authorization", "Basic secret")
-	if err := client.CheckRedirect(backToA, []*http.Request{fromA, fromB}); err != nil {
+	if response.Summary.UpToDate != 1 || response.Summary.UpdateAvailable != 0 {
+		t.Fatalf("unexpected summary: %+v", response.Summary)
+	}
+	// Cached platform digests must keep the next scan up to date without another lookup.
+	second, err := svc.CheckContainerUpdates(context.Background(), nil, "c1", false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, header := range []string{"Authorization", "Cookie", "Proxy-Authorization"} {
-		if backToA.Header.Get(header) != "" {
-			t.Fatalf("%s was kept across multi-hop redirect: %q", header, backToA.Header.Get(header))
-		}
+	if len(second.Items) != 1 || second.Items[0].Status != updateStatusUpToDate {
+		t.Fatalf("unexpected cached response: %+v", second)
 	}
+	if docker.distributionCall.Load() != 1 || resolvedCalls.Load() != 1 {
+		t.Fatalf("cache miss: distribution=%d resolver=%d", docker.distributionCall.Load(), resolvedCalls.Load())
+	}
+	_ = armDigest
 }
 
-func TestValidateDialAddressRejectsInternalResolvedIPs(t *testing.T) {
-	const publicIP = "93.184.216.34"
-	lookupReturning := func(ip string) func(context.Context, string) ([]net.IPAddr, error) {
-		return func(context.Context, string) ([]net.IPAddr, error) {
-			return []net.IPAddr{{IP: net.ParseIP(ip)}}, nil
-		}
+func TestCheckContainerUpdatesNonDockerHubImagesNeverFallBackToMirror(t *testing.T) {
+	localDigest := testDigest("a")
+	docker := &updatesTestDocker{
+		inspects: map[string]types.ContainerJSON{
+			"c1": testContainerInfo("c1", "app", "ghcr.io/org/app:v1", "img-1"),
+		},
+		images: map[string]types.ImageInspect{
+			"img-1": {ID: "img-1", RepoDigests: []string{"ghcr.io/org/app@" + localDigest}},
+		},
+		distributionErrs: map[string]error{
+			"ghcr.io/org/app:v1": context.DeadlineExceeded,
+		},
 	}
-	for _, internal := range []string{"127.0.0.1", "169.254.169.254", "10.0.0.5", "172.16.0.1", "192.168.1.5", "0.0.0.0", "224.0.0.1"} {
-		if _, err := validateDialAddress(context.Background(), lookupReturning(internal), "registry.example.com:443", "ghcr.io"); err == nil {
-			t.Fatalf("resolved internal IP %s was accepted for unrelated host", internal)
-		}
+	response, err := New(docker, nil).CheckContainerUpdates(context.Background(), nil, "c1", false)
+	if err != nil {
+		t.Fatal(err)
 	}
-	dialAddr, err := validateDialAddress(context.Background(), lookupReturning(publicIP), "registry.example.com:443", "ghcr.io")
-	if err != nil || dialAddr != publicIP+":443" {
-		t.Fatalf("public dial address = %q err=%v", dialAddr, err)
+	if len(response.Items) != 1 || response.Items[0].Status != updateStatusError {
+		t.Fatalf("unexpected response: %+v", response)
 	}
-	dialAddr, err = validateDialAddress(context.Background(), lookupReturning("10.0.0.5"), "10.0.0.5:5000", "10.0.0.5:5000")
-	if err != nil || dialAddr != "10.0.0.5:5000" {
-		t.Fatalf("explicit private registry dial address = %q err=%v", dialAddr, err)
+	if docker.distributionCall.Load() != 1 {
+		t.Fatalf("DistributionInspect calls = %d, want 1", docker.distributionCall.Load())
 	}
-	dialAddr, err = validateDialAddress(context.Background(), lookupReturning("127.0.0.1"), "localhost:5000", "localhost:5000")
-	if err != nil || dialAddr != "127.0.0.1:5000" {
-		t.Fatalf("explicit localhost registry dial address = %q err=%v", dialAddr, err)
-	}
-	if _, err := validateDialAddress(context.Background(), lookupReturning("10.0.0.5"), "10.0.0.5:8080", "10.0.0.5:5000"); err == nil {
-		t.Fatal("private registry dial to different port on allowed host was accepted")
-	}
-}
-
-func TestGuardedRegistryTransportDisablesProxy(t *testing.T) {
-	svc := New(&updatesTestDocker{}, nil)
-	client := svc.newRegistryHTTPClient("ghcr.io", false)
-	transport, ok := client.Transport.(*http.Transport)
-	if !ok {
-		t.Fatalf("expected guarded *http.Transport, got %T", client.Transport)
-	}
-	if transport.Proxy != nil {
-		t.Fatal("guarded registry transport kept proxy routing")
-	}
-}
-
-func TestRegistryRedirectToDifferentPortOnInternalHostRejected(t *testing.T) {
-	svc := New(&updatesTestDocker{}, nil)
-	svc.registryBaseOverride = ""
-	client := svc.newRegistryHTTPClient("127.0.0.1:5000", true)
-	from, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:5000/v2/org/app/manifests/latest", nil)
-	to, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/v2/org/app/manifests/latest", nil)
-	if err := client.CheckRedirect(to, []*http.Request{from}); err == nil || !strings.Contains(err.Error(), "internal address") {
-		t.Fatalf("internal host redirect to different port not rejected: %v", err)
-	}
-	samePort, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:5000/token", nil)
-	if err := client.CheckRedirect(samePort, []*http.Request{from}); err != nil {
-		t.Fatalf("internal host redirect to same port rejected: %v", err)
+	if response.Items[0].Error != "registry request timed out" {
+		t.Fatalf("error = %q, want registry request timed out", response.Items[0].Error)
 	}
 }

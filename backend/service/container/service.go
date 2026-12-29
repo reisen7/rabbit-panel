@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -32,8 +31,11 @@ type Service struct {
 	topCache                    topStatsCache
 	updateCacheMu               sync.Mutex
 	updateCache                 map[string]imageUpdateCacheEntry
-	updateHTTPClient            *http.Client
-	registryBaseOverride        string
+	platformDigestResolver      func(context.Context, registryImageRef, string, string, string, string) (string, error)
+	dockerHubMirrorMu           sync.Mutex
+	dockerHubMirrorCheckedAt    time.Time
+	dockerHubMirrorHasMirrors   bool
+	dockerHubMirrorInfoErr      error
 }
 
 // New 创建容器服务

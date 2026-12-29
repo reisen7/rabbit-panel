@@ -2,6 +2,7 @@ package container
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/registry"
 
 	model "rabbit-panel/model/container"
 	dockerservice "rabbit-panel/service/docker"
@@ -32,18 +34,25 @@ const (
 	updateReasonPinnedDigest = "pinned_digest"
 	updateReasonInvalidRef   = "invalid_ref"
 
-	imageUpdateCacheTTL              = 5 * time.Minute
-	imageUpdateCacheMaxEntries       = 500
-	maxContainerUpdateScan           = 100
-	maxImageUpdateWorkers            = 4
-	registryRequestTimeout           = 10 * time.Second
-	maxRegistryTokenBytes      int64 = 64 << 10
-	maxRegistryIndexBytes      int64 = 512 << 10
-	maxRegistryRedirects             = 3
+	imageUpdateCacheTTL                = 5 * time.Minute
+	imageUpdateCacheMaxEntries         = 500
+	maxContainerUpdateScan             = 100
+	maxImageUpdateWorkers              = 4
+	distributionInspectTimeout         = 15 * time.Second
+	dockerInfoTimeout                  = 3 * time.Second
+	dockerHubMirrorInfoTTL             = time.Minute
+	platformDigestResolveTimeout       = 4 * time.Second
+	maxRegistryTokenBytes        int64 = 64 << 10
+	maxRegistryIndexBytes        int64 = 512 << 10
+	maxRegistryRedirects               = 3
+
+	defaultDockerHubMirror = "docker.1ms.run"
 )
 
 // ErrContainerNotFound is returned when a single-container update check targets a missing container.
 var ErrContainerNotFound = errors.New("容器不存在")
+
+var errDockerHubCredentialMirrorIsolation = errors.New("Docker Hub credentials are not forwarded when registry mirrors are configured or cannot be verified")
 
 var (
 	imageDigestPattern   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -204,15 +213,18 @@ func validRegistryHostPort(host string) bool {
 
 type imageUpdateCacheEntry struct {
 	digest          string
-	contentType     string
 	platformDigests map[string]string
 	expiresAt       time.Time
 }
 
 type pendingContainerUpdate struct {
 	item         model.ContainerUpdateItem
+	imageRef     string
 	ref          registryImageRef
+	localImageID string
 	localDigests map[string]struct{}
+	localOS      string
+	localArch    string
 	platformKey  string
 	needsRemote  bool
 }
@@ -354,8 +366,12 @@ func (s *Service) prepareUpdateItem(ctx context.Context, info types.ContainerJSO
 		pending.item.Reason = updateReasonLocalImage
 		return pending
 	}
+	pending.imageRef = image
 	pending.ref = ref
+	pending.localImageID = inspected.ID
 	pending.localDigests = localDigests
+	pending.localOS = strings.ToLower(strings.TrimSpace(inspected.Os))
+	pending.localArch = strings.ToLower(strings.TrimSpace(inspected.Architecture))
 	pending.platformKey = platformDigestKey(inspected.Os, inspected.Architecture)
 	pending.needsRemote = true
 	pending.item.LocalDigest = firstDigest
@@ -390,15 +406,16 @@ func platformDigestKey(osName, architecture string) string {
 }
 
 type updateKeyGroup struct {
-	key     string
-	ref     registryImageRef
-	indices []int
+	key      string
+	imageRef string
+	ref      registryImageRef
+	indices  []int
 }
 
 type updateGroupResolution struct {
-	entry   imageUpdateCacheEntry
-	matched map[int]string
-	err     error
+	entry        imageUpdateCacheEntry
+	err          error
+	authProvided bool
 }
 
 func (s *Service) resolvePendingUpdates(ctx context.Context, registrySvc *dockerservice.RegistryService, pending []pendingContainerUpdate, refresh bool) error {
@@ -414,7 +431,12 @@ func (s *Service) resolvePendingUpdates(ctx context.Context, registrySvc *docker
 			continue
 		}
 		groupsByKey[key] = len(groups)
-		groups = append(groups, updateKeyGroup{key: key, ref: pending[i].ref, indices: []int{i}})
+		groups = append(groups, updateKeyGroup{
+			key:      key,
+			imageRef: pending[i].imageRef,
+			ref:      pending[i].ref,
+			indices:  []int{i},
+		})
 	}
 	if len(groups) == 0 {
 		return nil
@@ -452,14 +474,26 @@ func (s *Service) resolvePendingUpdates(ctx context.Context, registrySvc *docker
 		for _, pendingIndex := range group.indices {
 			p := &pending[pendingIndex]
 			if resolution.err != nil {
+				if isSyntheticLocalImageError(p, group.ref, resolution) {
+					p.item.Status = updateStatusSkipped
+					p.item.Reason = updateReasonLocalImage
+					p.item.LocalDigest = ""
+					p.item.Error = ""
+					continue
+				}
 				p.item.Status = updateStatusError
-				p.item.Error = resolution.err.Error()
+				p.item.Error = sanitizeRegistryError(resolution.err)
 				continue
 			}
 			p.item.RemoteDigest = resolution.entry.digest
-			if digest, ok := resolution.matched[pendingIndex]; ok && digest != "" {
+			if p.hasDigest(resolution.entry.digest) {
 				p.item.Status = updateStatusUpToDate
-				p.item.LocalDigest = digest
+				p.item.LocalDigest = resolution.entry.digest
+				continue
+			}
+			if childDigest := resolution.entry.platformDigests[p.platformKey]; childDigest != "" && p.hasDigest(childDigest) {
+				p.item.Status = updateStatusUpToDate
+				p.item.LocalDigest = childDigest
 				continue
 			}
 			p.item.Status = updateStatusUpdateAvailable
@@ -470,63 +504,217 @@ func (s *Service) resolvePendingUpdates(ctx context.Context, registrySvc *docker
 
 func (s *Service) resolveUpdateGroup(ctx context.Context, registrySvc *dockerservice.RegistryService, group updateKeyGroup, pending []pendingContainerUpdate, refresh bool) updateGroupResolution {
 	now := time.Now()
-	var entry imageUpdateCacheEntry
-	fromCache := false
 	if !refresh {
 		if cached, ok := s.getUpdateCache(group.key, now); ok {
-			entry = cached
-			fromCache = true
+			return updateGroupResolution{entry: cached}
 		}
 	}
-	var session registryAuthSession
-	if !fromCache {
-		fetched, err := s.fetchManifest(ctx, registrySvc, group.ref)
-		if err != nil {
-			return updateGroupResolution{err: err}
-		}
-		entry = fetched.entry
-		session = fetched.session
-		s.setUpdateCache(group.key, entry, now)
+	encodedAuth := ""
+	if registrySvc != nil {
+		encodedAuth = registrySvc.PullOptions(group.imageRef).RegistryAuth
 	}
+	authProvided := encodedAuth != ""
+	savedAuth := encodedAuth
+	suppressDockerHubAuth := false
+	if group.ref.host == "registry-1.docker.io" && encodedAuth != "" {
+		// Daemon-configured mirrors would receive any credentials forwarded by
+		// DistributionInspect, so omit auth whenever mirrors exist or cannot be verified.
+		if s.hasDockerHubMirrors(ctx) {
+			suppressDockerHubAuth = true
+			encodedAuth = ""
+		}
+	}
+	dist, err := s.inspectDistribution(ctx, group.imageRef, encodedAuth)
+	if err != nil && suppressDockerHubAuth && isDockerHubAuthError(err) {
+		return updateGroupResolution{err: errDockerHubCredentialMirrorIsolation, authProvided: authProvided}
+	}
+	if err != nil && canFallbackToDockerHubMirror(ctx, group.ref, savedAuth, err) {
+		mirrorRef := defaultDockerHubMirror + "/" + group.ref.repository + ":" + group.ref.tag
+		mirrorDist, mirrorErr := s.inspectDistribution(ctx, mirrorRef, "")
+		if mirrorErr == nil && imageDigestPattern.MatchString(strings.TrimSpace(mirrorDist.Descriptor.Digest.String())) {
+			dist, err = mirrorDist, nil
+		}
+	}
+	if err != nil {
+		return updateGroupResolution{err: err, authProvided: authProvided}
+	}
+	remoteDigest := strings.TrimSpace(dist.Descriptor.Digest.String())
+	if !imageDigestPattern.MatchString(remoteDigest) {
+		return updateGroupResolution{err: errors.New("registry returned invalid digest"), authProvided: authProvided}
+	}
+	entry := imageUpdateCacheEntry{digest: remoteDigest}
+	if len(dist.Platforms) > 1 {
+		entry.platformDigests = s.resolvePlatformDigests(ctx, group, pending, remoteDigest, encodedAuth)
+	}
+	s.setUpdateCache(group.key, entry, now)
+	return updateGroupResolution{entry: entry, authProvided: authProvided}
+}
 
-	needsPlatform := false
-	for _, pendingIndex := range group.indices {
-		if !pending[pendingIndex].hasDigest(entry.digest) {
-			needsPlatform = true
-			break
-		}
-	}
-	if needsPlatform && isIndexContentType(entry.contentType) && entry.platformDigests == nil {
-		if fromCache {
-			fetched, err := s.fetchManifest(ctx, registrySvc, group.ref)
-			if err != nil {
-				return updateGroupResolution{err: err}
-			}
-			entry = fetched.entry
-			session = fetched.session
-		}
-		platformDigests, err := s.fetchIndexPlatformDigests(ctx, session)
-		if err != nil {
-			return updateGroupResolution{err: err}
-		}
-		entry.platformDigests = platformDigests
-		s.setUpdateCache(group.key, entry, time.Now())
-	}
-
-	matched := make(map[int]string)
+func (s *Service) resolvePlatformDigests(ctx context.Context, group updateKeyGroup, pending []pendingContainerUpdate, remoteDigest, encodedAuth string) map[string]string {
+	resolved := map[string]string{}
 	for _, pendingIndex := range group.indices {
 		p := &pending[pendingIndex]
-		if p.hasDigest(entry.digest) {
-			matched[pendingIndex] = entry.digest
+		if p.hasDigest(remoteDigest) || p.localOS == "" || p.localArch == "" || p.platformKey == "" {
 			continue
 		}
-		if isIndexContentType(entry.contentType) {
-			if digest := entry.platformDigests[p.platformKey]; digest != "" && p.hasDigest(digest) {
-				matched[pendingIndex] = digest
-			}
+		if _, attempted := resolved[p.platformKey]; attempted {
+			continue
+		}
+		resolved[p.platformKey] = ""
+		// Platform manifest resolution is strictly best-effort: direct outbound
+		// registry access may be unavailable behind a VM/proxy network.
+		digest, err := s.resolvePlatformDigest(ctx, group.ref, remoteDigest, p.localOS, p.localArch, encodedAuth)
+		if err == nil && imageDigestPattern.MatchString(digest) {
+			resolved[p.platformKey] = digest
 		}
 	}
-	return updateGroupResolution{entry: entry, matched: matched}
+	return resolved
+}
+
+func (s *Service) resolvePlatformDigest(ctx context.Context, ref registryImageRef, remoteDigest, localOS, localArch, encodedAuth string) (string, error) {
+	if s.platformDigestResolver != nil {
+		return s.platformDigestResolver(ctx, ref, remoteDigest, localOS, localArch, encodedAuth)
+	}
+	return s.defaultResolvePlatformDigest(ctx, ref, remoteDigest, localOS, localArch, encodedAuth)
+}
+
+func (s *Service) inspectDistribution(ctx context.Context, imageRef, encodedAuth string) (registry.DistributionInspect, error) {
+	inspectCtx, cancel := context.WithTimeout(ctx, distributionInspectTimeout)
+	defer cancel()
+	return s.dockerRepo.DistributionInspect(inspectCtx, imageRef, encodedAuth)
+}
+
+func (s *Service) hasDockerHubMirrors(ctx context.Context) bool {
+	s.dockerHubMirrorMu.Lock()
+	if !s.dockerHubMirrorCheckedAt.IsZero() && time.Since(s.dockerHubMirrorCheckedAt) < dockerHubMirrorInfoTTL {
+		hasMirrors, infoErr := s.dockerHubMirrorHasMirrors, s.dockerHubMirrorInfoErr
+		s.dockerHubMirrorMu.Unlock()
+		return hasMirrors || infoErr != nil
+	}
+	s.dockerHubMirrorMu.Unlock()
+
+	infoCtx, cancel := context.WithTimeout(ctx, dockerInfoTimeout)
+	defer cancel()
+	info, err := s.dockerRepo.Info(infoCtx)
+	hasMirrors := err != nil || info.RegistryConfig == nil || len(info.RegistryConfig.Mirrors) > 0
+
+	s.dockerHubMirrorMu.Lock()
+	s.dockerHubMirrorCheckedAt = time.Now()
+	s.dockerHubMirrorHasMirrors = hasMirrors
+	s.dockerHubMirrorInfoErr = err
+	s.dockerHubMirrorMu.Unlock()
+	// Fail closed: if daemon mirror configuration cannot be verified, never
+	// forward Docker Hub credentials to DistributionInspect.
+	return hasMirrors || err != nil
+}
+
+func canFallbackToDockerHubMirror(ctx context.Context, ref registryImageRef, encodedAuth string, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if ref.host != "registry-1.docker.io" || encodedAuth != "" {
+		return false
+	}
+	// Only official public library images may be looked up on the third-party
+	// mirror; user/org repositories may be private and must not leak metadata.
+	if !strings.HasPrefix(ref.repository, "library/") {
+		return false
+	}
+	return isNetworkOrTimeoutError(err)
+}
+
+func isDockerHubAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "denied") || strings.Contains(message, "unauthorized")
+}
+
+// isNetworkOrTimeoutError reports whether err is a connectivity failure that a
+// read-only mirror fallback can help with. Caller cancellation and registry
+// auth/not-found errors are never treated as fallback-worthy.
+func isNetworkOrTimeoutError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	if isRegistryAccessOrMissingError(message) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && (netErr.Timeout() || netErr.Temporary()) {
+		return true
+	}
+	for _, token := range []string{
+		"timeout",
+		"deadline exceeded",
+		"connection refused",
+		"connection reset",
+		"no such host",
+		"eof",
+		"tls handshake",
+		"network is unreachable",
+		"i/o timeout",
+		"proxyconnect",
+		"dial tcp",
+	} {
+		if strings.Contains(message, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSyntheticLocalImageError(p *pendingContainerUpdate, ref registryImageRef, resolution updateGroupResolution) bool {
+	if resolution.authProvided || resolution.err == nil {
+		return false
+	}
+	if ref.host != "registry-1.docker.io" || !strings.HasPrefix(ref.repository, "library/") {
+		return false
+	}
+	if p.localImageID == "" || len(p.localDigests) != 1 || !p.hasDigest(p.localImageID) {
+		return false
+	}
+	return isRegistryAccessOrMissingError(strings.ToLower(resolution.err.Error()))
+}
+
+func isRegistryAccessOrMissingError(message string) bool {
+	for _, token := range []string{"denied", "unauthorized", "not found", "manifest unknown", "name unknown"} {
+		if strings.Contains(message, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizeRegistryError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, errDockerHubCredentialMirrorIsolation) {
+		return errDockerHubCredentialMirrorIsolation.Error()
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return "registry request timed out"
+	}
+	message := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(message, "timeout") || strings.Contains(message, "deadline exceeded") || strings.Contains(message, "context canceled"):
+		return "registry request timed out"
+	case isRegistryAccessOrMissingError(message):
+		if strings.Contains(message, "denied") || strings.Contains(message, "unauthorized") || strings.Contains(message, "forbidden") || strings.Contains(message, "authentication") {
+			return "registry authentication failed"
+		}
+		return "registry image not found"
+	case strings.Contains(message, "no such host") || strings.Contains(message, "connection refused") || strings.Contains(message, "network") || strings.Contains(message, "dial tcp") || strings.Contains(message, "eof"):
+		return "registry request failed: network error"
+	default:
+		return "registry request failed"
+	}
 }
 
 func (s *Service) getUpdateCache(key string, now time.Time) (imageUpdateCacheEntry, bool) {
@@ -586,103 +774,105 @@ func cloneDigestMap(src map[string]string) map[string]string {
 	return dst
 }
 
-type remoteManifestResult struct {
-	entry   imageUpdateCacheEntry
-	session registryAuthSession
-}
-
-type registryAuthSession struct {
-	client       *http.Client
-	manifestURL  string
-	bearerToken  string
-	username     string
-	password     string
-	useBasicAuth bool
-}
-
-func (a registryAuthSession) apply(req *http.Request) {
-	if a.bearerToken != "" {
-		req.Header.Set("Authorization", "Bearer "+a.bearerToken)
-		return
+func (s *Service) defaultResolvePlatformDigest(ctx context.Context, ref registryImageRef, remoteDigest, localOS, localArch, encodedAuth string) (string, error) {
+	if !imageDigestPattern.MatchString(remoteDigest) {
+		return "", errors.New("invalid manifest digest")
 	}
-	if a.useBasicAuth {
-		req.SetBasicAuth(a.username, a.password)
+	localOS = strings.ToLower(strings.TrimSpace(localOS))
+	localArch = strings.ToLower(strings.TrimSpace(localArch))
+	if localOS == "" || localArch == "" {
+		return "", errors.New("local platform unknown")
 	}
-}
+	if ref.host == "registry-1.docker.io" && encodedAuth != "" && s.hasDockerHubMirrors(ctx) {
+		encodedAuth = ""
+	}
+	username, password := decodeRegistryAuth(encodedAuth)
+	allowHTTP := isLoopbackRegistryHost(ref.host)
+	client := newPlatformDigestHTTPClient(ref.host, allowHTTP)
+	resolveCtx, cancel := context.WithTimeout(ctx, platformDigestResolveTimeout)
+	defer cancel()
 
-func (s *Service) fetchManifest(ctx context.Context, registrySvc *dockerservice.RegistryService, ref registryImageRef) (remoteManifestResult, error) {
-	var username, password string
-	var insecureHTTP bool
-	if registrySvc != nil {
-		username, password, insecureHTTP, _ = registrySvc.CredentialsForImage(ref.cacheKey())
-	}
-	allowHTTP := insecureHTTP || isLoopbackRegistryHost(ref.host)
-	client := s.newRegistryHTTPClient(ref.host, insecureHTTP)
-	manifestURL := s.registryBaseURL(ref, allowHTTP) + "/v2/" + ref.repository + "/manifests/" + url.PathEscape(ref.tag)
-	session := registryAuthSession{
-		client:      client,
-		manifestURL: manifestURL,
-		username:    username,
-		password:    password,
-	}
-
-	resp, err := s.sendManifestHEAD(ctx, &session)
+	manifestURL := platformRegistryBaseURL(ref, allowHTTP) + "/v2/" + ref.repository + "/manifests/" + url.PathEscape(remoteDigest)
+	body, err := fetchManifestIndexBody(resolveCtx, client, ref, manifestURL, username, password, allowHTTP)
 	if err != nil {
-		return remoteManifestResult{}, err
+		return "", err
+	}
+	var index struct {
+		Manifests []struct {
+			Digest   string `json:"digest"`
+			Platform struct {
+				OS           string `json:"os"`
+				Architecture string `json:"architecture"`
+				Variant      string `json:"variant"`
+			} `json:"platform"`
+		} `json:"manifests"`
+	}
+	if err := json.Unmarshal(body, &index); err != nil {
+		return "", errors.New("registry manifest index invalid")
+	}
+	for _, manifest := range index.Manifests {
+		osName := strings.ToLower(strings.TrimSpace(manifest.Platform.OS))
+		architecture := strings.ToLower(strings.TrimSpace(manifest.Platform.Architecture))
+		if osName != localOS || architecture != localArch {
+			continue
+		}
+		digest := strings.TrimSpace(manifest.Digest)
+		if imageDigestPattern.MatchString(digest) {
+			return digest, nil
+		}
+	}
+	return "", errors.New("matching platform manifest not found")
+}
+
+func decodeRegistryAuth(encodedAuth string) (username, password string) {
+	encodedAuth = strings.TrimSpace(encodedAuth)
+	if encodedAuth == "" {
+		return "", ""
+	}
+	var raw []byte
+	var err error
+	for _, encoding := range []*base64.Encoding{base64.URLEncoding, base64.StdEncoding, base64.RawURLEncoding, base64.RawStdEncoding} {
+		if raw, err = encoding.DecodeString(encodedAuth); err == nil {
+			break
+		}
+	}
+	if err != nil || len(raw) == 0 {
+		return "", ""
+	}
+	var payload struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return "", ""
+	}
+	return payload.Username, payload.Password
+}
+
+func platformRegistryBaseURL(ref registryImageRef, allowHTTP bool) string {
+	scheme := "https"
+	if allowHTTP {
+		scheme = "http"
+	}
+	return scheme + "://" + ref.host
+}
+
+func fetchManifestIndexBody(ctx context.Context, client *http.Client, ref registryImageRef, manifestURL, username, password string, allowHTTP bool) ([]byte, error) {
+	resp, err := doPlatformManifestRequest(ctx, client, manifestURL, "", username, password, false)
+	if err != nil {
+		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		challenge := resp.Header.Get("Www-Authenticate")
 		_ = resp.Body.Close()
-		if err := s.authenticateRegistry(ctx, &session, ref, challenge, username, password, insecureHTTP); err != nil {
-			return remoteManifestResult{}, err
+		token, useBasic, authErr := authenticatePlatformRegistry(ctx, client, ref, challenge, username, password, allowHTTP)
+		if authErr != nil {
+			return nil, authErr
 		}
-		resp, err = s.sendManifestHEAD(ctx, &session)
+		resp, err = doPlatformManifestRequest(ctx, client, manifestURL, token, username, password, useBasic)
 		if err != nil {
-			return remoteManifestResult{}, err
+			return nil, err
 		}
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return remoteManifestResult{}, errors.New("registry authentication failed")
-		}
-		return remoteManifestResult{}, fmt.Errorf("registry returned status %d", resp.StatusCode)
-	}
-	digest := strings.TrimSpace(resp.Header.Get("Docker-Content-Digest"))
-	if !imageDigestPattern.MatchString(digest) {
-		return remoteManifestResult{}, errors.New("registry did not return a valid manifest digest")
-	}
-	entry := imageUpdateCacheEntry{
-		digest:      digest,
-		contentType: normalizeContentType(resp.Header.Get("Content-Type")),
-	}
-	return remoteManifestResult{entry: entry, session: session}, nil
-}
-
-func (s *Service) sendManifestHEAD(ctx context.Context, session *registryAuthSession) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, session.manifestURL, nil)
-	if err != nil {
-		return nil, errors.New("registry request failed")
-	}
-	req.Header.Set("Accept", manifestAcceptHeader)
-	session.apply(req)
-	resp, err := doRegistryRequest(ctx, session.client, req)
-	if err != nil {
-		return nil, fmt.Errorf("registry request failed: %w", err)
-	}
-	return resp, nil
-}
-
-func (s *Service) fetchIndexPlatformDigests(ctx context.Context, session registryAuthSession) (map[string]string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, session.manifestURL, nil)
-	if err != nil {
-		return nil, errors.New("registry request failed")
-	}
-	req.Header.Set("Accept", manifestAcceptHeader)
-	session.apply(req)
-	resp, err := doRegistryRequest(ctx, session.client, req)
-	if err != nil {
-		return nil, fmt.Errorf("registry request failed: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -695,50 +885,44 @@ func (s *Service) fetchIndexPlatformDigests(ctx context.Context, session registr
 	if int64(len(body)) > maxRegistryIndexBytes {
 		return nil, errors.New("registry manifest index exceeded size limit")
 	}
-	var index struct {
-		Manifests []struct {
-			Digest   string `json:"digest"`
-			Platform struct {
-				Architecture string `json:"architecture"`
-				OS           string `json:"os"`
-			} `json:"platform"`
-		} `json:"manifests"`
-	}
-	if err := json.Unmarshal(body, &index); err != nil {
-		return nil, errors.New("registry manifest index invalid")
-	}
-	platformDigests := map[string]string{}
-	for _, manifest := range index.Manifests {
-		if !imageDigestPattern.MatchString(manifest.Digest) || manifest.Platform.OS == "" || manifest.Platform.Architecture == "" {
-			continue
-		}
-		key := platformDigestKey(manifest.Platform.OS, manifest.Platform.Architecture)
-		if _, exists := platformDigests[key]; !exists {
-			platformDigests[key] = manifest.Digest
-		}
-	}
-	return platformDigests, nil
+	return body, nil
 }
 
-func (s *Service) authenticateRegistry(ctx context.Context, session *registryAuthSession, ref registryImageRef, challenge, username, password string, insecureHTTP bool) error {
+func doPlatformManifestRequest(ctx context.Context, client *http.Client, manifestURL, bearerToken, username, password string, useBasic bool) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
+	if err != nil {
+		return nil, errors.New("registry request failed")
+	}
+	req.Header.Set("Accept", manifestAcceptHeader)
+	switch {
+	case bearerToken != "":
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	case useBasic:
+		req.SetBasicAuth(username, password)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("registry request failed: %w", err)
+	}
+	return resp, nil
+}
+
+func authenticatePlatformRegistry(ctx context.Context, client *http.Client, ref registryImageRef, challenge, username, password string, allowHTTP bool) (string, bool, error) {
 	scheme, params := parseAuthChallenge(challenge)
 	switch scheme {
 	case "bearer":
-		token, err := s.exchangeBearerToken(ctx, session.client, ref, params, username, password, insecureHTTP)
+		token, err := exchangePlatformBearerToken(ctx, client, ref, params, username, password, allowHTTP)
 		if err != nil {
-			return err
+			return "", false, err
 		}
-		session.bearerToken = token
-		session.useBasicAuth = false
-		return nil
+		return token, false, nil
 	case "basic":
 		if username == "" && password == "" {
-			return errors.New("registry authentication failed")
+			return "", false, errors.New("registry authentication failed")
 		}
-		session.useBasicAuth = true
-		return nil
+		return "", true, nil
 	default:
-		return errors.New("registry authentication failed")
+		return "", false, errors.New("registry authentication failed")
 	}
 }
 
@@ -782,8 +966,8 @@ func splitChallengeParams(raw string) []string {
 	return parts
 }
 
-func (s *Service) exchangeBearerToken(ctx context.Context, client *http.Client, ref registryImageRef, params map[string]string, username, password string, insecureHTTP bool) (string, error) {
-	realmURL, err := s.validateTrustedRealmURL(ref.host, params["realm"], insecureHTTP, strings.TrimSpace(s.registryBaseOverride) != "")
+func exchangePlatformBearerToken(ctx context.Context, client *http.Client, ref registryImageRef, params map[string]string, username, password string, allowHTTP bool) (string, error) {
+	realmURL, err := validatePlatformRealmURL(ref.host, params["realm"], allowHTTP)
 	if err != nil {
 		return "", err
 	}
@@ -807,7 +991,7 @@ func (s *Service) exchangeBearerToken(ctx context.Context, client *http.Client, 
 		req.SetBasicAuth(username, password)
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := doRegistryRequest(ctx, client, req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("registry authentication failed: %w", err)
 	}
@@ -815,8 +999,8 @@ func (s *Service) exchangeBearerToken(ctx context.Context, client *http.Client, 
 	if resp.StatusCode != http.StatusOK {
 		return "", errors.New("registry authentication failed")
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRegistryTokenBytes))
-	if err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRegistryTokenBytes+1))
+	if err != nil || int64(len(body)) > maxRegistryTokenBytes {
 		return "", errors.New("registry authentication failed")
 	}
 	var payload struct {
@@ -836,48 +1020,70 @@ func (s *Service) exchangeBearerToken(ctx context.Context, client *http.Client, 
 	return token, nil
 }
 
-func (s *Service) registryBaseURL(ref registryImageRef, allowHTTP bool) string {
-	if override := strings.TrimSpace(s.registryBaseOverride); override != "" {
-		return strings.TrimRight(override, "/")
+func validatePlatformRealmURL(registryHost, realmRaw string, allowHTTP bool) (*url.URL, error) {
+	realmRaw = strings.TrimSpace(realmRaw)
+	if realmRaw == "" {
+		return nil, errors.New("registry authentication failed")
 	}
-	scheme := "https"
-	if allowHTTP {
-		scheme = "http"
+	realmURL, err := url.Parse(realmRaw)
+	if err != nil || realmURL.Host == "" || realmURL.Hostname() == "" || realmURL.User != nil {
+		return nil, errors.New("registry authentication failed")
 	}
-	return scheme + "://" + ref.host
+	scheme := strings.ToLower(realmURL.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return nil, errors.New("registry authentication requires HTTPS")
+	}
+	if scheme == "http" {
+		allowRealmHTTP := allowHTTP && isLoopbackHostname(realmURL.Hostname())
+		if !allowRealmHTTP {
+			return nil, errors.New("registry authentication requires HTTPS")
+		}
+	}
+	if !isTrustedPlatformAuthHost(registryHost, realmURL.Host, scheme) {
+		return nil, errors.New("registry authentication realm is not trusted")
+	}
+	if hostnameOf(realmURL.Hostname()) != hostnameOf(registryHost) && isBlockedRealmHost(realmURL.Hostname()) {
+		return nil, errors.New("registry authentication realm is not trusted")
+	}
+	return realmURL, nil
 }
 
-func (s *Service) newRegistryHTTPClient(registryHost string, allowInsecureHTTP bool) *http.Client {
+func isTrustedPlatformAuthHost(registryHost, realmHost, realmScheme string) bool {
+	if sameRegistryHostWithScheme(registryHost, realmHost, realmScheme) {
+		return true
+	}
+	registryName := hostnameOf(registryHost)
+	realmName := hostnameOf(realmHost)
+	if canonicalPort(registryHost, "https") != "443" || canonicalPort(realmHost, realmScheme) != "443" {
+		return false
+	}
+	switch registryName {
+	case "registry-1.docker.io", "docker.io", "index.docker.io":
+		return realmName == "auth.docker.io"
+	default:
+		return false
+	}
+}
+
+func newPlatformDigestHTTPClient(registryHost string, allowInsecureHTTP bool) *http.Client {
 	transport := http.RoundTripper(http.DefaultTransport)
-	switch {
-	case s.updateHTTPClient != nil:
-		if s.updateHTTPClient.Transport != nil {
-			transport = s.updateHTTPClient.Transport
-		}
-	case strings.TrimSpace(s.registryBaseOverride) == "":
-		if base, ok := http.DefaultTransport.(*http.Transport); ok {
-			guarded := base.Clone()
-			// Proxy routing would bypass DialContext destination validation.
-			guarded.Proxy = nil
-			allowedPrivateHostPort := allowedPrivateRegistryHostPort(registryHost, allowInsecureHTTP)
-			guarded.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				dialAddr, err := validateDialAddress(ctx, net.DefaultResolver.LookupIPAddr, addr, allowedPrivateHostPort)
-				if err != nil {
-					return nil, err
-				}
-				return (&net.Dialer{}).DialContext(ctx, network, dialAddr)
+	allowedHostPort := canonicalHostPort(registryHost, platformScheme(allowInsecureHTTP))
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		guarded := base.Clone()
+		// Proxy routing would bypass DialContext destination validation.
+		guarded.Proxy = nil
+		guarded.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialAddr, err := validateDialAddress(ctx, net.DefaultResolver.LookupIPAddr, addr, allowedHostPort)
+			if err != nil {
+				return nil, err
 			}
-			transport = guarded
+			return (&net.Dialer{Timeout: platformDigestResolveTimeout}).DialContext(ctx, network, dialAddr)
 		}
+		transport = guarded
 	}
 	client := &http.Client{
 		Transport: transport,
-		Timeout:   registryRequestTimeout,
-	}
-	registryHostPort := allowedPrivateRegistryHostPort(registryHost, allowInsecureHTTP)
-	overrideHostPort := ""
-	if overrideHost := s.registryOverrideHost(); overrideHost != "" {
-		overrideHostPort = canonicalHostPort(overrideHost, s.registryOverrideScheme())
+		Timeout:   platformDigestResolveTimeout,
 	}
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) > maxRegistryRedirects {
@@ -915,9 +1121,7 @@ func (s *Service) newRegistryHTTPClient(registryHost string, allowInsecureHTTP b
 		targetHostname := strings.ToLower(strings.Trim(req.URL.Hostname(), "[]"))
 		if isBlockedRedirectHostname(targetHostname) {
 			targetHostPort := canonicalHostPort(req.URL.Host, scheme)
-			allowed := targetHostPort != "" &&
-				(targetHostPort == registryHostPort || (overrideHostPort != "" && targetHostPort == overrideHostPort))
-			if !allowed {
+			if targetHostPort == "" || targetHostPort != allowedHostPort {
 				return errors.New("redirect to internal address rejected")
 			}
 		}
@@ -926,44 +1130,11 @@ func (s *Service) newRegistryHTTPClient(registryHost string, allowInsecureHTTP b
 	return client
 }
 
-type cancelOnCloseBody struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (b *cancelOnCloseBody) Close() error {
-	err := b.ReadCloser.Close()
-	b.cancel()
-	return err
-}
-
-func doRegistryRequest(ctx context.Context, client *http.Client, req *http.Request) (*http.Response, error) {
-	callCtx, cancel := context.WithTimeout(ctx, registryRequestTimeout)
-	resp, err := client.Do(req.WithContext(callCtx))
-	if err != nil {
-		cancel()
-		return nil, err
+func platformScheme(allowInsecureHTTP bool) string {
+	if allowInsecureHTTP {
+		return "http"
 	}
-	resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
-	return resp, nil
-}
-
-func normalizeContentType(contentType string) string {
-	value := strings.TrimSpace(contentType)
-	if semi := strings.Index(value, ";"); semi >= 0 {
-		value = value[:semi]
-	}
-	return strings.ToLower(strings.TrimSpace(value))
-}
-
-func isIndexContentType(contentType string) bool {
-	switch normalizeContentType(contentType) {
-	case "application/vnd.docker.distribution.manifest.list.v2+json",
-		"application/vnd.oci.image.index.v1+json":
-		return true
-	default:
-		return false
-	}
+	return "https"
 }
 
 func isLoopbackRegistryHost(host string) bool {
@@ -999,14 +1170,10 @@ func isInternalIP(ip net.IP) bool {
 	return false
 }
 
-func isBlockedIP(ip net.IP) bool {
-	return isInternalIP(ip)
-}
-
 // validateDialAddress resolves addr and rejects any internal resolved IP unless
-// the dial target canonical host:port exactly matches the explicitly configured
-// private registry host:port. It returns the validated resolved IP as host:port so
-// DNS rebinding cannot bypass the check.
+// the dial target canonical host:port exactly matches the allowed registry
+// host:port. It returns the validated resolved IP as host:port so DNS
+// rebinding cannot bypass the check.
 func validateDialAddress(ctx context.Context, lookupFn func(context.Context, string) ([]net.IPAddr, error), addr, allowedPrivateHostPort string) (string, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || host == "" || port == "" {
@@ -1044,14 +1211,6 @@ func validateDialAddress(ctx context.Context, lookupFn func(context.Context, str
 	return net.JoinHostPort(validIP.String(), port), nil
 }
 
-func allowedPrivateRegistryHostPort(registryHost string, allowInsecureHTTP bool) string {
-	scheme := "https"
-	if allowInsecureHTTP {
-		scheme = "http"
-	}
-	return canonicalHostPort(registryHost, scheme)
-}
-
 func hostnameOf(host string) string {
 	host = strings.ToLower(strings.TrimSpace(host))
 	if splitHost, _, err := net.SplitHostPort(host); err == nil {
@@ -1066,10 +1225,6 @@ func hostPortOf(host string) string {
 		return port
 	}
 	return ""
-}
-
-func canonicalHost(host string) string {
-	return strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
 }
 
 func canonicalPort(host, scheme string) string {
@@ -1106,7 +1261,7 @@ func isBlockedRedirectHostname(hostname string) bool {
 		return true
 	}
 	if ip := net.ParseIP(hostname); ip != nil {
-		return isBlockedIP(ip)
+		return isInternalIP(ip)
 	}
 	return false
 }
@@ -1129,127 +1284,15 @@ func isBlockedRealmHost(hostname string) bool {
 		return false
 	}
 	for _, addr := range addrs {
-		if isBlockedIP(addr.IP) {
+		if isInternalIP(addr.IP) {
 			return true
 		}
 	}
 	return false
 }
 
-func (s *Service) registryOverrideHost() string {
-	override := strings.TrimSpace(s.registryBaseOverride)
-	if override == "" {
-		return ""
-	}
-	parsed, err := url.Parse(override)
-	if err != nil {
-		return ""
-	}
-	return strings.ToLower(parsed.Host)
-}
-
-func (s *Service) registryOverrideScheme() string {
-	override := strings.TrimSpace(s.registryBaseOverride)
-	if override == "" {
-		return ""
-	}
-	parsed, err := url.Parse(override)
-	if err != nil {
-		return ""
-	}
-	return strings.ToLower(parsed.Scheme)
-}
-
-func (s *Service) registryOverrideMatches(host, scheme string) bool {
-	overrideHost := s.registryOverrideHost()
-	if overrideHost == "" {
-		return false
-	}
-	if s.registryOverrideScheme() == "" {
-		return canonicalHostPort(host, scheme) == canonicalHostPort(overrideHost, scheme)
-	}
-	return canonicalHostPort(host, scheme) == canonicalHostPort(overrideHost, s.registryOverrideScheme())
-}
-
-func (s *Service) validateTrustedRealmURL(registryHost, realmRaw string, allowInsecureHTTP, allowTestOverride bool) (*url.URL, error) {
-	realmRaw = strings.TrimSpace(realmRaw)
-	if realmRaw == "" {
-		return nil, errors.New("registry authentication failed")
-	}
-	realmURL, err := url.Parse(realmRaw)
-	if err != nil || realmURL.Host == "" || realmURL.Hostname() == "" || realmURL.User != nil {
-		return nil, errors.New("registry authentication failed")
-	}
-	scheme := strings.ToLower(realmURL.Scheme)
-	if scheme != "https" && scheme != "http" {
-		return nil, errors.New("registry authentication requires HTTPS")
-	}
-	overrideMatch := allowTestOverride && s.registryOverrideMatches(realmURL.Host, scheme)
-	if scheme == "http" {
-		allowRealmHTTP := allowInsecureHTTP || (isLoopbackRegistryHost(registryHost) && isLoopbackHostname(realmURL.Hostname())) || overrideMatch
-		if !allowRealmHTTP {
-			return nil, errors.New("registry authentication requires HTTPS")
-		}
-	}
-	if !s.isTrustedAuthHostWithScheme(registryHost, realmURL.Host, scheme, allowTestOverride) {
-		return nil, errors.New("registry authentication realm is not trusted")
-	}
-	if !overrideMatch && hostnameOf(realmURL.Hostname()) != hostnameOf(registryHost) && isBlockedRealmHost(realmURL.Hostname()) {
-		return nil, errors.New("registry authentication realm is not trusted")
-	}
-	return realmURL, nil
-}
-
-func (s *Service) isTrustedAuthHost(registryHost, realmHost string, allowTestOverride bool) bool {
-	return s.isTrustedAuthHostWithScheme(registryHost, realmHost, "https", allowTestOverride)
-}
-
-func (s *Service) isTrustedAuthHostWithScheme(registryHost, realmHost, realmScheme string, allowTestOverride bool) bool {
-	if allowTestOverride && s.registryOverrideMatches(realmHost, realmScheme) {
-		return true
-	}
-	if sameRegistryHostWithScheme(registryHost, realmHost, realmScheme) {
-		return true
-	}
-	registryName := hostnameOf(registryHost)
-	realmName := hostnameOf(realmHost)
-	if canonicalPort(registryHost, "https") != "443" || canonicalPort(realmHost, realmScheme) != "443" {
-		return false
-	}
-	switch {
-	case registryName == "registry-1.docker.io" || registryName == "docker.io" || registryName == "index.docker.io":
-		return realmName == "auth.docker.io"
-	case strings.HasSuffix(registryName, ".amazonaws.com") && strings.Contains(registryName, ".dkr.ecr."):
-		return realmName == registryName
-	case registryName == "gcr.io" || strings.HasSuffix(registryName, ".gcr.io") || strings.HasSuffix(registryName, "-docker.pkg.dev"):
-		return realmName == registryName || realmName == "gcr.io"
-	case registryName == "quay.io":
-		return realmName == "quay.io"
-	case registryName == "mcr.microsoft.com":
-		return realmName == "mcr.microsoft.com"
-	case registryName == "registry.gitlab.com":
-		return realmName == "gitlab.com" || realmName == "registry.gitlab.com"
-	case strings.HasSuffix(registryName, ".aliyuncs.com") || registryName == "aliyuncs.com":
-		return strings.HasSuffix(realmName, ".aliyuncs.com") || realmName == "aliyuncs.com"
-	case strings.HasSuffix(registryName, ".tencentyun.com") || registryName == "tencentyun.com":
-		return realmName == registryName
-	case strings.HasPrefix(registryName, "swr.") && strings.HasSuffix(registryName, ".myhuaweicloud.com"):
-		return realmName == registryName
-	default:
-		return false
-	}
-}
-
-func sameRegistryHost(registryHost, realmHost string) bool {
-	return sameRegistryHostWithScheme(registryHost, realmHost, "https")
-}
-
 func sameRegistryHostWithScheme(registryHost, realmHost, realmScheme string) bool {
 	registryCanonical := canonicalHostPort(registryHost, "https")
 	realmCanonical := canonicalHostPort(realmHost, realmScheme)
 	return registryCanonical != "" && registryCanonical == realmCanonical
-}
-
-func isDefaultHTTPSPort(host string) bool {
-	return canonicalPort(host, "https") == "443"
 }

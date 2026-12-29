@@ -73,6 +73,7 @@ export default {
       pruneAllConfirm: '确定清理全部未使用的构建缓存（含可复用中间层）？下次本地构建镜像可能会变慢。',
       pruneSuccess: '已清理 {count} 条构建缓存，释放 {size}',
       pruneEmpty: '没有可清理的构建缓存',
+      pruneEmptyUseAll: '没有悬空构建缓存，如需释放 {size} 可回收缓存请点击「深度清理全部缓存」',
       pruneFailed: '清理构建缓存失败',
       loadFailed: '加载 Docker 磁盘空间失败',
       manage: '前往管理',

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { AlertTriangle, HardDrive, Loader2, RefreshCw } from 'lucide-vue-next'
+import { AlertTriangle, ArrowRight, Eraser, HardDrive, Loader2, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
@@ -34,7 +34,8 @@ const nodesStore = useNodesStore()
 const summary = ref<DiskUsageSummary | null>(null)
 const loading = ref(false)
 const failed = ref(false)
-const pruning = ref(false)
+const pruningMode = ref<'dangling' | 'all' | null>(null)
+const pruning = computed(() => pruningMode.value !== null)
 
 let controller: AbortController | null = null
 let requestSeq = 0
@@ -120,6 +121,12 @@ function isSuppressedPruneError(error: unknown): boolean {
     || candidate?.name === 'AbortError'
 }
 
+function shouldSuggestPruningAll(all: boolean, report: { cachesDeleted: unknown[]; spaceReclaimed: number }): boolean {
+  if (all) return false
+  if (report.cachesDeleted.length !== 0 || report.spaceReclaimed !== 0) return false
+  return (summary.value?.buildCache.reclaimableSize ?? 0) > 0
+}
+
 async function pruneBuildCache(all: boolean) {
   if (pruning.value) return
   const targetNode = getTargetNodeId()
@@ -129,10 +136,14 @@ async function pruneBuildCache(all: boolean) {
   })
   if (!confirmed || getTargetNodeId() !== targetNode) return
 
-  pruning.value = true
+  pruningMode.value = all ? 'all' : 'dangling'
   try {
     const report = await diskUsageApi.pruneBuildCache(all, targetNode)
-    if (report.cachesDeleted.length === 0 && report.spaceReclaimed === 0) {
+    if (shouldSuggestPruningAll(all, report)) {
+      toast.info(t('dashboard.diskUsage.pruneEmptyUseAll', {
+        size: formatBytes(summary.value?.buildCache.reclaimableSize ?? 0),
+      }))
+    } else if (report.cachesDeleted.length === 0 && report.spaceReclaimed === 0) {
       toast.info(t('dashboard.diskUsage.pruneEmpty'))
     } else {
       toast.success(t('dashboard.diskUsage.pruneSuccess', {
@@ -148,7 +159,7 @@ async function pruneBuildCache(all: boolean) {
       toast.error(t('dashboard.diskUsage.pruneFailed'))
     }
   } finally {
-    pruning.value = false
+    pruningMode.value = null
   }
 }
 
@@ -259,38 +270,42 @@ onUnmounted(() => {
           <div v-if="item.key === 'buildCache'" class="mt-auto flex flex-wrap items-center gap-1.5">
             <Button
               type="button"
-              variant="outline"
+              variant="secondary"
               size="sm"
-              class="h-7 px-2 text-xs"
+              class="h-8 px-2.5 text-xs font-medium border border-amber-500/40 bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
               :disabled="pruning"
               data-testid="prune-build-cache"
               @click="pruneBuildCache(false)"
             >
-              <Loader2 v-if="pruning" class="size-3 animate-spin" />
+              <Loader2 v-if="pruningMode === 'dangling'" class="size-3.5 animate-spin" />
+              <Trash2 v-else class="size-3.5" />
               {{ t('dashboard.diskUsage.pruneBuildCache') }}
             </Button>
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
-              class="h-7 px-2 text-xs"
+              class="h-8 px-2.5 text-xs font-medium border-destructive/50 bg-destructive/15 text-destructive hover:bg-destructive/25"
               :disabled="pruning"
               data-testid="prune-all-build-cache"
               @click="pruneBuildCache(true)"
             >
+              <Loader2 v-if="pruningMode === 'all'" class="size-3.5 animate-spin" />
+              <Eraser v-else class="size-3.5" />
               {{ t('dashboard.diskUsage.pruneAllBuildCache') }}
             </Button>
           </div>
           <div v-else class="mt-auto">
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
-              class="h-7 px-2 text-xs"
+              class="h-7 px-2.5 text-xs"
               :data-testid="`disk-manage-${item.key}`"
               @click="openManage(item.route)"
             >
               {{ t('dashboard.diskUsage.manage') }}
+              <ArrowRight class="size-3.5" />
             </Button>
           </div>
         </div>

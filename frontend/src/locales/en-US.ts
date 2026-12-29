@@ -73,6 +73,7 @@ export default {
       pruneAllConfirm: 'Prune all unused build cache entries? Subsequent local image builds may be slower.',
       pruneSuccess: 'Removed {count} build cache entries, reclaimed {size}',
       pruneEmpty: 'No build cache entries to reclaim',
+      pruneEmptyUseAll: 'No dangling build cache found; use "Prune All Unused Cache" to reclaim {size}',
       pruneFailed: 'Failed to prune build cache',
       loadFailed: 'Failed to load Docker disk usage',
       manage: 'Manage',

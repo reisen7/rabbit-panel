@@ -8,13 +8,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/network"
+	"github.com/docker/docker/api/types/registry"
 	"github.com/docker/docker/errdefs"
 	"github.com/gin-gonic/gin"
+	"github.com/opencontainers/go-digest"
 
 	"rabbit-panel/config"
 	model "rabbit-panel/model/container"
@@ -39,6 +42,11 @@ type upgradeRouterDocker struct {
 	createdImage       string
 	createdContainerID string
 	createdImageID     string
+	distributions      map[string]registry.DistributionInspect
+	distributionErrs   map[string]error
+	distributionMu     sync.Mutex
+	distributionImages []string
+	distributionAuths  []string
 }
 
 func (d *upgradeRouterDocker) ContainerList(context.Context, types.ContainerListOptions) ([]types.Container, error) {
@@ -67,6 +75,20 @@ func (d *upgradeRouterDocker) ImageInspectWithRaw(_ context.Context, imageID str
 		return image, nil, nil
 	}
 	return types.ImageInspect{}, nil, errors.New("No such image: " + imageID)
+}
+
+func (d *upgradeRouterDocker) DistributionInspect(_ context.Context, image, encodedRegistryAuth string) (registry.DistributionInspect, error) {
+	d.distributionMu.Lock()
+	d.distributionImages = append(d.distributionImages, image)
+	d.distributionAuths = append(d.distributionAuths, encodedRegistryAuth)
+	d.distributionMu.Unlock()
+	if err := d.distributionErrs[image]; err != nil {
+		return registry.DistributionInspect{}, err
+	}
+	if distribution, ok := d.distributions[image]; ok {
+		return distribution, nil
+	}
+	return registry.DistributionInspect{}, errors.New("No such image: " + image)
 }
 
 func (d *upgradeRouterDocker) ImagePull(_ context.Context, ref string, _ types.ImagePullOptions) (io.ReadCloser, error) {
@@ -192,6 +214,61 @@ func TestContainerUpdatesRouteListsAllSingleAndNotFound(t *testing.T) {
 	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/containers/updates?id=missing", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("missing id status=%d body=%s", rec.Code, rec.Body)
+	}
+}
+
+func TestContainerUpdatesRouteComparesDistributionDigest(t *testing.T) {
+	localDigest := "sha256:" + strings.Repeat("a", 64)
+	remoteDigest := "sha256:" + strings.Repeat("b", 64)
+	var upToDate registry.DistributionInspect
+	upToDate.Descriptor.Digest = digest.Digest(localDigest)
+	var updateAvailable registry.DistributionInspect
+	updateAvailable.Descriptor.Digest = digest.Digest(remoteDigest)
+	docker := &upgradeRouterDocker{
+		list: []types.Container{
+			{ID: "c1", Names: []string{"/web"}, Image: "nginx:latest"},
+			{ID: "c2", Names: []string{"/api"}, Image: "redis:7"},
+		},
+		inspects: map[string]types.ContainerJSON{
+			"c1": routerUpdateContainer("c1", "web", "nginx:latest", "img-1"),
+			"c2": routerUpdateContainer("c2", "api", "redis:7", "img-2"),
+		},
+		images: map[string]types.ImageInspect{
+			"img-1": {ID: "img-1", Os: "linux", Architecture: "amd64", RepoDigests: []string{"nginx@" + localDigest}},
+			"img-2": {ID: "img-2", Os: "linux", Architecture: "amd64", RepoDigests: []string{"redis@" + localDigest}},
+		},
+		distributions: map[string]registry.DistributionInspect{
+			"nginx:latest": upToDate,
+			"redis:7":      updateAvailable,
+		},
+	}
+	engine := newUpdatesRouterEngine(t, docker)
+
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/containers/updates", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("updates status=%d body=%s", rec.Code, rec.Body)
+	}
+	var response model.ContainerUpdatesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Items) != 2 || response.Summary.UpToDate != 1 || response.Summary.UpdateAvailable != 1 {
+		t.Fatalf("unexpected response: %+v", response)
+	}
+	if response.Items[0].Status != "up_to_date" || response.Items[0].RemoteDigest != localDigest {
+		t.Fatalf("up to date item: %+v", response.Items[0])
+	}
+	if response.Items[1].Status != "update_available" || response.Items[1].RemoteDigest != remoteDigest {
+		t.Fatalf("update available item: %+v", response.Items[1])
+	}
+	if len(docker.distributionImages) != 2 {
+		t.Fatalf("DistributionInspect calls = %v, want 2", docker.distributionImages)
+	}
+	for _, auth := range docker.distributionAuths {
+		if auth != "" {
+			t.Fatalf("unexpected registry auth for anonymous images: %q", auth)
+		}
 	}
 }
 
