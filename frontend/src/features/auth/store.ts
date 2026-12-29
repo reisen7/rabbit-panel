@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia'
+import { defineStore, getActivePinia } from 'pinia'
 import { ref, computed } from 'vue'
 import { authApi } from './api'
 import type { LoginRequest } from './types'
@@ -14,6 +14,7 @@ type LogoutResult = { ok: true } | { ok: false; error: unknown }
  * 页面刷新后由路由守卫触发 checkAuth 向服务端重建。
  */
 export const useAuthStore = defineStore('auth', () => {
+  const pinia = getActivePinia()
   const updateStore = useUpdateStore()
   // State
   const authenticated = ref(false)
@@ -55,11 +56,21 @@ export const useAuthStore = defineStore('auth', () => {
    * Clear local auth state without calling the API
    * Used when the session is already invalid (e.g. a 401 response)
    */
+  function resetContainerCreateSession(): void {
+    // Read the existing store from the Pinia registry to avoid a static import cycle
+    // through the container HTTP layer. A store that was never created has no state.
+    const registry = (pinia ?? getActivePinia()) as unknown as {
+      _s?: Map<string, { resetSession?: () => void }>
+    } | null
+    registry?._s?.get('containerCreate')?.resetSession?.()
+  }
+
   function clearSession(): void {
     authenticated.value = false
     username.value = null
     needChangePassword.value = false
     updateStore.resetAllState()
+    resetContainerCreateSession()
   }
 
   /**
@@ -110,6 +121,7 @@ export const useAuthStore = defineStore('auth', () => {
     login,
     logout,
     clearSession,
+    clearAuth: clearSession,
     changePassword,
     checkAuth,
   }

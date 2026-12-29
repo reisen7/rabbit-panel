@@ -6,6 +6,7 @@ import MainLayout from '@/layouts/MainLayout.vue'
 import Nodes from '@/features/node/Nodes.vue'
 import { useAuthStore } from '@/features/auth/store'
 import { useNodesStore } from '@/features/node/store'
+import { useContainerCreateStore } from '@/features/container/createStore'
 import { nodesApi } from '@/features/node/api'
 import request from '@/utils/request'
 
@@ -76,6 +77,67 @@ it.each([200, 401])('clears the session and force-stops polling after logout HTT
   expect(mocks.success).toHaveBeenCalledOnce()
   expect(mocks.push).toHaveBeenCalledExactlyOnceWith('/login')
   expect(mocks.error).not.toHaveBeenCalled()
+})
+
+it('clears container create session state including sensitive lastForm on logout', async () => {
+  const { pinia, auth } = signedIn()
+  const createStore = useContainerCreateStore(pinia)
+  createStore.minimize()
+  createStore.lastForm = {
+    image: 'nginx:latest',
+    name: 'web',
+    restart: 'no',
+    network: 'bridge',
+    ports: [],
+    volumes: [],
+    envs: [{ key: 'DB_PASSWORD', value: 'super-secret-logout-value' }],
+  }
+  createStore.streamLogs.push({ type: 'log', message: 'pulling image' })
+  createStore.requestPrefill({
+    image: 'redis:7',
+    name: 'cache',
+    restart: 'no',
+    network: 'bridge',
+    ports: [],
+    volumes: [],
+    envs: [{ key: 'API_TOKEN', value: 'prefill-secret-value' }],
+  })
+  expect(createStore.minimized).toBe(true)
+  expect(createStore.hasTaskState).toBe(true)
+  mockLogout(200)
+
+  expect(await auth.logout()).toEqual({ ok: true })
+
+  expect(createStore.minimized).toBe(false)
+  expect(createStore.hasTaskState).toBe(false)
+  expect(createStore.lastForm).toBeNull()
+  expect(createStore.pendingPrefill).toBeNull()
+  const serialized = JSON.stringify(createStore.$state)
+  expect(serialized).not.toContain('super-secret-logout-value')
+  expect(serialized).not.toContain('prefill-secret-value')
+})
+
+it('clears container create session state on 401 clearSession cleanup', () => {
+  const { pinia, auth } = signedIn()
+  const createStore = useContainerCreateStore(pinia)
+  createStore.minimize()
+  createStore.lastForm = {
+    image: 'nginx:latest',
+    name: 'web',
+    restart: 'no',
+    network: 'bridge',
+    ports: [],
+    volumes: [],
+    envs: [{ key: 'DB_PASSWORD', value: 'clear-session-secret' }],
+  }
+  createStore.streamLogs.push({ type: 'log', message: 'pulling image' })
+
+  auth.clearAuth()
+
+  expect(createStore.minimized).toBe(false)
+  expect(createStore.hasTaskState).toBe(false)
+  expect(createStore.lastForm).toBeNull()
+  expect(JSON.stringify(createStore.$state)).not.toContain('clear-session-secret')
 })
 
 it('shows an error and stays on the current page when the logout request fails', async () => {

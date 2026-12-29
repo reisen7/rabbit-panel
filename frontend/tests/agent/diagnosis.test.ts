@@ -344,6 +344,26 @@ describe('redactDiagnosticText', () => {
     )
     expect(containsResidualSecret(redacted)).toBe(false)
   })
+
+  it('redacts compact credential env keys and CLI password flags', () => {
+    const redacted = redactDiagnosticText(
+      [
+        'PGPASSWORD=supersecret',
+        'mysqlpwd=mysql-secret',
+        'redis-server --requirepass mypass --masterauth "master secret"',
+        'redis-cli --requirepass=inlinepass --port 6379',
+        'keyboard=en bypass=true author=alice max_tokens=10',
+      ].join('\n'),
+    )
+
+    expect(redacted).not.toMatch(/supersecret|mysql-secret|mypass|master secret|inlinepass/)
+    expect(redacted).toContain('PGPASSWORD=[REDACTED]')
+    expect(redacted).toContain('--requirepass [REDACTED]')
+    expect(redacted).toContain('--masterauth "[REDACTED]"')
+    expect(redacted).toContain('--requirepass=[REDACTED]')
+    expect(redacted).toContain('keyboard=en bypass=true author=alice max_tokens=10')
+    expect(containsResidualSecret(redacted)).toBe(false)
+  })
 })
 
 describe('redaction fixture vectors', () => {

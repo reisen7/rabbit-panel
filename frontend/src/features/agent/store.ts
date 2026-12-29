@@ -4,6 +4,11 @@ import { defineStore } from 'pinia'
 export type AgentActivity = 'idle' | 'chat' | 'preparingDiagnosis' | 'diagnosing'
 export type DiagnosisStatus = 'idle' | 'preparing' | 'streaming' | 'done' | 'error' | 'cancelled'
 
+export interface AgentMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
+
 /**
  * Global coordination store for the AI assistant.
  * It arbitrates the single active AI operation (chat or diagnosis) across the
@@ -22,6 +27,11 @@ export const useAgentStore = defineStore('agent', () => {
   const diagnosisNotices = ref<string[]>([])
   const diagnosisNeedsSettings = ref(false)
   const diagnosisRunId = ref(0)
+  // Chat history is shared across the Agent page and floating window so clearing
+  // one view immediately updates the other and stale history cannot be resent.
+  const messages = ref<AgentMessage[]>([])
+  const historyLoaded = ref(false)
+  const historyVersion = ref(0)
 
   let diagnosisCancel: (() => void) | null = null
 
@@ -74,6 +84,32 @@ export const useAgentStore = defineStore('agent', () => {
     diagnosisRunId.value = 0
   }
 
+  function setMessages(next: readonly AgentMessage[]): void {
+    messages.value = next.map((message) => ({ role: message.role, content: message.content }))
+    historyVersion.value++
+  }
+
+  function appendMessage(message: AgentMessage): void {
+    messages.value.push({ role: message.role, content: message.content })
+    historyVersion.value++
+  }
+
+  function updateMessage(index: number, message: AgentMessage): void {
+    if (index < 0 || index >= messages.value.length) return
+    messages.value.splice(index, 1, { role: message.role, content: message.content })
+    historyVersion.value++
+  }
+
+  function clearMessages(): void {
+    messages.value = []
+    historyLoaded.value = false
+    historyVersion.value++
+  }
+
+  function invalidateHistory(): void {
+    historyVersion.value++
+  }
+
   function closeDiagnosis(): void {
     if (
       diagnosisStatus.value === 'preparing' ||
@@ -103,6 +139,9 @@ export const useAgentStore = defineStore('agent', () => {
     diagnosisNotices,
     diagnosisNeedsSettings,
     diagnosisRunId,
+    messages,
+    historyLoaded,
+    historyVersion,
     isBusy,
     isChatBusy,
     isDiagnosing,
@@ -110,6 +149,11 @@ export const useAgentStore = defineStore('agent', () => {
     tryAcquire,
     transitionActivity,
     release,
+    setMessages,
+    appendMessage,
+    updateMessage,
+    clearMessages,
+    invalidateHistory,
     registerDiagnosisCancel,
     cancelDiagnosis,
     closeDiagnosis,

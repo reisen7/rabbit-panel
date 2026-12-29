@@ -1,4 +1,4 @@
-import { isMap, isPair, isScalar, isSeq, parseDocument } from 'yaml'
+import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, type Document } from 'yaml'
 
 export interface ComposeValidationIssue {
   severity: 'error' | 'warning'
@@ -50,9 +50,9 @@ function unescapeDoubleQuoted(value: string): string {
   return result
 }
 
-function findClosingQuote(raw: string, quote: "'" | '"'): number {
-  for (let i = 1; i < raw.length; i++) {
-    const ch = raw[i]
+function findClosingQuoteAt(text: string, quoteStart: number, quote: "'" | '"'): number {
+  for (let i = quoteStart + 1; i < text.length; i++) {
+    const ch = text[i]
     if (quote === '"' && ch === '\\') {
       i++
       continue
@@ -60,6 +60,11 @@ function findClosingQuote(raw: string, quote: "'" | '"'): number {
     if (ch === quote) return i
   }
   return -1
+}
+
+function findClosingQuote(raw: string, quote: "'" | '"'): number {
+  if (raw[0] !== quote) return -1
+  return findClosingQuoteAt(raw, 0, quote)
 }
 
 function parseDotEnvValue(rawValue: string): string {
@@ -76,17 +81,124 @@ function parseDotEnvValue(rawValue: string): string {
   return value
 }
 
+interface DotEnvAssignment {
+  prefix: string
+  rawKey: string
+  spacing: string
+  valueRaw: string
+  value: string
+}
+
+interface DotEnvSegment {
+  raw: string
+  eol: string
+  assignment: DotEnvAssignment | null
+}
+
+function splitDotEnvAssignment(raw: string): DotEnvAssignment | null {
+  let firstLine = raw
+  const newline = raw.indexOf('\n')
+  if (newline !== -1) {
+    firstLine = raw.slice(0, newline)
+    if (firstLine.endsWith('\r')) firstLine = firstLine.slice(0, -1)
+  }
+  const trimmedStart = firstLine.trimStart()
+  if (!trimmedStart || trimmedStart.startsWith('#')) return null
+  const leading = firstLine.slice(0, firstLine.length - trimmedStart.length)
+  let rest = trimmedStart
+  let exportPrefix = ''
+  const exportMatch = /^export\s+/.exec(rest)
+  if (exportMatch) {
+    exportPrefix = exportMatch[0]
+    rest = rest.slice(exportPrefix.length)
+  }
+  const separator = rest.indexOf('=')
+  if (separator === -1) return null
+  const rawKey = rest.slice(0, separator)
+  const key = rawKey.trim()
+  if (!key || /\s/.test(key)) return null
+  const valueIndex = leading.length + exportPrefix.length + separator + 1
+  const valueRaw = raw.slice(valueIndex)
+  const spacingMatch = /^([ \t]*)([\s\S]*)$/.exec(valueRaw)
+  const spacing = spacingMatch?.[1] ?? ''
+  const normalizedValueRaw = spacingMatch?.[2] ?? valueRaw
+  return {
+    prefix: leading + exportPrefix,
+    rawKey,
+    spacing,
+    valueRaw: normalizedValueRaw,
+    value: parseDotEnvValue(normalizedValueRaw),
+  }
+}
+
+function scanDotEnvSegments(content: string): DotEnvSegment[] {
+  const segments: DotEnvSegment[] = []
+  let pos = 0
+  while (pos < content.length) {
+    const lineEnd = content.indexOf('\n', pos)
+    let rawEnd: number
+    let eol: string
+    let nextPos: number
+    if (lineEnd === -1) {
+      rawEnd = content.length
+      eol = ''
+      nextPos = content.length
+    } else if (lineEnd > pos && content[lineEnd - 1] === '\r') {
+      rawEnd = lineEnd - 1
+      eol = '\r\n'
+      nextPos = lineEnd + 1
+    } else {
+      rawEnd = lineEnd
+      eol = '\n'
+      nextPos = lineEnd + 1
+    }
+    let raw = content.slice(pos, rawEnd)
+    const initial = splitDotEnvAssignment(raw)
+    const quote: '"' | "'" | null = initial?.valueRaw.startsWith('"')
+      ? '"'
+      : initial?.valueRaw.startsWith("'")
+        ? "'"
+        : null
+    if (quote && findClosingQuoteAt(initial!.valueRaw, 0, quote) === -1) {
+      while (nextPos < content.length) {
+        const nextLineEnd = content.indexOf('\n', nextPos)
+        let nextRawEnd: number
+        let nextEol: string
+        let afterNext: number
+        if (nextLineEnd === -1) {
+          nextRawEnd = content.length
+          nextEol = ''
+          afterNext = content.length
+        } else if (nextLineEnd > nextPos && content[nextLineEnd - 1] === '\r') {
+          nextRawEnd = nextLineEnd - 1
+          nextEol = '\r\n'
+          afterNext = nextLineEnd + 1
+        } else {
+          nextRawEnd = nextLineEnd
+          nextEol = '\n'
+          afterNext = nextLineEnd + 1
+        }
+        raw += eol + content.slice(nextPos, nextRawEnd)
+        eol = nextEol
+        nextPos = afterNext
+        const currentValueRaw = splitDotEnvAssignment(raw)?.valueRaw ?? ''
+        if (findClosingQuoteAt(currentValueRaw, 0, quote) !== -1) break
+      }
+    }
+    segments.push({ raw, eol, assignment: splitDotEnvAssignment(raw) })
+    pos = nextPos
+  }
+  return segments
+}
+
 export function parseDotEnv(content: string): Record<string, string> {
   const result: Record<string, string> = {}
-  for (const rawLine of content.split(/\r?\n/)) {
-    let line = rawLine.trimStart()
-    if (!line || line.startsWith('#')) continue
-    if (/^export\s+/.test(line)) line = line.replace(/^export\s+/, '')
-    const separator = line.indexOf('=')
-    if (separator === -1) continue
-    const key = line.slice(0, separator).trim()
-    if (!key || /\s/.test(key)) continue
-    result[key] = parseDotEnvValue(line.slice(separator + 1))
+  for (const segment of scanDotEnvSegments(content)) {
+    const assignment = segment.assignment
+    if (!assignment) continue
+    const key = assignment.rawKey.trim()
+    if (!key) continue
+    result[key] = assignment.value
   }
   return result
 }
@@ -310,26 +422,19 @@ function isEmptyEnvValue(rest: string): boolean {
   return false
 }
 
-function maskDotEnvLine(line: string): string {
-  if (line.trimStart().startsWith('#')) return line
-  const match = /^(\s*(?:export\s+)?)([^=]*)(=)(\s*)([\s\S]*)$/.exec(line)
-  if (!match) return line
-  const prefix = match[1] ?? ''
-  const rawKey = match[2] ?? ''
-  const equals = match[3] ?? ''
-  const spacing = match[4] ?? ''
-  const rest = match[5] ?? ''
-  const key = rawKey.trim()
-  if (!key || !SECRET_KEY_RE.test(key)) return line
-  if (isEmptyEnvValue(rest)) return line
-  const { value, comment } = splitInlineComment(rest)
-  if (value.trim() === '') return line
-  return `${prefix}${rawKey}${equals}${spacing}${MASKED_VALUE}${comment}`
+function maskDotEnvSegment(segment: DotEnvSegment): string {
+  const assignment = segment.assignment
+  if (!assignment) return segment.raw + segment.eol
+  const key = assignment.rawKey.trim()
+  if (!key || !SECRET_KEY_RE.test(key)) return segment.raw + segment.eol
+  if (isEmptyEnvValue(assignment.valueRaw)) return segment.raw + segment.eol
+  const { value, comment } = splitInlineComment(assignment.valueRaw)
+  if (value.trim() === '') return segment.raw + segment.eol
+  return `${assignment.prefix}${assignment.rawKey}=${assignment.spacing}${MASKED_VALUE}${comment}${segment.eol}`
 }
 
 export function maskDotEnvSecrets(content: string): string {
-  const parts = content.split(/(\r?\n)/)
-  return parts.map((part, index) => (index % 2 === 0 ? maskDotEnvLine(part) : part)).join('')
+  return scanDotEnvSegments(content).map(maskDotEnvSegment).join('')
 }
 
 /**
@@ -363,6 +468,22 @@ function isAiPlaceholderValue(value: string): boolean {
   return trimmed === '' || AI_PLACEHOLDER_ONLY_RE.test(trimmed)
 }
 
+const AI_ASSIGNMENT_RE =
+  /(^|[\s"'`(;&|])([A-Za-z_][A-Za-z0-9_.-]*)(=)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'`;|&)]+)/g
+
+function scrubCliAssignments(text: string): string {
+  return text.replace(
+    AI_ASSIGNMENT_RE,
+    (full, prefix: string, key: string, equals: string, rawValue: string) => {
+      if (!SECRET_KEY_RE.test(key)) return full
+      const quote = rawValue[0] === '"' || rawValue[0] === "'" ? rawValue[0] : ''
+      const inner = quote ? rawValue.slice(1, -1) : rawValue
+      if (isAiPlaceholderValue(inner)) return full
+      return `${prefix}${key}${equals}${quote}[REDACTED]${quote}`
+    },
+  )
+}
+
 function scrubCliCommandString(text: string): string {
   let out = text.replace(AI_URL_USERINFO_RE, '$1[REDACTED]@')
   out = out.replace(AI_CLI_INLINE_RE, (full, flag: string, sep: string, val: string) => {
@@ -370,17 +491,29 @@ function scrubCliCommandString(text: string): string {
     if (isAiPlaceholderValue(clean)) return full
     return `${flag}${sep}[REDACTED]`
   })
-  return out
+  return scrubCliAssignments(out)
 }
 
-function scrubCommandNode(node: unknown): void {
-  if (isScalar(node) && typeof node.value === 'string') {
-    node.value = scrubCliCommandString(node.value)
+function resolveYamlNode(node: unknown, doc: Document): unknown {
+  let current = node
+  for (let guard = 0; isAlias(current) && guard < 32; guard++) {
+    const target = current.resolve(doc)
+    if (!target) return current
+    current = target
+  }
+  return current
+}
+
+function scrubCommandNode(node: unknown, doc: Document): void {
+  const resolved = resolveYamlNode(node, doc)
+  if (isScalar(resolved) && typeof resolved.value === 'string') {
+    resolved.value = scrubCliCommandString(resolved.value)
     return
   }
-  if (!isSeq(node)) return
+  if (!isSeq(resolved)) return
   let redactNext = false
-  for (const item of node.items) {
+  for (const rawItem of resolved.items) {
+    const item = resolveYamlNode(rawItem, doc)
     if (!isScalar(item) || typeof item.value !== 'string') {
       redactNext = false
       continue
@@ -408,9 +541,11 @@ function scrubCommandNode(node: unknown): void {
   }
 }
 
-function scrubEnvironmentNode(node: unknown): void {
-  if (isSeq(node)) {
-    for (const item of node.items) {
+function scrubEnvironmentNode(node: unknown, doc: Document): void {
+  const resolved = resolveYamlNode(node, doc)
+  if (isSeq(resolved)) {
+    for (const rawItem of resolved.items) {
+      const item = resolveYamlNode(rawItem, doc)
       if (!isScalar(item) || typeof item.value !== 'string') continue
       const eqIdx = item.value.indexOf('=')
       if (eqIdx <= 0) continue
@@ -421,79 +556,109 @@ function scrubEnvironmentNode(node: unknown): void {
     }
     return
   }
-  if (isMap(node)) {
-    for (const pair of node.items) {
-      if (!isPair(pair) || !isScalar(pair.value)) continue
-      const val = pair.value.value
+  if (isMap(resolved)) {
+    for (const pair of resolved.items) {
+      if (!isPair(pair)) continue
+      const value = resolveYamlNode(pair.value, doc)
+      if (!isScalar(value)) continue
+      const val = value.value
       if (val === null || val === undefined) continue
-      const str = String(val)
-      if (!isAiPlaceholderValue(str)) {
-        pair.value.value = '[REDACTED]'
+      if (!isAiPlaceholderValue(String(val))) {
+        value.value = '[REDACTED]'
       }
     }
   }
 }
 
-function scrubYamlNode(node: unknown): void {
-  if (isMap(node)) {
-    for (const pair of node.items) {
+function scrubHealthcheckNode(node: unknown, doc: Document, seen: Set<unknown>): void {
+  const resolved = resolveYamlNode(node, doc)
+  if (!isMap(resolved)) {
+    scrubYamlNode(resolved, doc, seen)
+    return
+  }
+  for (const pair of resolved.items) {
+    if (!isPair(pair)) continue
+    const key = isScalar(pair.key) ? String(pair.key.value ?? '').trim().toLowerCase() : ''
+    if (key === 'test') {
+      scrubCommandNode(pair.value, doc)
+      continue
+    }
+    if (SECRET_KEY_RE.test(key)) {
+      const value = resolveYamlNode(pair.value, doc)
+      if (isScalar(value) && value.value != null) {
+        if (!isAiPlaceholderValue(String(value.value))) value.value = '[REDACTED]'
+        continue
+      }
+    }
+    scrubYamlNode(pair.value, doc, seen)
+  }
+}
+
+function scrubYamlNode(node: unknown, doc: Document, seen: Set<unknown> = new Set()): void {
+  const resolved = resolveYamlNode(node, doc)
+  if (isMap(resolved)) {
+    if (seen.has(resolved)) return
+    seen.add(resolved)
+    for (const pair of resolved.items) {
       if (!isPair(pair)) continue
       const key = isScalar(pair.key) ? String(pair.key.value ?? '').trim().toLowerCase() : ''
       if (key === 'environment') {
-        scrubEnvironmentNode(pair.value)
+        scrubEnvironmentNode(pair.value, doc)
         continue
       }
       if (key === 'command' || key === 'entrypoint') {
-        scrubCommandNode(pair.value)
+        scrubCommandNode(pair.value, doc)
         continue
       }
-      if (SECRET_KEY_RE.test(key) && isScalar(pair.value) && pair.value.value != null) {
-        if (!isAiPlaceholderValue(String(pair.value.value))) {
-          pair.value.value = '[REDACTED]'
+      if (key === 'healthcheck') {
+        scrubHealthcheckNode(pair.value, doc, seen)
+        continue
+      }
+      const value = resolveYamlNode(pair.value, doc)
+      if (SECRET_KEY_RE.test(key) && isScalar(value) && value.value != null) {
+        if (!isAiPlaceholderValue(String(value.value))) {
+          value.value = '[REDACTED]'
         }
         continue
       }
-      scrubYamlNode(pair.value)
+      scrubYamlNode(pair.value, doc, seen)
     }
     return
   }
-  if (isSeq(node)) {
-    for (const item of node.items) {
-      scrubYamlNode(item)
+  if (isSeq(resolved)) {
+    if (seen.has(resolved)) return
+    seen.add(resolved)
+    for (const item of resolved.items) {
+      const resolvedItem = resolveYamlNode(item, doc)
+      if (isScalar(resolvedItem) && typeof resolvedItem.value === 'string') {
+        resolvedItem.value = scrubCliCommandString(resolvedItem.value)
+      } else {
+        scrubYamlNode(resolvedItem, doc, seen)
+      }
     }
     return
   }
-  if (isScalar(node) && typeof node.value === 'string') {
-    node.value = scrubCliCommandString(node.value)
+  if (isScalar(resolved) && typeof resolved.value === 'string') {
+    resolved.value = scrubCliCommandString(resolved.value)
   }
 }
 
 /**
  * Structurally sanitizes Compose YAML before sending it as optional AI context:
  * redacts all literal environment values (preserving ${VAR} references), CLI secret
- * flags (--requirepass, --password, etc.), multiline sensitive scalars, and URLs.
+ * flags (--requirepass, --password, etc.), multiline sensitive scalars, health checks
+ * and anchored/aliased command arrays, and URLs.
+ * Returns null when the draft cannot be parsed safely so callers never send raw YAML.
  */
-export function sanitizeComposeYamlForAi(yamlContent: string): string {
+export function sanitizeComposeYamlForAi(yamlContent: string): string | null {
   if (!yamlContent.trim()) return ''
   const doc = parseDocument(yamlContent, { prettyErrors: true })
-  if (doc.errors.length === 0 && doc.contents) {
-    scrubYamlNode(doc.contents)
+  if (doc.errors.length > 0) return null
+  if (!doc.contents) return ''
+  try {
+    scrubYamlNode(doc.contents, doc)
     return doc.toString().trim()
+  } catch {
+    return null
   }
-  // Fallback line scrubbing if the user's draft currently has YAML syntax errors.
-  return yamlContent
-    .split(/\r?\n/)
-    .map((line) => {
-      const envItem = /^(\s*-\s*["']?[A-Za-z_][A-Za-z0-9_]*=)(.+?)(["']?\s*)$/.exec(line)
-      if (envItem && !isAiPlaceholderValue(envItem[2] ?? '')) {
-        return `${envItem[1]}[REDACTED]${envItem[3]}`
-      }
-      const keyVal = /^(\s*["']?[A-Za-z0-9_.-]*(?:PASS|PWD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL|PRIVATE|CERT|DSN|COOKIE|SESSION)[A-Za-z0-9_.-]*["']?\s*:\s*)(.+)$/.exec(line)
-      if (keyVal && !isAiPlaceholderValue(keyVal[2] ?? '')) {
-        return `${keyVal[1]}[REDACTED]`
-      }
-      return scrubCliCommandString(line)
-    })
-    .join('\n')
-    .trim()
 }

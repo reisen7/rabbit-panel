@@ -1,4 +1,5 @@
 import { ref, getCurrentInstance, onUnmounted } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useI18n } from '@/composables/useI18n'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
@@ -9,10 +10,7 @@ import { isAbortError } from '@/utils/sse'
 import { checkAgentConfig, consumeAgentStream } from './api'
 import { useAgentStore } from './store'
 
-export interface AgentMessage {
-  role: 'user' | 'assistant'
-  content: string
-}
+export type { AgentMessage } from './store'
 
 export type ConfirmState = 'pending' | 'approved' | 'done' | 'rejected' | 'expired'
 
@@ -34,8 +32,8 @@ export function useAgentChat(scrollToBottom: () => void) {
   const { t } = useI18n()
   const toast = useToast()
   const agentStore = useAgentStore()
+  const { messages, historyLoaded } = storeToRefs(agentStore)
 
-  const messages = ref<AgentMessage[]>([])
   // isThinking 在整个流式响应期间为 true（输入锁定），
   // 避免用户在等待确认的暂停间隙再次发送消息。
   const isThinking = ref(false)
@@ -108,8 +106,9 @@ export function useAgentChat(scrollToBottom: () => void) {
   }
 
   const loadHistory = async () => {
-    if (clearingHistory || isThinking.value || activeStreamController) return
+    if (clearingHistory || isThinking.value || activeStreamController || agentStore.isChatBusy) return
     const requestId = ++historyLoadSeq
+    const version = agentStore.historyVersion
     try {
       const response = await fetch('/api/agent/history')
       if (response.status === 401) {
@@ -118,14 +117,15 @@ export function useAgentChat(scrollToBottom: () => void) {
       }
       if (response.ok) {
         const data = await response.json()
-        // Late history responses must never overwrite an active or newly started conversation.
-        if (requestId !== historyLoadSeq) return
-        if (activeStreamController || isThinking.value) return
+        // Late history responses must never overwrite an active, cleared or newly started conversation.
+        if (requestId !== historyLoadSeq || version !== agentStore.historyVersion) return
+        if (activeStreamController || isThinking.value || agentStore.isChatBusy) return
         if (Array.isArray(data)) {
-          messages.value = data.map((m: { role: string; content: string }) => ({
+          agentStore.setMessages(data.map((m: { role: string; content: string }) => ({
             role: m.role as 'user' | 'assistant',
             content: m.content,
-          }))
+          })))
+          historyLoaded.value = true
           scrollToBottom()
         }
       }
@@ -141,6 +141,7 @@ export function useAgentChat(scrollToBottom: () => void) {
     }
     clearingHistory = true
     historyLoadSeq++
+    agentStore.invalidateHistory()
     try {
       const response = await fetch('/api/agent/history', { method: 'DELETE' })
       if (response.status === 401) {
@@ -150,7 +151,7 @@ export function useAgentChat(scrollToBottom: () => void) {
       if (!response.ok) {
         throw new Error(`HTTP error! status: ${response.status}`)
       }
-      messages.value = []
+      agentStore.clearMessages()
       confirmations.value = []
     } catch (e) {
       console.error('Failed to clear history:', e)
@@ -207,7 +208,7 @@ export function useAgentChat(scrollToBottom: () => void) {
     historyLoadSeq++
     isThinking.value = true
     waitingReply.value = true
-    messages.value.push({ role: 'user', content: userMsg })
+    agentStore.appendMessage({ role: 'user', content: userMsg })
     // 上一轮会话的确认卡片已失效，清掉避免误操作旧 ID
     confirmations.value = []
     onAccepted?.()
@@ -246,7 +247,7 @@ export function useAgentChat(scrollToBottom: () => void) {
         }
         const friendly = serverError ? mapFriendlyError(serverError) : `HTTP ${response.status}`
         toast.error(friendly)
-        messages.value.push({
+        agentStore.appendMessage({
           role: 'assistant',
           content: `**${t('agent.error')}**: ${friendly}`,
         })
@@ -267,10 +268,10 @@ export function useAgentChat(scrollToBottom: () => void) {
         if (!started) {
           started = true
           waitingReply.value = false
-          messages.value.push({ role: 'assistant', content: fullContent })
+          agentStore.appendMessage({ role: 'assistant', content: fullContent })
           assistantMsgIndex = messages.value.length - 1
-        } else {
-          messages.value.splice(assistantMsgIndex, 1, {
+        } else if (assistantMsgIndex >= 0) {
+          agentStore.updateMessage(assistantMsgIndex, {
             role: 'assistant',
             content: fullContent,
           })
@@ -301,7 +302,7 @@ export function useAgentChat(scrollToBottom: () => void) {
       )
 
       if (started && assistantMsgIndex >= 0) {
-        messages.value.splice(assistantMsgIndex, 1, {
+        agentStore.updateMessage(assistantMsgIndex, {
           role: 'assistant',
           content: fullContent,
         })
@@ -313,7 +314,7 @@ export function useAgentChat(scrollToBottom: () => void) {
       }
       console.error('Chat error:', error)
       toast.error(t('agent.connectionError'))
-      messages.value.push({
+      agentStore.appendMessage({
         role: 'assistant',
         content: `**${t('agent.error')}**: ${t('agent.responseError')}`,
       })

@@ -1,11 +1,30 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { DOMWrapper, enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import SshDialog from '@/features/node/components/SshDialog.vue'
 import { sshApi, type SshCredential, type SshKnownHost } from '@/features/node/sshApi'
 import type { NodeInfo } from '@/features/node/types'
 
-vi.mock('@xterm/xterm', () => ({ Terminal: vi.fn() }))
+const xtermMock = vi.hoisted(() => ({ instances: [] as Array<{ writes: unknown[] }> }))
+vi.mock('@xterm/xterm', () => {
+  class Terminal {
+    cols = 80
+    rows = 24
+    writes: unknown[] = []
+    constructor() {
+      xtermMock.instances.push(this)
+    }
+    loadAddon() {}
+    open() {}
+    onData() {}
+    onResize() {}
+    dispose() {}
+    write(data: unknown) { this.writes.push(data) }
+    clear() {}
+    focus() {}
+  }
+  return { Terminal }
+})
 
 enableAutoUnmount(afterEach)
 afterEach(() => {
@@ -31,6 +50,14 @@ const Select = defineComponent({
   },
 })
 
+const SshFileExplorerStub = defineComponent({
+  name: 'SshFileExplorer',
+  props: { conn: { type: Object, required: true }, active: Boolean },
+  setup() {
+    return () => h('div', { 'data-testid': 'sftp-explorer' })
+  },
+})
+
 function render() {
   return mount(SshDialog, {
     props: { visible: true, node: node('first') },
@@ -39,9 +66,39 @@ function render() {
       SelectTrigger: true,
       SelectContent: { template: '<slot />' },
       SelectItem: { props: ['value'], template: '<option :value="value"><slot /></option>' },
-      SshFileExplorer: true,
+      SshFileExplorer: SshFileExplorerStub,
     } },
     attachTo: document.body,
+  })
+}
+
+class FakeWebSocket {
+  static OPEN = 1
+  binaryType = 'blob'
+  readyState = 1
+  onopen: (() => void) | null = null
+  onmessage: ((event: { data: unknown }) => void) | null = null
+  onerror: (() => void) | null = null
+  onclose: ((event: { code: number; reason: string; wasClean: boolean }) => void) | null = null
+  sent: string[] = []
+  close = vi.fn()
+  constructor(public url: string) {
+    sockets.push(this)
+  }
+  send(data: string) {
+    this.sent.push(data)
+  }
+}
+
+const sockets: FakeWebSocket[] = []
+
+function installBrowserStubs() {
+  sockets.length = 0
+  vi.stubGlobal('WebSocket', FakeWebSocket)
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
   })
 }
 
@@ -105,4 +162,80 @@ it('never opens a WebSocket if the user cancels while saving a credential', asyn
   await dialog.setProps({ visible: false })
   await flushPromises()
   expect(openSocket).not.toHaveBeenCalled()
+})
+
+it('pins terminal payload, title and SFTP props to the frozen session during credential save', async () => {
+  vi.spyOn(sshApi, 'listCredentials').mockResolvedValue([])
+  let finishSave!: (record: SshCredential) => void
+  const save = vi.spyOn(sshApi, 'saveCredential')
+    .mockImplementation(() => new Promise(resolve => { finishSave = resolve }))
+  installBrowserStubs()
+  xtermMock.instances.length = 0
+  const dialog = render()
+  await flushPromises()
+  await content().get('#ssh-host').setValue('host-a.example.test')
+  await content().get('#ssh-username').setValue('alice')
+  await content().get('#ssh-password').setValue('secret-a')
+  await content().get('#ssh-save').trigger('click')
+  const footerButtons = content().get('[data-slot="dialog-footer"]').findAll('button')
+  await footerButtons[footerButtons.length - 1]!.trigger('click')
+  expect(save).toHaveBeenCalledOnce()
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    host: 'host-a.example.test', username: 'alice',
+  }))
+
+  const hostInput = content().get('#ssh-host')
+  expect(hostInput.attributes('disabled')).toBeDefined()
+  ;(hostInput.element as HTMLInputElement).value = 'host-b.example.test'
+  await hostInput.trigger('input')
+  finishSave(credential(9, 'first'))
+  await flushPromises()
+  await nextTick()
+
+  expect(content().text()).toContain('alice@host-a.example.test:22')
+  expect(content().text()).not.toContain('host-b.example.test')
+  expect(sockets).toHaveLength(1)
+  const socket = sockets[0]!
+  expect(socket.binaryType).toBe('arraybuffer')
+  socket.onopen?.()
+  expect(socket.sent).toHaveLength(1)
+  expect(JSON.parse(socket.sent[0]!)).toMatchObject({
+    type: 'connect', host: 'host-a.example.test', port: 22, username: 'alice', password: 'secret-a',
+  })
+  const explorer = dialog.findComponent(SshFileExplorerStub)
+  expect(explorer.props('conn')).toEqual({
+    host: 'host-a.example.test', port: 22, username: 'alice', password: 'secret-a',
+  })
+})
+
+it('writes split UTF-8 ArrayBuffer frames directly to the terminal without per-frame decoding', async () => {
+  vi.spyOn(sshApi, 'listCredentials').mockResolvedValue([])
+  installBrowserStubs()
+  xtermMock.instances.length = 0
+  render()
+  await flushPromises()
+  await content().get('#ssh-host').setValue('host-a.example.test')
+  await content().get('#ssh-username').setValue('root')
+  const footerButtons = content().get('[data-slot="dialog-footer"]').findAll('button')
+  await footerButtons[footerButtons.length - 1]!.trigger('click')
+  await flushPromises()
+  await nextTick()
+
+  expect(sockets).toHaveLength(1)
+  const socket = sockets[0]!
+  expect(socket.binaryType).toBe('arraybuffer')
+  const terminal = xtermMock.instances.at(-1)!
+  const bytes = new TextEncoder().encode('中')
+  expect(bytes).toHaveLength(3)
+
+  socket.onmessage?.({ data: bytes.slice(0, 1).buffer })
+  socket.onmessage?.({ data: bytes.slice(1).buffer })
+
+  expect(terminal.writes).toHaveLength(2)
+  expect(terminal.writes[0]).toBeInstanceOf(Uint8Array)
+  expect(terminal.writes[1]).toBeInstanceOf(Uint8Array)
+  const first = terminal.writes[0] as Uint8Array
+  const second = terminal.writes[1] as Uint8Array
+  const combined = new Uint8Array([...first, ...second])
+  expect(new TextDecoder().decode(combined)).toBe('中')
 })

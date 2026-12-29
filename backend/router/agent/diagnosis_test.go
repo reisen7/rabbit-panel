@@ -470,6 +470,21 @@ func TestDiagnosisRejectsResidualCredentialsWithoutEcho(t *testing.T) {
 			message: "api_key=sk-key-secret-marker-789",
 			secret:  "sk-key-secret-marker-789",
 		},
+		{
+			name:    "compact pgpassword env",
+			message: "PGPASSWORD=supersecret",
+			secret:  "supersecret",
+		},
+		{
+			name:    "redis requirepass flag",
+			message: "redis-server --requirepass myredispass",
+			secret:  "myredispass",
+		},
+		{
+			name:    "quoted redis requirepass flag",
+			message: `redis-server --requirepass "myredispass"`,
+			secret:  "myredispass",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -492,7 +507,7 @@ func TestDiagnosisRejectsResidualCredentialsWithoutEcho(t *testing.T) {
 	}
 
 	// 已脱敏占位符必须通过校验并正常流式返回。
-	redacted := "故障证据：\nAuthorization: Bearer [REDACTED]\nCookie: [REDACTED]\npassword=[REDACTED]\ntoken: [REDACTED]\napi_key=[REDACTED]"
+	redacted := "故障证据：\nAuthorization: Bearer [REDACTED]\nCookie: [REDACTED]\npassword=[REDACTED]\ntoken: [REDACTED]\napi_key=[REDACTED]\nPGPASSWORD=[REDACTED]\nredis-server --requirepass [REDACTED]\nredis-server --requirepass \"[REDACTED]\""
 	payload, err := json.Marshal(map[string]string{"message": redacted})
 	if err != nil {
 		t.Fatal(err)

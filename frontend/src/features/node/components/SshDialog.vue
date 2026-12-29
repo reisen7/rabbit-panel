@@ -55,6 +55,14 @@ interface ConnectPayload {
   rows: number
 }
 
+interface ActiveSession {
+  readonly host: string
+  readonly port: number
+  readonly username: string
+  readonly password: string
+  readonly credentialId: number | null
+}
+
 const props = defineProps<{
   visible: boolean
   node: NodeInfo | null
@@ -87,6 +95,7 @@ const credentials = ref<SshCredential[]>([])
 const selectedCredentialId = ref<string>('none')
 const deleteConfirmOpen = ref(false)
 const deleting = ref(false)
+const activeSession = ref<ActiveSession | null>(null)
 let sessionSeq = 0
 let lastPayload: ConnectPayload | null = null
 let connectStatusTimer: ReturnType<typeof setTimeout> | null = null
@@ -124,6 +133,7 @@ async function loadCredentials(nodeId: string, seq: number) {
 }
 
 function handleCredentialChange(value: unknown) {
+  if (connecting.value) return
   selectedCredentialId.value = String(value)
   const cred = selectedCredential.value
   if (cred) {
@@ -196,10 +206,20 @@ function normalizeHostAddress(rawHost: string, rawPort: number): HostAddress {
   return { host: value, port: normalizedPort }
 }
 
-const currentHostAddress = computed<HostAddress>(() => normalizeHostAddress(
-  selectedCredential.value?.host ?? host.value,
-  selectedCredential.value?.port ?? (port.value || 22),
-))
+const currentHostAddress = computed<HostAddress>(() => {
+  const session = activeSession.value
+  if (session) return { host: session.host, port: session.port }
+  const cred = selectedCredential.value
+  if (cred) return { host: cred.host, port: cred.port }
+  return normalizeHostAddress(host.value, port.value || 22)
+})
+
+const sessionLabel = computed(() => {
+  const session = activeSession.value
+  if (session) return `${session.username}@${session.host}:${session.port}`
+  const address = currentHostAddress.value
+  return `${username.value.trim()}@${address.host}:${address.port}`
+})
 
 async function loadKnownHosts() {
   const seq = sessionSeq
@@ -253,8 +273,18 @@ async function resetHostKey() {
   }
 }
 
-// SFTP 与终端共用同一套连接参数（凭证ID 或表单明文参数）
+// SFTP 与终端共用同一份冻结会话参数（凭证ID 或表单明文参数）。
 const sftpConn = computed<SshConnParams>(() => {
+  const session = activeSession.value
+  if (session) {
+    if (session.credentialId !== null) return { credential_id: session.credentialId }
+    return {
+      host: session.host,
+      port: session.port,
+      username: session.username,
+      password: session.password,
+    }
+  }
   const cred = selectedCredential.value
   if (cred) return { credential_id: cred.id }
   const address = currentHostAddress.value
@@ -332,16 +362,36 @@ function initTerminal() {
   resizeObserver.observe(terminalRef.value)
 }
 
-function buildPayload(cols: number, rows: number): ConnectPayload {
-  const base: ConnectPayload = { type: 'connect', cols, rows }
+function createActiveSession(): ActiveSession {
   const cred = selectedCredential.value
   if (cred) {
-    base.credential_id = cred.id
+    return Object.freeze({
+      host: cred.host,
+      port: cred.port,
+      username: cred.username,
+      password: '',
+      credentialId: cred.id,
+    })
+  }
+  const address = normalizeHostAddress(host.value, port.value || 22)
+  return Object.freeze({
+    host: address.host,
+    port: address.port,
+    username: username.value.trim(),
+    password: password.value,
+    credentialId: null,
+  })
+}
+
+function buildPayload(session: ActiveSession, cols: number, rows: number): ConnectPayload {
+  const base: ConnectPayload = { type: 'connect', cols, rows }
+  if (session.credentialId !== null) {
+    base.credential_id = session.credentialId
   } else {
-    base.host = host.value.trim()
-    base.port = port.value || 22
-    base.username = username.value.trim()
-    base.password = password.value
+    base.host = session.host
+    base.port = session.port
+    base.username = session.username
+    base.password = session.password
   }
   return base
 }
@@ -365,6 +415,7 @@ function openSocket(payload: ConnectPayload) {
   terminalMismatch.value = null
 
   const socket = new WebSocket(sshApi.getTerminalWsUrl())
+  socket.binaryType = 'arraybuffer'
   ws = socket
   socket.onopen = () => {
     if (ws !== socket) return
@@ -380,12 +431,17 @@ function openSocket(payload: ConnectPayload) {
   }
   socket.onmessage = (event) => {
     if (ws !== socket) return
-    if (event.data instanceof Blob) {
-      event.data.text().then((text) => {
-        if (ws === socket) terminal?.write(text)
+    const data: unknown = event.data
+    if (data instanceof ArrayBuffer || Object.prototype.toString.call(data) === '[object ArrayBuffer]') {
+      terminal?.write(new Uint8Array(data as ArrayBuffer))
+    } else if (ArrayBuffer.isView(data)) {
+      terminal?.write(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
+    } else if (data instanceof Blob) {
+      data.arrayBuffer().then((buffer) => {
+        if (ws === socket) terminal?.write(new Uint8Array(buffer))
       })
-    } else if (typeof event.data === 'string') {
-      terminal?.write(event.data)
+    } else if (typeof data === 'string') {
+      terminal?.write(data)
     }
   }
   socket.onerror = () => {
@@ -419,18 +475,22 @@ function openSocket(payload: ConnectPayload) {
 async function handleConnect() {
   const seq = sessionSeq
   if (!isCurrentSession(seq) || view.value !== 'form' || !canConnect.value || connecting.value) return
-  const payload = buildPayload(80, 24)
+  // Freeze all connection parameters before any async credential save so later form
+  // edits cannot desync the terminal, title or SFTP explorer.
+  const session = createActiveSession()
+  activeSession.value = session
+  const initialPayload = buildPayload(session, 80, 24)
   connecting.value = true
   try {
-    // 需要保存凭证时先落库（不影响本次连接，仍用表单里的密码直连）
-    if (saveCredential.value && props.node) {
+    // 需要保存凭证时先落库（不影响本次连接，仍用冻结表单里的密码直连）
+    if (saveCredential.value && session.credentialId === null && props.node) {
       try {
         const saved = await sshApi.saveCredential({
           node_id: props.node.id,
-          host: host.value.trim(),
-          port: port.value || 22,
-          username: username.value.trim(),
-          password: password.value,
+          host: session.host,
+          port: session.port,
+          username: session.username,
+          password: session.password,
         })
         if (!isCurrentSession(seq)) return
         const idx = credentials.value.findIndex((c) => c.id === saved.id)
@@ -452,7 +512,7 @@ async function handleConnect() {
     fitAddon?.fit()
     const cols = terminal?.cols ?? 80
     const rows = terminal?.rows ?? 24
-    lastPayload = { ...payload, cols, rows }
+    lastPayload = { ...initialPayload, cols, rows }
     openSocket(lastPayload)
   } finally {
     if (isCurrentSession(seq)) connecting.value = false
@@ -488,6 +548,7 @@ function backToForm() {
   // 否则下次重连时 if (!terminal) 跳过初始化，终端挂载在已脱离的旧节点上导致黑屏。
   disposeTerminal()
   lastPayload = null
+  activeSession.value = null
   view.value = 'form'
   terminalMismatch.value = null
   sftpMismatch.value = null
@@ -585,7 +646,7 @@ onBeforeUnmount(invalidateSession)
                 id="ssh-host"
                 v-model="host"
                 :placeholder="t('ssh.hostPlaceholder')"
-                :disabled="!!selectedCredential"
+                :disabled="!!selectedCredential || connecting"
                 class="bg-background"
               />
             </div>
@@ -597,7 +658,7 @@ onBeforeUnmount(invalidateSession)
                 type="number"
                 min="1"
                 max="65535"
-                :disabled="!!selectedCredential"
+                :disabled="!!selectedCredential || connecting"
                 class="bg-background"
               />
             </div>
@@ -610,7 +671,7 @@ onBeforeUnmount(invalidateSession)
                 id="ssh-username"
                 v-model="username"
                 :placeholder="t('ssh.usernamePlaceholder')"
-                :disabled="!!selectedCredential"
+                :disabled="!!selectedCredential || connecting"
                 class="bg-background"
               />
             </div>
@@ -621,7 +682,7 @@ onBeforeUnmount(invalidateSession)
                 v-model="password"
                 type="password"
                 :placeholder="selectedCredential ? t('ssh.passwordSaved') : t('ssh.passwordPlaceholder')"
-                :disabled="!!selectedCredential"
+                :disabled="!!selectedCredential || connecting"
                 class="bg-background"
                 @keyup.enter="handleConnect"
               />
@@ -629,7 +690,7 @@ onBeforeUnmount(invalidateSession)
           </div>
 
           <div class="flex items-center gap-2">
-            <Checkbox id="ssh-save" v-model="saveCredential" :disabled="!!selectedCredential" />
+            <Checkbox id="ssh-save" v-model="saveCredential" :disabled="!!selectedCredential || connecting" />
             <Label for="ssh-save" class="text-sm font-normal cursor-pointer">
               {{ t('ssh.saveCredential') }}
             </Label>
@@ -680,7 +741,7 @@ onBeforeUnmount(invalidateSession)
               <ArrowLeft class="size-4" />
             </Button>
             <DialogTitle>
-              {{ t('ssh.title') }} — {{ username }}@{{ host }}:{{ port }}
+              {{ t('ssh.title') }} — {{ sessionLabel }}
             </DialogTitle>
             <!-- 终端 / 文件 页签 -->
             <div class="flex items-center rounded-md border bg-muted/40 p-0.5 ml-2">

@@ -42,6 +42,7 @@ export const useContainerCreateStore = defineStore('containerCreate', () => {
   const pendingPrefill = ref<ContainerCreateForm | null>(null)
   const pendingTargetNode = ref<ContainerCreateTargetNode | null>(null)
   const prefillSeq = ref(0)
+  let sessionGeneration = 0
 
   const hasTaskState = computed(() => loading.value || streamLogs.value.length > 0)
   const latestLogLine = computed(() => {
@@ -74,6 +75,7 @@ export const useContainerCreateStore = defineStore('containerCreate', () => {
 
   async function start(form: ContainerCreateForm, payload: CreateContainerRequest): Promise<void> {
     if (activeController.value) return
+    const generation = sessionGeneration
     const nodeId = bindTargetNode()
     const controller = new AbortController()
     activeController.value = controller
@@ -86,14 +88,14 @@ export const useContainerCreateStore = defineStore('containerCreate', () => {
       const result = await containerApi.createStream(
         payload,
         (entry) => {
-          if (activeController.value !== controller) return
+          if (sessionGeneration !== generation || activeController.value !== controller) return
           if (entry.type === 'error') recordFailure(entry.message || t('container.createFailed'))
           else streamLogs.value.push(entry)
         },
         controller.signal,
         nodeId,
       )
-      if (activeController.value !== controller || errorMessage.value) return
+      if (sessionGeneration !== generation || activeController.value !== controller || errorMessage.value) return
       if (!result.container_id) {
         recordFailure(t('container.createUnconfirmed'))
         return
@@ -102,7 +104,7 @@ export const useContainerCreateStore = defineStore('containerCreate', () => {
       toast.success(t('container.createSuccess'))
       createdSignal.value++
     } catch (error: unknown) {
-      if (activeController.value !== controller) return
+      if (sessionGeneration !== generation || activeController.value !== controller) return
       if (isAbortError(error)) {
         cancel()
         return
@@ -160,6 +162,23 @@ export const useContainerCreateStore = defineStore('containerCreate', () => {
     return target
   }
 
+  function resetSession(): void {
+    sessionGeneration++
+    const controller = activeController.value
+    activeController.value = null
+    controller?.abort()
+    status.value = 'idle'
+    errorMessage.value = ''
+    streamLogs.value = []
+    minimized.value = false
+    restorePending.value = false
+    lastForm.value = null
+    pendingPrefill.value = null
+    pendingTargetNode.value = null
+    targetNodeId.value = null
+    targetNodeName.value = ''
+  }
+
   function reset(): void {
     if (loading.value) return
     status.value = 'idle'
@@ -198,5 +217,6 @@ export const useContainerCreateStore = defineStore('containerCreate', () => {
     consumePrefill,
     consumePrefillTarget,
     reset,
+    resetSession,
   }
 })

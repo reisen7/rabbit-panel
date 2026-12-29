@@ -143,7 +143,7 @@ func (s *Service) sampleOneContainerStat(ctx context.Context, c types.Container)
 	defer cancel()
 
 	var configuredLimit int64
-	if info, err := s.dockerRepo.ContainerInspect(reqCtx, c.ID); err == nil && info.HostConfig != nil {
+	if info, err := s.dockerRepo.ContainerInspect(reqCtx, c.ID); err == nil && info.ContainerJSONBase != nil && info.HostConfig != nil {
 		configuredLimit = info.HostConfig.Memory
 	}
 
@@ -274,7 +274,7 @@ func (s *Service) RunHealthAudit(ctx context.Context) (*model.HealthAuditRespons
 				inspectCtx, inspectCancel := context.WithTimeout(auditCtx, 3*time.Second)
 				info, err := s.dockerRepo.ContainerInspect(inspectCtx, c.ID)
 				inspectCancel()
-				if err != nil {
+				if err != nil || info.ContainerJSONBase == nil {
 					continue
 				}
 

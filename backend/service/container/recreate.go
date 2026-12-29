@@ -29,6 +29,14 @@ func (s *Service) recreateContainer(ctx context.Context, plan *configPlan, markE
 	if err := validateRecreation(plan.original, plan.confirmed); err != nil {
 		return model.ConfigResult{}, err
 	}
+	s.recreateMu.Lock()
+	if s.recreateClosing {
+		s.recreateMu.Unlock()
+		return model.ConfigResult{}, errors.New("服务正在关闭，已拒绝容器重建")
+	}
+	s.recreateWG.Add(1)
+	s.recreateMu.Unlock()
+	defer s.recreateWG.Done()
 	replacement, err := s.prepareReplacement(ctx, plan)
 	if err != nil {
 		return model.ConfigResult{}, err
@@ -56,6 +64,10 @@ func (s *Service) recreateContainer(ctx context.Context, plan *configPlan, markE
 	networks := networkConfig(plan.original, &plan.host)
 	created, err := s.dockerRepo.ContainerCreate(createCtx, replacement, &plan.host, networks, nil, plan.name)
 	cancelCreate()
+	created.ID = strings.TrimSpace(created.ID)
+	if err == nil && created.ID == "" {
+		err = errors.New("创建替代容器未返回有效容器 ID")
+	}
 	if created.ID != "" {
 		s.protectRecreationID(created.ID)
 		defer s.unprotectRecreationID(created.ID)
@@ -67,6 +79,8 @@ func (s *Service) recreateContainer(ctx context.Context, plan *configPlan, markE
 		switch {
 		case verifyErr != nil:
 			err = fmt.Errorf("验证新容器镜像失败: %w", verifyErr)
+		case createdInfo.ContainerJSONBase == nil:
+			err = errors.New("新容器状态缺失")
 		case createdInfo.Image == "" || createdInfo.Image != plan.ExpectedImageID:
 			err = errors.New("新容器镜像与预期不一致")
 		}
@@ -173,10 +187,11 @@ func isHealthcheckDisabled(health *container.HealthConfig) bool {
 }
 
 type containerBackup struct {
-	id           string
-	originalName string
-	backupName   string // Set only after a successful rename.
-	wasRunning   bool
+	id              string
+	originalName    string
+	backupName      string // Set only after a successful rename.
+	wasRunning      bool
+	renameAmbiguous bool // Rename request failed but Docker may have applied it.
 }
 
 func (s *Service) backupOriginal(parent context.Context, backup *containerBackup, original types.ContainerJSON, markExpectedStop func(string)) error {
@@ -189,10 +204,22 @@ func (s *Service) backupOriginal(parent context.Context, backup *containerBackup
 		}
 	}
 	renameCtx, cancelRename := context.WithTimeout(parent, backupRenameTimeout)
-	defer cancelRename()
 	name := fmt.Sprintf("%s-backup-%d", backup.originalName, time.Now().UnixNano())
-	if err := s.dockerRepo.ContainerRename(renameCtx, backup.id, name); err != nil {
-		return s.rollbackRecreation(parent, *backup, "", err)
+	renameErr := s.dockerRepo.ContainerRename(renameCtx, backup.id, name)
+	cancelRename()
+	if renameErr != nil {
+		// A timed-out or failed rename request may still have been applied by Docker.
+		// Mark it ambiguous so rollback re-inspects and restores the original name.
+		inspectCtx, cancelInspect := context.WithTimeout(parent, backupCleanupTimeout)
+		info, inspectErr := s.dockerRepo.ContainerInspect(inspectCtx, backup.id)
+		cancelInspect()
+		if inspectErr == nil && info.ContainerJSONBase != nil {
+			if currentName := strings.TrimPrefix(info.Name, "/"); currentName != "" && currentName != backup.originalName {
+				backup.backupName = currentName
+			}
+		}
+		backup.renameAmbiguous = true
+		return s.rollbackRecreation(parent, *backup, "", renameErr)
 	}
 	backup.backupName = name
 	return nil
@@ -397,6 +424,24 @@ func waitForReplacementProbe(ctx context.Context, delay time.Duration) error {
 	}
 }
 
+func (s *Service) restoreBackupName(ctx context.Context, backup containerBackup) error {
+	needsRename := backup.backupName != ""
+	if backup.renameAmbiguous {
+		info, err := s.dockerRepo.ContainerInspect(ctx, backup.id)
+		switch {
+		case err != nil || info.ContainerJSONBase == nil:
+			// Name cannot be confirmed; attempt to restore the original name.
+			needsRename = true
+		default:
+			needsRename = strings.TrimPrefix(info.Name, "/") != backup.originalName
+		}
+	}
+	if !needsRename {
+		return nil
+	}
+	return s.dockerRepo.ContainerRename(ctx, backup.id, backup.originalName)
+}
+
 func (s *Service) rollbackRecreation(ctx context.Context, backup containerBackup, replacementID string, cause error) error {
 	// Even when the operation has timed out, try every recovery step in order.
 	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), recoveryTimeout)
@@ -405,8 +450,8 @@ func (s *Service) rollbackRecreation(ctx context.Context, backup containerBackup
 	if replacementID != "" {
 		failures = errors.Join(failures, s.dockerRepo.ContainerRemove(recovery, replacementID, container.RemoveOptions{Force: true}))
 	}
-	if backup.backupName != "" {
-		failures = errors.Join(failures, s.dockerRepo.ContainerRename(recovery, backup.id, backup.originalName))
+	if backup.backupName != "" || backup.renameAmbiguous {
+		failures = errors.Join(failures, s.restoreBackupName(recovery, backup))
 	}
 	if backup.wasRunning {
 		failures = errors.Join(failures, s.dockerRepo.ContainerStart(recovery, backup.id, container.StartOptions{}))

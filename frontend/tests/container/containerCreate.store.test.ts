@@ -176,6 +176,47 @@ describe('containerCreate store', () => {
       .toEqual(['a', 'a'])
   })
 
+  it('resetSession aborts active stream, ignores late callbacks and clears sensitive task state', async () => {
+    let capturedSignal: AbortSignal | undefined
+    let emitLog: ((entry: { type: string; message: string }) => void) | undefined
+    vi.spyOn(containerApi, 'createStream').mockImplementation((_p, onMessage, signal) => {
+      capturedSignal = signal
+      emitLog = onMessage
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+      })
+    })
+    const store = useContainerCreateStore()
+    store.minimize()
+    store.requestPrefill({
+      ...form,
+      envs: [{ key: 'DB_PASSWORD', value: 'session-secret-value' }],
+    })
+    const task = store.start(
+      { ...form, envs: [{ key: 'API_TOKEN', value: 'last-form-secret' }] },
+      payload,
+    )
+    expect(store.isStreaming).toBe(true)
+    expect(store.hasTaskState).toBe(true)
+
+    store.resetSession()
+
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(store.loading).toBe(false)
+    expect(store.hasTaskState).toBe(false)
+    expect(store.minimized).toBe(false)
+    expect(store.lastForm).toBeNull()
+    expect(store.pendingPrefill).toBeNull()
+    expect(store.status).toBe('idle')
+    emitLog?.({ type: 'log', message: 'late secret session-secret-value' })
+    expect(store.streamLogs).toEqual([])
+    await task
+    expect(store.status).toBe('idle')
+    const serialized = JSON.stringify(store.$state)
+    expect(serialized).not.toContain('session-secret-value')
+    expect(serialized).not.toContain('last-form-secret')
+  })
+
   it('leaves a replacement task running when a cancelled task settles late', async () => {
     let finishFirst!: (result: { container_id: string }) => void
     let finishSecond!: (result: { container_id: string }) => void

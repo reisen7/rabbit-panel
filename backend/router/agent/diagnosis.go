@@ -26,22 +26,42 @@ const (
 )
 
 var (
-	diagnosisJWTRe              = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
-	diagnosisPEMRe              = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
-	diagnosisPEMEndRe           = regexp.MustCompile(`(?i)-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	diagnosisBase64LineRe       = regexp.MustCompile(`^[A-Za-z0-9+/=]{48,}$`)
-	diagnosisURLUserinfoRe      = regexp.MustCompile(`://([^@/\s]*)@`)
-	diagnosisDockerTimestampRe  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2}) `)
-	diagnosisComposePrefixRe    = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})\s*\|\s*`)
-	diagnosisProviderTokenRe    = regexp.MustCompile(`(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})`)
-	diagnosisAuthHeaderRe       = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization\b\s*[:=]\s*([^\r\n]*)`)
-	diagnosisCookieHeaderRe     = regexp.MustCompile(`(?i)\b(?:set-)?cookie\s*[:=]\s*([^\r\n]*)`)
-	diagnosisBearerRe           = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+([^\s,;]+)`)
-	diagnosisKeyValueKeyRe      = regexp.MustCompile(`([A-Za-z0-9_.-]+)[ \t]*(?:\\?["'])?[ \t]*[:=]`)
-	diagnosisCamelBoundaryRe    = regexp.MustCompile(`([a-z0-9])([A-Z])`)
-	diagnosisAcronymBoundaryRe  = regexp.MustCompile(`([A-Z])([A-Z][a-z])`)
-	diagnosisSensitiveSegmentRe = regexp.MustCompile(`(?i)(?:^|[_.-])(?:password|passwd|pwd|pass|token|secret|apikey|privatekey|key|auth|authorization|cookie|credential|dsn|session|sessionid)(?:$|[_.-])`)
-	diagnosisRedactedHeader     = regexp.MustCompile(`(?i)^\s*(?:(?:bearer|basic)\s+)?\[REDACTED\]\s*$`)
+	diagnosisJWTRe                = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
+	diagnosisPEMRe                = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
+	diagnosisPEMEndRe             = regexp.MustCompile(`(?i)-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	diagnosisBase64LineRe         = regexp.MustCompile(`^[A-Za-z0-9+/=]{48,}$`)
+	diagnosisURLUserinfoRe        = regexp.MustCompile(`://([^@/\s]*)@`)
+	diagnosisDockerTimestampRe    = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2}) `)
+	diagnosisComposePrefixRe      = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})\s*\|\s*`)
+	diagnosisProviderTokenRe      = regexp.MustCompile(`(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})`)
+	diagnosisAuthHeaderRe         = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization\b\s*[:=]\s*([^\r\n]*)`)
+	diagnosisCookieHeaderRe       = regexp.MustCompile(`(?i)\b(?:set-)?cookie\s*[:=]\s*([^\r\n]*)`)
+	diagnosisBearerRe             = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+([^\s,;]+)`)
+	diagnosisKeyValueKeyRe        = regexp.MustCompile(`([A-Za-z0-9_.-]+)[ \t]*(?:\\?["'])?[ \t]*[:=]`)
+	diagnosisCamelBoundaryRe      = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	diagnosisAcronymBoundaryRe    = regexp.MustCompile(`([A-Z])([A-Z][a-z])`)
+	diagnosisSensitiveSegmentRe   = regexp.MustCompile(`(?i)(?:^|[_.-])(?:password|passwd|pwd|pass|token|secret|apikey|privatekey|key|auth|authorization|cookie|credential|dsn|session|sessionid)(?:$|[_.-])`)
+	diagnosisCLISecretFlagRe      = regexp.MustCompile(`(?i)(?:^|[\s,'"\[\(])--?(?:requirepass|password|passwd|pass|secret|token|api-?key|auth|masterauth)(?:\s*=\s*|\s+)("(?:\\.|[^"\r\n])*"|'(?:\\.|[^'\r\n])*'|\[REDACTED\]|[^\s,'"\)\]]+)`)
+	diagnosisRedactedHeader       = regexp.MustCompile(`(?i)^\s*(?:(?:bearer|basic)\s+)?\[REDACTED\]\s*$`)
+	diagnosisCompactSensitiveKeys = map[string]struct{}{
+		"pgpassword":    {},
+		"mysqlpwd":      {},
+		"rediscliauth":  {},
+		"redisauth":     {},
+		"dbpass":        {},
+		"dbpassword":    {},
+		"rootpassword":  {},
+		"adminpassword": {},
+		"clientsecret":  {},
+		"accesskey":     {},
+		"secretkey":     {},
+		"privatekey":    {},
+		"authkey":       {},
+		"apitoken":      {},
+		"authtoken":     {},
+		"sessionsecret": {},
+	}
+	diagnosisCompactSecretSuffixes = []string{"password", "passwd", "secret", "token", "apikey", "privatekey"}
 )
 
 func isRedactedDiagnosisValue(value string) bool {
@@ -106,7 +126,19 @@ func containsDiagnosisURLCredentials(message string) bool {
 func isSensitiveDiagnosisKey(key string) bool {
 	key = diagnosisCamelBoundaryRe.ReplaceAllString(key, "${1}_${2}")
 	key = diagnosisAcronymBoundaryRe.ReplaceAllString(key, "${1}_${2}")
-	return diagnosisSensitiveSegmentRe.MatchString(key)
+	if diagnosisSensitiveSegmentRe.MatchString(key) {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(key))
+	if _, ok := diagnosisCompactSensitiveKeys[lower]; ok {
+		return true
+	}
+	for _, suffix := range diagnosisCompactSecretSuffixes {
+		if strings.HasSuffix(lower, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func containsDiagnosisProviderToken(message string) bool {
@@ -218,6 +250,11 @@ func containsResidualDiagnosisSecret(message string) bool {
 		}
 	}
 	for _, match := range diagnosisBearerRe.FindAllStringSubmatch(message, -1) {
+		if !isRedactedDiagnosisValue(match[1]) {
+			return true
+		}
+	}
+	for _, match := range diagnosisCLISecretFlagRe.FindAllStringSubmatch(message, -1) {
 		if !isRedactedDiagnosisValue(match[1]) {
 			return true
 		}

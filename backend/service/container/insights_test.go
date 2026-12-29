@@ -231,6 +231,51 @@ func TestGetTopContainersCapsScanAtMaxLimit(t *testing.T) {
 	}
 }
 
+func TestGetTopContainersHandlesMissingInspectBaseWithoutPanic(t *testing.T) {
+	mock := &insightsDockerMock{
+		containers: []types.Container{
+			{ID: "empty11223344", Names: []string{"/incomplete"}, Image: "nginx", State: "running"},
+		},
+		inspects: map[string]types.ContainerJSON{
+			"empty11223344": {},
+		},
+		stats: map[string]types.StatsJSON{
+			"empty11223344": {
+				Stats: types.Stats{
+					MemoryStats: types.MemoryStats{Usage: 50 << 20, Limit: 1024 << 20},
+				},
+			},
+		},
+	}
+	svc := New(mock, cacherepo.New())
+	resp, err := svc.GetTopContainers(context.Background(), true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(resp.Items) != 1 || resp.Items[0].Name != "incomplete" {
+		t.Fatalf("unexpected items: %+v", resp.Items)
+	}
+}
+
+func TestRunHealthAuditHandlesMissingInspectBaseWithoutPanic(t *testing.T) {
+	mock := &insightsDockerMock{
+		containers: []types.Container{
+			{ID: "empty11223344", Names: []string{"/incomplete"}, Image: "nginx", State: "running"},
+		},
+		inspects: map[string]types.ContainerJSON{
+			"empty11223344": {},
+		},
+	}
+	svc := New(mock, cacherepo.New())
+	audit, err := svc.RunHealthAudit(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if audit.ScannedContainers != 1 {
+		t.Fatalf("scanned = %d, want 1", audit.ScannedContainers)
+	}
+}
+
 func TestCalcCPUPercentHandlesCounterRegression(t *testing.T) {
 	for _, tc := range []struct {
 		name string

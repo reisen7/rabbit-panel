@@ -311,8 +311,21 @@ function handleFileChange(_content: string) {
 }
 
 async function handleAction(action: 'up' | 'down' | 'restart' | 'pull') {
-  if (!selectedProject.value) return
-  composeStore.executeAction(selectedProject.value, action)
+  const project = selectedProject.value
+  if (!project) return
+  const node = getTargetNodeId()
+  const nodeName = currentNodeName.value
+  if (action === 'down') {
+    const ok = await confirm({
+      title: t('common.warning'),
+      description: t('compose.confirmDown', { name: project, node: nodeName }),
+      confirmText: t('compose.down'),
+      cancelText: t('common.cancel'),
+      destructive: true,
+    })
+    if (!ok || selectedProject.value !== project || getTargetNodeId() !== node) return
+  }
+  composeStore.executeAction(project, action)
 }
 
 function handleClearOutput() {

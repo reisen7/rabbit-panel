@@ -128,6 +128,29 @@ describe('shared normalization', () => {
     expect(internal.text).toContain('com.docker.compose.secret')
   })
 
+  it.each(generators)('%s masks compact env passwords, CLI flags, entrypoints and health checks', generate => {
+    const input = config({
+      env: [{ key: 'PGPASSWORD', value: 'pg-env-secret' }],
+      cmd: ['redis-server', '--requirepass', 'mypass'],
+      entrypoint: ['sh', '-c', 'echo ok --password=entrypoint-secret'],
+    }, {
+      healthcheck: { test: ['CMD-SHELL', 'redis-cli --requirepass "health-secret" ping'] },
+    })
+    const original = structuredClone(input)
+
+    const result = generate(input)
+
+    expect(result.maskedCount).toBe(4)
+    expect(result.text).toContain('[REDACTED]')
+    expect(result.text).not.toMatch(/pg-env-secret|mypass|entrypoint-secret|health-secret/)
+    expect(generate(input)).toEqual(result)
+    expect(input).toEqual(original)
+    const raw = generate(input, { maskSensitiveEnv: false })
+    expect(raw.maskedCount).toBe(0)
+    expect(raw.text).toContain('mypass')
+    expect(raw.text).toContain('health-secret')
+  })
+
   it.each(generators)('%s retains the last env value and produces deterministic, unique warnings', generate => {
     const input = config({ env: ['first', 'second', 'last'].map(value => ({ key: 'MODE', value })) }, {
       warnings: ['bad mount'], volumesFrom: ['other:ro'],

@@ -86,11 +86,12 @@ function buildPayload(): ComposeGeneratePayload {
     language: language.value === 'en-US' ? 'en-US' : 'zh-CN',
   }
   if (includeContext.value) {
-    const yaml = props.existingYaml?.trim()
-      ? redactDiagnosticText(sanitizeComposeYamlForAi(props.existingYaml))
-      : ''
+    if (props.existingYaml?.trim()) {
+      const sanitized = sanitizeComposeYamlForAi(props.existingYaml)
+      // Never fall back to raw draft YAML when it cannot be parsed and scrubbed.
+      if (sanitized) payload.existing_yaml = redactDiagnosticText(sanitized)
+    }
     const env = props.existingEnv?.trim() ? stripDotEnvValues(props.existingEnv) : ''
-    if (yaml) payload.existing_yaml = yaml
     if (env) payload.existing_env = env
   }
   return payload

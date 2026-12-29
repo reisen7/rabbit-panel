@@ -28,6 +28,9 @@ type Service struct {
 	recreationProbeInterval     time.Duration
 	recreatingMu                sync.Mutex
 	recreatingIDs               map[string]struct{}
+	recreateMu                  sync.Mutex
+	recreateClosing             bool
+	recreateWG                  sync.WaitGroup
 	topCache                    topStatsCache
 	updateCacheMu               sync.Mutex
 	updateCache                 map[string]imageUpdateCacheEntry
@@ -50,6 +53,23 @@ func New(dr dockerrepo.Repository, cr cacherepo.Repository) *Service {
 func (s *Service) configOperationLock() chan struct{} {
 	s.configLockOnce.Do(func() { s.configLock = make(chan struct{}, 1) })
 	return s.configLock
+}
+
+// Close stops accepting new container recreations and waits for in-flight
+// recreations to finish before the caller tears down repositories and Docker.
+func (s *Service) Close(ctx context.Context) {
+	s.recreateMu.Lock()
+	s.recreateClosing = true
+	s.recreateMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		s.recreateWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 func (s *Service) protectRecreationID(id string) {

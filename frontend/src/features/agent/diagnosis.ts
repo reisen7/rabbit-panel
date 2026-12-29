@@ -1,7 +1,7 @@
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { stripAnsi } from '@/utils/logHighlight'
-import { isSensitiveKey } from '@/shared/sensitiveKeys'
+import { isSensitiveKey, redactCliSecretLine } from '@/shared/sensitiveKeys'
 import { classifyLogLevel, stripDockerTimestamp } from '@/features/container/logs'
 import type { ContainerConfig } from '@/features/container/types'
 import type { NotifyAlertRecord } from '@/features/notify/api'
@@ -553,6 +553,7 @@ function redactProviderTokens(line: string): string {
 function redactSingleLine(line: string): string {
   if (!line) return ''
   let out = redactHeaderLine(line)
+  out = redactCliSecretLine(out)
   // Mask the entire assignment before a URL or JWT can insert a ']' inside its value.
   out = redactKeyValues(out)
   out = redactJwts(out)

@@ -77,6 +77,21 @@ func (f *fakeRemoteFile) ReadFrom(r io.Reader) (int64, error) {
 	return io.Copy(struct{ io.Writer }{f}, r)
 }
 
+func TestReadBoundedSftpContentEnforcesMaxSize(t *testing.T) {
+	exact := strings.Repeat("a", int(sftpMaxReadSize))
+	got, err := readBoundedSftpContent(strings.NewReader(exact), sftpMaxReadSize)
+	if err != nil {
+		t.Fatalf("exact maxBytes rejected: %v", err)
+	}
+	if got != exact {
+		t.Fatal("content mismatch for exact maxBytes")
+	}
+
+	if _, err := readBoundedSftpContent(strings.NewReader(exact+"b"), sftpMaxReadSize); err == nil {
+		t.Fatal("expected error for maxBytes+1 content")
+	}
+}
+
 func TestSftpAtomicWritePreservesOriginalOnFailure(t *testing.T) {
 	injected := errors.New("remote disk failure")
 	unsupported := fmt.Errorf("remote POSIX rename: %w", &sftp.StatusError{Code: uint32(sftp.ErrSSHFxOpUnsupported)})

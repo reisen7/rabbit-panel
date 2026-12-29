@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   Loader2,
@@ -41,6 +42,14 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 
+const MAX_CONTAINER_LOG_LINES = 2000
+const MAX_CONTAINER_LOG_BYTES = 2 * 1024 * 1024
+const textEncoder = new TextEncoder()
+
+function utf8ByteLength(text: string): number {
+  return textEncoder.encode(text).length
+}
+
 const { t } = useI18n()
 const toast = useToast()
 const agentStore = useAgentStore()
@@ -77,8 +86,10 @@ const showTimestamps = ref(true)
 const fullscreen = ref(false)
 const historyLoading = ref(false)
 const historyLoadFailed = ref(false)
+const truncated = ref(false)
 
 let connection: AbortController | undefined
+let retainedBytes = 0
 let generation = 0
 
 const filteredLogs = computed(() => filterLogEntries(logs.value, levelFilter.value, searchQuery.value))
@@ -113,16 +124,29 @@ function connectLogs() {
   const follow = !showAllLogs.value
   const entries: LogEntry[] = []
   logs.value = []
+  retainedBytes = 0
   isConnected.value = false
   historyLoading.value = !follow
   historyLoadFailed.value = false
+  truncated.value = false
+  let historyBytes = 0
+  let budgetReached = false
 
   const isCurrent = () => !signal.aborted && gen === generation
+  const finishHistoryBudget = () => {
+    if (!budgetReached || follow || gen !== generation) return false
+    logs.value = entries
+    historyLoading.value = false
+    isConnected.value = false
+    return true
+  }
 
   void (async () => {
     try {
       await containerApi.streamLogs(props.containerId, {
         follow,
+        // Request one extra sentinel line so a history with >MAX lines triggers the budget guard.
+        tail: follow ? undefined : MAX_CONTAINER_LOG_LINES + 1,
         timestamps: showTimestamps.value,
         nodeId: props.nodeId,
         signal,
@@ -130,17 +154,31 @@ function connectLogs() {
           if (isCurrent()) isConnected.value = true
         },
         onLine: (line) => {
-          if (!isCurrent() || !line) return
+          if (budgetReached || !isCurrent() || !line) return
           const entry = line.replace(/\\n/g, '\n').replace(/\\r/g, '\r')
-          const logEntry = makeLogEntry(entry)
+          const lineBytes = utf8ByteLength(entry) + 1
           if (follow) {
-            logs.value.push(logEntry)
-            if (logs.value.length > 10000) logs.value = logs.value.slice(-5000)
-          } else {
-            entries.push(logEntry)
+            logs.value.push(makeLogEntry(entry))
+            retainedBytes += lineBytes
+            while (logs.value.length > MAX_CONTAINER_LOG_LINES || retainedBytes > MAX_CONTAINER_LOG_BYTES) {
+              const removed = logs.value.shift()
+              if (!removed) break
+              retainedBytes = Math.max(0, retainedBytes - utf8ByteLength(removed.raw) - 1)
+              truncated.value = true
+            }
+            return
           }
+          if (entries.length >= MAX_CONTAINER_LOG_LINES || historyBytes + lineBytes > MAX_CONTAINER_LOG_BYTES) {
+            truncated.value = true
+            budgetReached = true
+            controller.abort()
+            return
+          }
+          entries.push(makeLogEntry(entry))
+          historyBytes += lineBytes
         },
       })
+      if (finishHistoryBudget()) return
       if (!isCurrent()) return
       if (follow) {
         isConnected.value = false
@@ -149,6 +187,7 @@ function connectLogs() {
         historyLoading.value = false
       }
     } catch {
+      if (finishHistoryBudget()) return
       if (!isCurrent()) return
       isConnected.value = false
       historyLoading.value = false
@@ -196,6 +235,8 @@ function diagnoseContainerLogs() {
 
 function clearLogs() {
   logs.value = []
+  retainedBytes = 0
+  truncated.value = false
 }
 
 function exportLogs() {
@@ -385,6 +426,14 @@ onUnmounted(() => {
           <span v-else class="inline-flex items-center gap-1.5 text-destructive">
             <XCircle class="size-3.5" />
             {{ t('container.disconnected') }}
+          </span>
+          <span
+            v-if="truncated"
+            data-testid="logs-truncated"
+            class="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400"
+          >
+            <AlertTriangle class="size-3.5" />
+            {{ t('container.logsTruncated') }}
           </span>
 
           <span class="flex flex-wrap items-center gap-2 tabular-nums">

@@ -357,6 +357,41 @@ describe('agent chat and diagnosis coordination', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('shares history between page and float consumers so clearing one prevents stale resend', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/agent/history' && (!init?.method || init.method === 'GET')) {
+        return Response.json([{ role: 'user', content: 'deleted-history-secret' }])
+      }
+      if (url === '/api/agent/history' && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 })
+      }
+      if (url === '/api/agent/chat' && init?.method === 'POST') return okStreamResponse()
+      throw new Error(`unexpected fetch ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const store = useAgentStore()
+    const page = useAgentChat(() => {})
+    const float = useAgentChat(() => {})
+
+    await page.loadHistory()
+    expect(page.messages.value).toEqual([{ role: 'user', content: 'deleted-history-secret' }])
+    expect(float.messages.value).toEqual([{ role: 'user', content: 'deleted-history-secret' }])
+
+    await float.clearHistory()
+    expect(page.messages.value).toEqual([])
+    expect(float.messages.value).toEqual([])
+    expect(store.historyLoaded).toBe(false)
+
+    const accepted = await page.sendMessage('fresh question')
+    expect(accepted).toBe(true)
+    const chatCall = fetchMock.mock.calls.find(([url]) => String(url) === '/api/agent/chat')
+    expect(chatCall).toBeDefined()
+    const body = JSON.parse(String(chatCall?.[1]?.body)) as { history: unknown[] }
+    expect(body.history).toEqual([])
+    expect(JSON.stringify(body)).not.toContain('deleted-history-secret')
+  })
+
   it('closeDiagnosis aborts active diagnosis, clears state and releases the lock', async () => {
     let streamSignal: AbortSignal | undefined
     vi.mocked(streamDiagnosis).mockImplementation((_payload, options) => {

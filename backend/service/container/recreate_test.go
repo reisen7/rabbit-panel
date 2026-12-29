@@ -706,3 +706,196 @@ func TestRecreationAcceptsHealthcheckAtFinalDeadlineProbe(t *testing.T) {
 		}
 	})
 }
+
+type emptyCreatedIDDocker struct {
+	*configDocker
+}
+
+func (d *emptyCreatedIDDocker) ContainerCreate(_ context.Context, c *container.Config, h *container.HostConfig, n *network.NetworkingConfig, _ interface{}, name string) (container.CreateResponse, error) {
+	d.config, d.host, d.net = c, h, n
+	if err := d.event("create:" + name); err != nil {
+		return container.CreateResponse{}, err
+	}
+	return container.CreateResponse{}, nil
+}
+
+func TestRecreationEmptyCreatedIDRollsBackAndPreservesOriginal(t *testing.T) {
+	d := configFixture()
+	d.inspect.State.Running = false
+	wrapped := &emptyCreatedIDDocker{configDocker: d}
+	result, err := New(wrapped, nil).SaveConfig(context.Background(), model.ContainerConfigRequest{
+		ContainerID: "original", Revision: ConfigRevision(d.inspect), ConfirmRecreate: true,
+		Changes: model.ContainerChanges{Cmd: []string{"new"}},
+	}, SaveChanges, nil)
+	if err == nil || result.Recreated || !strings.Contains(err.Error(), "未返回有效容器 ID") || !strings.Contains(err.Error(), "已恢复原容器") {
+		t.Fatalf("result=%+v err=%v events=%v", result, err, d.events)
+	}
+	wantEvents := []string{"rename:backup", "create:web", "rename:web"}
+	if !slices.Equal(d.events, wantEvents) {
+		t.Fatalf("events = %v, want %v", d.events, wantEvents)
+	}
+}
+
+type nilBaseUpgradeDocker struct {
+	*upgradeImageRecreationDocker
+}
+
+func (d *nilBaseUpgradeDocker) ContainerInspect(ctx context.Context, id string) (types.ContainerJSON, error) {
+	if id == "replacement" {
+		return types.ContainerJSON{}, nil
+	}
+	return d.configDocker.ContainerInspect(ctx, id)
+}
+
+func TestUpgradeNilCreatedInspectBaseRollsBackAndPreservesOriginal(t *testing.T) {
+	d := configFixture()
+	d.inspect.State.Running = false
+	d.inspect.Config.Image = "nginx:latest"
+	d.inspect.Image = "sha256:old"
+	d.images = map[string]types.ImageInspect{
+		"nginx:latest": {ID: "sha256:expected"},
+		"sha256:old":   {ID: "sha256:old"},
+	}
+	wrapped := &nilBaseUpgradeDocker{upgradeImageRecreationDocker: &upgradeImageRecreationDocker{configDocker: d}}
+	result, err := New(wrapped, nil).UpgradeContainer(context.Background(), "original", "nginx:latest", "sha256:expected", model.RecreationChecks{}, nil)
+	if err == nil || result.Recreated || !strings.Contains(err.Error(), "已恢复原容器") || !strings.Contains(err.Error(), "新容器状态缺失") {
+		t.Fatalf("result=%+v err=%v events=%v", result, err, d.events)
+	}
+	wantEvents := []string{"rename:backup", "create:web", "remove:replacement", "rename:web"}
+	if !slices.Equal(d.events, wantEvents) {
+		t.Fatalf("events = %v, want %v", d.events, wantEvents)
+	}
+}
+
+type ambiguousRenameDocker struct {
+	*configDocker
+	currentName string
+}
+
+func (d *ambiguousRenameDocker) ContainerRename(_ context.Context, id, name string) error {
+	if strings.Contains(name, "-backup-") {
+		d.events = append(d.events, "rename:backup")
+		d.currentName = name
+		return errors.New("rename transport timeout")
+	}
+	if err := d.event("rename:" + name); err != nil {
+		return err
+	}
+	d.currentName = name
+	return nil
+}
+
+func (d *ambiguousRenameDocker) ContainerInspect(ctx context.Context, id string) (types.ContainerJSON, error) {
+	if id == "original" {
+		info := d.inspect
+		base := *info.ContainerJSONBase
+		base.Name = "/" + d.currentName
+		info.ContainerJSONBase = &base
+		return info, nil
+	}
+	return d.configDocker.ContainerInspect(ctx, id)
+}
+
+func TestRecreationAmbiguousRenameFailureRestoresOriginalName(t *testing.T) {
+	d := configFixture()
+	d.inspect.State.Running = false
+	wrapped := &ambiguousRenameDocker{configDocker: d, currentName: "web"}
+	result, err := New(wrapped, nil).SaveConfig(context.Background(), model.ContainerConfigRequest{
+		ContainerID: "original", Revision: ConfigRevision(d.inspect), ConfirmRecreate: true,
+		Changes: model.ContainerChanges{Cmd: []string{"new"}},
+	}, SaveChanges, nil)
+	if err == nil || result.Recreated || !strings.Contains(err.Error(), "已恢复原容器") || !strings.Contains(err.Error(), "rename transport timeout") {
+		t.Fatalf("result=%+v err=%v events=%v name=%q", result, err, d.events, wrapped.currentName)
+	}
+	wantEvents := []string{"rename:backup", "rename:web"}
+	if !slices.Equal(d.events, wantEvents) {
+		t.Fatalf("events = %v, want %v", d.events, wantEvents)
+	}
+	if wrapped.currentName != "web" {
+		t.Fatalf("original name not restored: %q", wrapped.currentName)
+	}
+}
+
+func TestRecreationCloseWaitsForInFlightAndRejectsNewRecreations(t *testing.T) {
+	const longID = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	base := configFixture()
+	base.inspect.ID = longID
+	d := &protectedRecreationDocker{
+		configDocker: base, blockCreate: true,
+		entered: make(chan struct{}), release: make(chan struct{}),
+	}
+	svc := New(d, cacherepo.New())
+	recreationDone := make(chan error, 1)
+	go func() {
+		result, err := svc.SaveConfig(ctx, model.ContainerConfigRequest{
+			ContainerID: longID, Revision: ConfigRevision(base.inspect), ConfirmRecreate: true,
+			Changes: model.ContainerChanges{Cmd: []string{"new"}},
+		}, SaveChanges, nil)
+		if err == nil && !result.Recreated {
+			err = errors.New("container was not recreated")
+		}
+		recreationDone <- err
+	}()
+	select {
+	case <-d.entered:
+	case err := <-recreationDone:
+		t.Fatalf("recreation finished before gate: %v", err)
+	case <-ctx.Done():
+		t.Fatal("recreation did not reach gate")
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		svc.Close(ctx)
+		close(closeDone)
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for {
+		svc.recreateMu.Lock()
+		closing := svc.recreateClosing
+		svc.recreateMu.Unlock()
+		if closing {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Close did not mark service as closing")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	plan := &configPlan{
+		original:  base.inspect,
+		confirmed: true,
+		changes:   model.ContainerChanges{Cmd: []string{"new"}},
+		mode:      SaveChanges,
+		name:      "web",
+		host:      *base.inspect.HostConfig,
+	}
+	if _, err := svc.recreateContainer(context.Background(), plan, nil); err == nil || !strings.Contains(err.Error(), "服务正在关闭，已拒绝容器重建") {
+		t.Fatalf("new recreation not rejected while closing: %v", err)
+	}
+
+	select {
+	case <-closeDone:
+		t.Fatal("Close returned while recreation was still in flight")
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	close(d.release)
+	select {
+	case err := <-recreationDone:
+		if err != nil {
+			t.Fatalf("recreation: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("recreation did not finish")
+	}
+	select {
+	case <-closeDone:
+	case <-ctx.Done():
+		t.Fatal("Close did not return after recreation finished")
+	}
+}

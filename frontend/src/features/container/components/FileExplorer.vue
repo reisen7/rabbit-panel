@@ -83,25 +83,26 @@ const pathSegments = computed(() => {
   return ['', ...segments]
 })
 
-let listVersion = 0
+let loadSeq = 0
 
-async function fetchFiles() {
+async function fetchFiles(targetPath = currentPath.value) {
   if (!props.containerId) return
 
-  const version = ++listVersion
+  const seq = ++loadSeq
   loading.value = true
   try {
-    const entries = await containerApi.filesList(props.containerId, currentPath.value, targetNodeId.value)
-    if (version !== listVersion) return
-    files.value = entries.sort((a, b) => {
+    const list = await containerApi.filesList(props.containerId, targetPath, targetNodeId.value)
+    if (seq !== loadSeq) return
+    currentPath.value = targetPath
+    files.value = [...list].sort((a, b) => {
       if (a.is_dir && !b.is_dir) return -1
       if (!a.is_dir && b.is_dir) return 1
       return a.name.localeCompare(b.name)
     })
   } catch {
-    if (version === listVersion) toast.error(t('file.loadError'))
+    if (seq === loadSeq) toast.error(t('file.loadError'))
   } finally {
-    if (version === listVersion) loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -109,14 +110,12 @@ function navigateToSegment(index: number) {
   if (index >= pathSegments.value.length - 1) return
 
   const newPath = '/' + pathSegments.value.slice(1, index + 1).join('/')
-  currentPath.value = newPath || '/'
-  fetchFiles()
+  fetchFiles(newPath || '/')
 }
 
 function handleRowDblClick(row: FileInfo) {
   if (row.is_dir) {
-    currentPath.value = row.path
-    fetchFiles()
+    fetchFiles(row.path)
   } else if (isTextFile(row.name)) {
     handleEdit(row)
   }
@@ -124,8 +123,7 @@ function handleRowDblClick(row: FileInfo) {
 
 function handleFileClick(row: FileInfo) {
   if (row.is_dir) {
-    currentPath.value = row.path
-    fetchFiles()
+    fetchFiles(row.path)
   }
 }
 
@@ -261,7 +259,7 @@ function formatTime(time: string): string {
 watch(
   [() => props.visible, () => props.containerId, targetNodeId],
   ([visible]) => {
-    listVersion++
+    loadSeq++
     files.value = []
     loading.value = showEditorDialog.value = showCreateDirDialog.value = false
     currentPath.value = '/'

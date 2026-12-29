@@ -223,6 +223,40 @@ describe('ComposeAiGenerateDialog', () => {
     expect(document.body.querySelector('[data-testid="compose-ai-error"]')).toBeNull()
   })
 
+  it('refuses to attach raw unparsable YAML as AI context', async () => {
+    vi.mocked(request.post).mockResolvedValueOnce({
+      data: { yaml: 'services:\n  web:', env: 'FOO=bar', summary: 'done' },
+    })
+    mountGenerateDialog({
+      existingYaml: [
+        'services:',
+        '  app:',
+        '    image: [unclosed',
+        '    environment:',
+        '      - DB_PASSWORD=raw-unparsed-secret',
+      ].join('\n'),
+      existingEnv: 'PLAIN=visible',
+    })
+    await flushPromises()
+
+    bodyQuery<HTMLButtonElement>('[data-testid="compose-ai-preset-redis"]').click()
+    await nextTick()
+    const checkbox = bodyQuery<HTMLButtonElement>('[data-testid="compose-ai-include-context"]')
+    checkbox.click()
+    await nextTick()
+    bodyQuery<HTMLButtonElement>('[data-testid="compose-ai-submit"]').click()
+    await flushPromises()
+
+    expect(request.post).toHaveBeenCalledTimes(1)
+    const [, payload] = vi.mocked(request.post).mock.calls[0] as [
+      string,
+      { existing_yaml?: string; existing_env?: string },
+    ]
+    expect(payload.existing_yaml).toBeUndefined()
+    expect(JSON.stringify(payload)).not.toContain('raw-unparsed-secret')
+    expect(JSON.stringify(payload)).not.toContain('unclosed')
+  })
+
   it('shows an inline error when generation fails', async () => {
     vi.mocked(request.post).mockRejectedValueOnce({
       response: { status: 502, data: { error: 'compose generation failed' } },

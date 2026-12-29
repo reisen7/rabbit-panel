@@ -91,9 +91,17 @@ func (s *Service) SftpRead(cl *sftp.Client, p string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(f)
+	return readBoundedSftpContent(f, sftpMaxReadSize)
+}
+
+// readBoundedSftpContent 在读取阶段再次限制大小，防止 Stat 之后文件增长绕过上限。
+func readBoundedSftpContent(r io.Reader, maxBytes int64) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if err != nil {
 		return "", err
+	}
+	if int64(len(data)) > maxBytes {
+		return "", fmt.Errorf("文件过大（>2MB），请下载后查看")
 	}
 	return string(data), nil
 }

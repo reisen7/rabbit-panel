@@ -308,6 +308,9 @@ func (app *App) Close(ctx context.Context) {
 		if app.MetricsService != nil {
 			app.MetricsService.Close(ctx)
 		}
+		if app.ContainerService != nil {
+			app.ContainerService.Close(ctx)
+		}
 		middleware.StopCaptcha()
 		node.CloseNodeTransportIdleConnections()
 		if app.SQLiteRepo != nil {

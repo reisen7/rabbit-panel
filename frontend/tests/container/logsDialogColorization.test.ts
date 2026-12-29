@@ -398,3 +398,77 @@ describe('ContainerLogsDialog AI diagnosis', () => {
     expect(button.attributes('disabled')).toBeDefined()
   })
 })
+
+describe('ContainerLogsDialog retention budget', () => {
+  it('requests tail 2001 and truncates history cleanly when the line budget is exceeded', async () => {
+    const calls: Array<Parameters<typeof containerApi.streamLogs>[1]> = []
+    vi.spyOn(containerApi, 'streamLogs').mockImplementation((_id, options) => {
+      calls.push(options)
+      return new Promise<void>((resolve) => {
+        options.signal.addEventListener('abort', () => resolve(), { once: true })
+        options.onOpen()
+        if (!options.follow) {
+          for (let index = 0; index < 2001; index++) options.onLine(`INFO line ${index}`)
+        }
+      })
+    })
+    const wrapper = mountDialog()
+    await flushPromises()
+
+    wrapper.findComponent(Switch).vm.$emit('update:modelValue', true)
+    await flushPromises()
+
+    expect(calls).toHaveLength(2)
+    const historyCall = calls[1]!
+    expect(historyCall.follow).toBe(false)
+    expect(historyCall.tail).toBe(2001)
+    expect(historyCall.signal.aborted).toBe(true)
+    expect(wrapper.text()).not.toContain(i18n.global.t('container.historyLoadFailed'))
+    const indicator = wrapper.find('[data-testid="logs-truncated"]')
+    expect(indicator.exists()).toBe(true)
+    expect(indicator.text()).toContain(i18n.global.t('container.logsTruncated'))
+    expect(wrapper.text()).toContain('INFO line 0')
+    expect(wrapper.text()).toContain('INFO line 1999')
+    expect(wrapper.text()).not.toContain('INFO line 2000')
+  })
+
+  it('keeps the truncation notice hidden when history returns exactly 2000 lines', async () => {
+    const calls: Array<Parameters<typeof containerApi.streamLogs>[1]> = []
+    vi.spyOn(containerApi, 'streamLogs').mockImplementation(async (_id, options) => {
+      calls.push(options)
+      options.onOpen()
+      if (!options.follow) {
+        for (let index = 0; index < 2000; index++) options.onLine(`INFO line ${index}`)
+      }
+    })
+    const wrapper = mountDialog()
+    await flushPromises()
+
+    wrapper.findComponent(Switch).vm.$emit('update:modelValue', true)
+    await flushPromises()
+
+    const historyCall = calls[1]!
+    expect(historyCall.follow).toBe(false)
+    expect(historyCall.tail).toBe(2001)
+    expect(historyCall.signal.aborted).toBe(false)
+    expect(wrapper.find('[data-testid="logs-truncated"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain(i18n.global.t('container.historyLoaded'))
+    expect(wrapper.text()).toContain('INFO line 1999')
+  })
+
+  it('trims live logs to the retention budget and marks them truncated', async () => {
+    const calls: Array<Parameters<typeof containerApi.streamLogs>[1]> = []
+    vi.spyOn(containerApi, 'streamLogs').mockImplementation(async (_id, options) => {
+      calls.push(options)
+      options.onOpen()
+      for (let index = 0; index < 2001; index++) options.onLine(`INFO line ${index}`)
+    })
+    const wrapper = mountDialog()
+    await flushPromises()
+
+    expect(calls[0]!.follow).toBe(true)
+    expect(wrapper.find('[data-testid="logs-truncated"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('INFO line 2000')
+    expect(wrapper.text()).not.toContain('INFO line 0')
+  })
+})

@@ -1,5 +1,7 @@
 import { Document, Scalar, YAMLMap, YAMLSeq } from 'yaml'
-import { isSensitiveKey, isSensitiveValue } from '@/shared/sensitiveKeys'
+import {
+  isSensitiveKey, isSensitiveValue, redactCliSecretArgs, redactCliSecretText,
+} from '@/shared/sensitiveKeys'
 import type { ContainerConfig, ContainerExportDetails } from './types'
 
 export interface ContainerExportOptions {
@@ -37,12 +39,77 @@ export function escapeComposeValue(value: string): string {
   return value.replace(/\$/g, () => '$$')
 }
 
+const REDACTED_VALUE = '[REDACTED]'
+
+function maskSecretAssignments(text: string): { text: string; maskedCount: number } {
+  let maskedCount = 0
+  const output = text.replace(
+    /(^|[\s"'`(;&|])([A-Za-z_][A-Za-z0-9_.-]*)(=)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'`;|&)]+)/g,
+    (full, prefix: string, key: string, equals: string, rawValue: string) => {
+      if (!isSensitiveKey(key)) return full
+      const quote = rawValue[0] === '"' || rawValue[0] === "'" ? rawValue[0] : ''
+      const inner = quote ? rawValue.slice(1, -1) : rawValue
+      if (!inner || inner === REDACTED_VALUE) return full
+      maskedCount++
+      return `${prefix}${key}${equals}${quote}${REDACTED_VALUE}${quote}`
+    },
+  )
+  return { text: output, maskedCount }
+}
+
+function maskSecretText(text: string, enabled: boolean): { text: string; maskedCount: number } {
+  if (!enabled || !text) return { text, maskedCount: 0 }
+  const cli = redactCliSecretText(text, REDACTED_VALUE)
+  const assignments = maskSecretAssignments(cli.text)
+  let maskedCount = cli.maskedCount + assignments.maskedCount
+  let output = assignments.text
+  if (isSensitiveValue(output)) {
+    output = REDACTED_VALUE
+    maskedCount++
+  }
+  return { text: output, maskedCount }
+}
+
+function maskCommandArgs(
+  args: readonly string[] | null | undefined,
+  enabled: boolean,
+): { args: string[] | null; maskedCount: number } {
+  if (args == null) return { args: null, maskedCount: 0 }
+  if (!enabled) return { args: [...args], maskedCount: 0 }
+  const cli = redactCliSecretArgs(args, REDACTED_VALUE)
+  let maskedCount = cli.maskedCount
+  const maskedArgs = cli.args.map((arg) => {
+    const masked = maskSecretText(arg, enabled)
+    maskedCount += masked.maskedCount
+    return masked.text
+  })
+  return { args: maskedArgs, maskedCount }
+}
+
+function maskHealthcheck(health: Healthcheck, enabled: boolean): { health: Healthcheck; maskedCount: number } {
+  if (!health) return { health, maskedCount: 0 }
+  const rawTest: unknown = health.test
+  if (typeof rawTest === 'string') {
+    const masked = maskSecretText(rawTest, enabled)
+    return {
+      health: { ...health, test: masked.text as unknown as string[] },
+      maskedCount: masked.maskedCount,
+    }
+  }
+  const test = Array.isArray(rawTest) ? rawTest.map((item) => String(item)) : []
+  const masked = maskCommandArgs(test, enabled)
+  return {
+    health: { ...health, test: masked.args ?? [] },
+    maskedCount: masked.maskedCount,
+  }
+}
+
 function normalizeEntries(config: ContainerConfig, options: ContainerExportOptions, warnings: Warnings) {
   let maskedCount = 0
   function mask(key: string, value: string): string {
     if (options.maskSensitiveEnv === false || !(isSensitiveKey(key) || isSensitiveValue(value))) return value
     maskedCount++
-    return '[REDACTED]'
+    return REDACTED_VALUE
   }
 
   const env = new Map<string, string>()
@@ -133,6 +200,11 @@ function normalizeExportConfig(config: ContainerConfig, options: ContainerExport
   }
   if (details?.volumesFrom?.length) warnings.add('volumesFromExternal')
   const entries = normalizeEntries(config, options, warnings)
+  const maskingEnabled = options.maskSensitiveEnv !== false
+  const command = maskCommandArgs(config.cmd, maskingEnabled)
+  const entrypoint = maskCommandArgs(config.entrypoint, maskingEnabled)
+  const healthcheck = maskHealthcheck(details?.healthcheck ?? null, maskingEnabled)
+  const maskedCount = entries.maskedCount + command.maskedCount + entrypoint.maskedCount + healthcheck.maskedCount
   const mounts = normalizeMounts(config, warnings)
   const network = normalizeNetwork(config, warnings)
   if (mounts.namedVolumes.size || network.networks.size) warnings.add('externalResources')
@@ -145,9 +217,12 @@ function normalizeExportConfig(config: ContainerConfig, options: ContainerExport
     [hostPath, containerPath, permissions].filter(Boolean).join(':'))
   return {
     ...entries, ...mounts, ...network, warnings, devices, hostname, restart,
+    maskedCount,
+    command: command.args,
+    entrypoint: entrypoint.args,
     name: config.name.replace(/^\/+/, ''),
     expose: details?.exposedPorts,
-    healthcheck: details?.healthcheck ?? null,
+    healthcheck: healthcheck.health,
     memory: formatMemory(details?.memoryBytes, config.memory),
     swap: formatMemory(details?.memorySwapBytes, config.memorySwap),
     reservation: formatMemory(details?.memoryReservationBytes, config.memoryRes),
@@ -232,8 +307,8 @@ export function generateComposeYaml(config: ContainerConfig, options: ContainerE
     ['working_dir', config.workingDir], ['tty', config.tty], ['stdin_open', config.stdin],
     ['read_only', config.readOnly], ['privileged', config.privileged],
     // Empty sequences explicitly clear the image defaults, unlike omitted fields.
-    ['entrypoint', config.entrypoint && sequence(config.entrypoint)],
-    ['command', config.cmd && sequence(config.cmd)],
+    ['entrypoint', data.entrypoint && sequence(data.entrypoint)],
+    ['command', data.command && sequence(data.command)],
     ['ports', data.ports], ['expose', data.expose], ['environment', data.environment],
     ['volumes', volumes], ['tmpfs', data.tmpfs], ['devices', data.devices],
     ['network_mode', data.networkMode], ['networks', composeNetworks(data.networks)],
@@ -320,9 +395,9 @@ export function generateDockerRunCommand(config: ContainerConfig, options: Conta
   if (data.healthcheck?.test[0] === 'NONE') lines.push('--no-healthcheck')
   else addRunHealthcheck(data.healthcheck, add, warnings)
 
-  const [entrypoint = '', ...args] = config.entrypoint ?? []
-  if (config.entrypoint) lines.push(`--entrypoint ${quotePosix(entrypoint)}`)
-  if (config.cmd?.length === 0) warnings.add('emptyCmdNotExpressible')
-  lines.push([config.image, ...args, ...(config.cmd ?? [])].map(quotePosix).join(' '))
+  const [entrypoint = '', ...args] = data.entrypoint ?? []
+  if (data.entrypoint) lines.push(`--entrypoint ${quotePosix(entrypoint)}`)
+  if (data.command?.length === 0) warnings.add('emptyCmdNotExpressible')
+  lines.push([config.image, ...args, ...(data.command ?? [])].map(quotePosix).join(' '))
   return { text: lines.join(' \\\n  '), maskedCount, warnings: [...warnings] }
 }

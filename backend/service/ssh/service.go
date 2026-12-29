@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,25 +35,62 @@ func New(repo sqlite.ISshRepository, dataDir string) (*Service, error) {
 	return &Service{repo: repo, gcm: gcm}, nil
 }
 
-// loadOrCreateSshKey 读取密钥文件；不存在则生成 32 字节随机密钥并落盘（0600）
+// loadOrCreateSshKey 读取密钥文件；不存在则生成 32 字节随机密钥并落盘（0600）。
+// 读取遇到非“文件不存在”错误时立即失败，绝不覆盖可能仍有效的现有密钥。
 func loadOrCreateSshKey(path string) ([]byte, error) {
-	if data, err := os.ReadFile(path); err == nil {
-		if key, err := base64.StdEncoding.DecodeString(stringTrimSpace(data)); err == nil && len(key) == 32 {
-			return key, nil
-		}
-		return nil, fmt.Errorf("SSH 密钥文件损坏: %s", path)
+	data, err := os.ReadFile(path)
+	if err == nil {
+		return decodeSshKey(data, path)
 	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("读取 SSH 密钥失败: %w", err)
+	}
+
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, fmt.Errorf("生成 SSH 密钥失败: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return nil, err
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, fmt.Errorf("创建 SSH 密钥目录失败: %w", err)
 	}
-	if err := os.WriteFile(path, []byte(base64.StdEncoding.EncodeToString(key)), 0600); err != nil {
+
+	f, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(openErr, os.ErrExist) {
+		// 并发启动竞争：另一实例已创建密钥，改为读取并校验而非覆盖。
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("读取 SSH 密钥失败: %w", err)
+		}
+		return decodeSshKey(data, path)
+	}
+	if openErr != nil {
+		return nil, fmt.Errorf("写入 SSH 密钥失败: %w", openErr)
+	}
+
+	if err := writeSshKeyFile(f, base64.StdEncoding.EncodeToString(key)); err != nil {
+		_ = os.Remove(path)
 		return nil, fmt.Errorf("写入 SSH 密钥失败: %w", err)
 	}
 	return key, nil
+}
+
+func decodeSshKey(data []byte, path string) ([]byte, error) {
+	if key, err := base64.StdEncoding.DecodeString(stringTrimSpace(data)); err == nil && len(key) == 32 {
+		return key, nil
+	}
+	return nil, fmt.Errorf("SSH 密钥文件损坏: %s", path)
+}
+
+func writeSshKeyFile(f *os.File, encodedKey string) error {
+	if _, err := f.WriteString(encodedKey); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func mustAesCipher(key []byte) cipher.Block {

@@ -3,6 +3,8 @@ import {
   extractComposeEnvVars,
   maskDotEnvSecrets,
   parseDotEnv,
+  sanitizeComposeYamlForAi,
+  stripDotEnvValues,
   validateComposeYaml,
 } from '@/features/compose/validation'
 
@@ -43,6 +45,26 @@ describe('parseDotEnv', () => {
 
   it('handles CRLF input and later duplicate keys', () => {
     expect(parseDotEnv('A=1\r\nA=2\r\nB=3\r\n')).toEqual({ A: '2', B: '3' })
+  })
+
+  it('keeps multiline double and single quoted values under one key', () => {
+    const input = [
+      'CERT="line1',
+      'FOO=bar',
+      'line3"',
+      'NEXT=ok',
+      "SINGLE='a",
+      'INNER=value',
+      "b'",
+      'AFTER=done',
+    ].join('\n')
+    expect(parseDotEnv(input)).toEqual({
+      CERT: 'line1\nFOO=bar\nline3',
+      NEXT: 'ok',
+      SINGLE: 'a\nINNER=value\nb',
+      AFTER: 'done',
+    })
+    expect(stripDotEnvValues(input)).toBe('CERT=\nNEXT=\nSINGLE=\nAFTER=')
   })
 })
 
@@ -237,5 +259,56 @@ describe('maskDotEnvSecrets', () => {
   it('ignores comments and lines without assignments', () => {
     const input = '# SECRET=abc\n\n  # TOKEN=xyz\nNOT_AN_ASSIGNMENT\n'
     expect(maskDotEnvSecrets(input)).toBe(input)
+  })
+
+  it('masks multiline quoted secrets without exposing inner assignments', () => {
+    const input = 'CERT="line1\nFOO=bar\nline3"\nPLAIN=x\n'
+    expect(maskDotEnvSecrets(input)).toBe('CERT=••••••••\nPLAIN=x\n')
+  })
+})
+
+describe('sanitizeComposeYamlForAi', () => {
+  it('redacts healthcheck array secrets', () => {
+    const yaml = [
+      'services:',
+      '  app:',
+      '    image: nginx',
+      '    healthcheck:',
+      '      test: ["CMD", "redis-cli", "--requirepass", "hc-secret"]',
+      '      retries: 3',
+    ].join('\n')
+    const sanitized = sanitizeComposeYamlForAi(yaml)
+    expect(sanitized).not.toBeNull()
+    expect(sanitized).not.toContain('hc-secret')
+    expect(sanitized).toContain('[REDACTED]')
+  })
+
+  it('redacts anchored and aliased command arrays and healthcheck strings', () => {
+    const yaml = [
+      'services:',
+      '  redis:',
+      '    image: redis:7',
+      '    command: &redis_cmd',
+      '      - redis-server',
+      '      - --requirepass',
+      '      - anchored-secret',
+      '    healthcheck:',
+      '      test:',
+      '        - CMD-SHELL',
+      '        - redis-cli --requirepass "health-secret" ping',
+      '  cache:',
+      '    image: redis:7',
+      '    command: *redis_cmd',
+    ].join('\n')
+    const sanitized = sanitizeComposeYamlForAi(yaml)
+    expect(sanitized).not.toBeNull()
+    expect(sanitized).not.toContain('anchored-secret')
+    expect(sanitized).not.toContain('health-secret')
+    expect(sanitized).toContain('[REDACTED]')
+  })
+
+  it('returns a parse-error indicator instead of raw YAML on syntax errors', () => {
+    const raw = 'services:\n  app:\n    image: [unclosed\n    environment:\n      - DB_PASSWORD=raw-unparsed-secret'
+    expect(sanitizeComposeYamlForAi(raw)).toBeNull()
   })
 })

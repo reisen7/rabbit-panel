@@ -141,6 +141,7 @@ function connect() {
 
   const wsUrl = containerApi.getTerminalWsUrl(props.containerId, props.nodeId)
   const socket = new WebSocket(wsUrl)
+  socket.binaryType = 'arraybuffer'
   ws = socket
 
   socket.onopen = () => {
@@ -164,7 +165,9 @@ function connect() {
 
   socket.onmessage = (event) => {
     if (ws !== socket) return
-    if (event.data instanceof Blob) {
+    if (event.data instanceof ArrayBuffer) {
+      terminal?.write(new Uint8Array(event.data))
+    } else if (event.data instanceof Blob) {
       event.data.text().then((text) => {
         if (ws === socket) terminal?.write(text)
       })

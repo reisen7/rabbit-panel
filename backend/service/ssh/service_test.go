@@ -3,6 +3,7 @@ package ssh
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -73,6 +74,70 @@ func TestSshServiceKeyFilePermissions(t *testing.T) {
 	}
 	if info.IsDir() {
 		t.Fatal("key path is a directory")
+	}
+}
+
+func TestLoadOrCreateSshKeyReadErrorDoesNotOverwritePath(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), ".ssh_secret_key")
+	if err := os.MkdirAll(keyPath, 0700); err != nil {
+		t.Fatalf("create directory at key path: %v", err)
+	}
+
+	if _, err := loadOrCreateSshKey(keyPath); err == nil {
+		t.Fatal("expected read error when key path is a directory")
+	}
+	info, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("stat key path: %v", err)
+	}
+	if !info.IsDir() {
+		t.Fatal("directory key path was overwritten or replaced")
+	}
+}
+
+func TestLoadOrCreateSshKeyLoadsExistingKeyUnchanged(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), ".ssh_secret_key")
+	want := make([]byte, 32)
+	for i := range want {
+		want[i] = byte(i + 1)
+	}
+	encoded := base64.StdEncoding.EncodeToString(want)
+	if err := os.WriteFile(keyPath, []byte(encoded), 0600); err != nil {
+		t.Fatalf("write key file: %v", err)
+	}
+
+	got, err := loadOrCreateSshKey(keyPath)
+	if err != nil {
+		t.Fatalf("loadOrCreateSshKey: %v", err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("key mismatch: got %v want %v", got, want)
+	}
+	onDisk, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatalf("read key file: %v", err)
+	}
+	if string(onDisk) != encoded {
+		t.Fatal("existing key file content changed")
+	}
+}
+
+func TestLoadOrCreateSshKeyCreatesAndReloadsMissingKey(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), "nested", ".ssh_secret_key")
+
+	created, err := loadOrCreateSshKey(keyPath)
+	if err != nil {
+		t.Fatalf("create key: %v", err)
+	}
+	if len(created) != 32 {
+		t.Fatalf("created key length = %d, want 32", len(created))
+	}
+	reloaded, err := loadOrCreateSshKey(keyPath)
+	if err != nil {
+		t.Fatalf("reload key: %v", err)
+	}
+	if string(reloaded) != string(created) {
+		t.Fatal("reloaded key differs from created key")
 	}
 }
 
