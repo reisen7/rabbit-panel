@@ -168,6 +168,8 @@ describe('ComposeAiGenerateDialog', () => {
     vi.mocked(request.post).mockResolvedValueOnce({ data: result })
     const { state, applied } = mountGenerateDialog({
       existingYaml: [
+        'x-health: &health',
+        '  test: ["CMD", "tool", "--password", "DemoValue"]',
         'services:',
         '  db:',
         '    image: postgres:16',
@@ -176,6 +178,8 @@ describe('ComposeAiGenerateDialog', () => {
         '      - PGPASSWORD=demo-value',
         '      - PGPASSWORD_FALLBACK=${PGPASSWORD:-fallback-secret}',
         '      - SAFE_REF=${DB_PASS}',
+        '    healthcheck:',
+        '      <<: *health',
         '    x-secret-block:',
         '      DB_PASSWORD: |-',
         '        multiline-secret-val',
@@ -213,6 +217,7 @@ describe('ComposeAiGenerateDialog', () => {
     expect(payload.existing_yaml).not.toContain('fallback-secret')
     expect(payload.existing_yaml).not.toContain('super-redis-pass')
     expect(payload.existing_yaml).not.toContain('multiline-secret-val')
+    expect(payload.existing_yaml).not.toContain('DemoValue')
     expect(payload.existing_env).toBe('DB_PASSWORD=\nAPI_TOKEN=\nAPP_PORT=')
     expect(payload.existing_env).not.toContain('env-secret-value')
     expect(payload.existing_env).not.toContain('token-secret-value')

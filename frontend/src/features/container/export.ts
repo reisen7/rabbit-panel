@@ -107,9 +107,17 @@ function maskHealthcheck(health: Healthcheck, enabled: boolean): { health: Healt
 function normalizeEntries(config: ContainerConfig, options: ContainerExportOptions, warnings: Warnings) {
   let maskedCount = 0
   function mask(key: string, value: string): string {
-    if (options.maskSensitiveEnv === false || !(isSensitiveKey(key) || isSensitiveValue(value))) return value
-    maskedCount++
-    return REDACTED_VALUE
+    if (options.maskSensitiveEnv === false) return value
+    if (isSensitiveKey(key) || isSensitiveValue(value)) {
+      maskedCount++
+      return REDACTED_VALUE
+    }
+    const redacted = redactCliSecretText(value, REDACTED_VALUE)
+    if (redacted.maskedCount > 0) {
+      maskedCount += redacted.maskedCount
+      return redacted.text
+    }
+    return value
   }
 
   const env = new Map<string, string>()
@@ -201,10 +209,18 @@ function normalizeExportConfig(config: ContainerConfig, options: ContainerExport
   if (details?.volumesFrom?.length) warnings.add('volumesFromExternal')
   const entries = normalizeEntries(config, options, warnings)
   const maskingEnabled = options.maskSensitiveEnv !== false
-  const command = maskCommandArgs(config.cmd, maskingEnabled)
-  const entrypoint = maskCommandArgs(config.entrypoint, maskingEnabled)
+  const entrypointLen = config.entrypoint?.length ?? 0
+  const combinedCommand = maskCommandArgs(
+    [...(config.entrypoint ?? []), ...(config.cmd ?? [])],
+    maskingEnabled,
+  )
+  const maskedArgs = combinedCommand.args ?? []
+  const commandArgs = config.cmd == null ? config.cmd : maskedArgs.slice(entrypointLen)
+  const entrypointArgs = config.entrypoint == null
+    ? config.entrypoint
+    : maskedArgs.slice(0, entrypointLen)
   const healthcheck = maskHealthcheck(details?.healthcheck ?? null, maskingEnabled)
-  const maskedCount = entries.maskedCount + command.maskedCount + entrypoint.maskedCount + healthcheck.maskedCount
+  const maskedCount = entries.maskedCount + combinedCommand.maskedCount + healthcheck.maskedCount
   const mounts = normalizeMounts(config, warnings)
   const network = normalizeNetwork(config, warnings)
   if (mounts.namedVolumes.size || network.networks.size) warnings.add('externalResources')
@@ -218,8 +234,8 @@ function normalizeExportConfig(config: ContainerConfig, options: ContainerExport
   return {
     ...entries, ...mounts, ...network, warnings, devices, hostname, restart,
     maskedCount,
-    command: command.args,
-    entrypoint: entrypoint.args,
+    command: commandArgs,
+    entrypoint: entrypointArgs,
     name: config.name.replace(/^\/+/, ''),
     expose: details?.exposedPorts,
     healthcheck: healthcheck.health,

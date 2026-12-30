@@ -309,7 +309,10 @@ func (app *App) Close(ctx context.Context) {
 			app.MetricsService.Close(ctx)
 		}
 		if app.ContainerService != nil {
-			app.ContainerService.Close(ctx)
+			// Every recreation phase already has its own finite timeout, so drain
+			// without a synthetic cap even when the caller's context has expired.
+			// SQLite and Docker must outlive any in-flight recreation or rollback.
+			app.ContainerService.Close(context.WithoutCancel(ctx))
 		}
 		middleware.StopCaptcha()
 		node.CloseNodeTransportIdleConnections()

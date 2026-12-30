@@ -34,8 +34,9 @@ export function isSensitiveKey(key: string): boolean {
 
 const DEFAULT_CLI_PLACEHOLDER = '[REDACTED]'
 
-const CLI_SECRET_FLAG_PATTERN =
-  '(?:--?(?:requirepass|masterauth|password|passwd|pass|token|secret|api-?key|auth))'
+// Redis/Valkey CLIs use -a for their auth password; other commands use -a for ordinary flags.
+const CLI_TEXT_FLAG_PATTERN =
+  '(?:--?(?:requirepass|masterauth|password|passwd|pass|token|secret|api-?key|auth)|-a(?![A-Za-z0-9_-]))'
 
 const CLI_SECRET_FLAGS = new Set([
   '--requirepass', '--masterauth', '--password', '-password', '--passwd', '--pass',
@@ -44,8 +45,23 @@ const CLI_SECRET_FLAGS = new Set([
   '-apikey', '-auth',
 ])
 
+const REDIS_CLI_BINARIES = new Set(['redis-cli', 'redis-benchmark', 'valkey-cli'])
+const REDIS_CLI_NAME_RE = /(?:^|[^A-Za-z0-9_])(?:redis-cli|redis-benchmark|valkey-cli)(?=$|[^A-Za-z0-9_])/i
+
 const CLI_SECRET_LINE_RE = new RegExp(
-  `(?<![\\w-])(${CLI_SECRET_FLAG_PATTERN})(\\s*=\\s*|\\s+)("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s,'"\\)\\]\\};]+)`,
+  `(?<![\\w-])(${CLI_TEXT_FLAG_PATTERN})(\\s*=\\s*|\\s+)("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s'"\\x60;&|\\r\\n]+)`,
+  'gi',
+)
+
+// Quoted flag=value tokens, e.g. ["--requirepass=Some DemoValue"].
+const CLI_QUOTED_FLAG_EQ_RE = new RegExp(
+  `"(${CLI_TEXT_FLAG_PATTERN})(\\s*=\\s*)([^"\\r\\n]*)"|'(${CLI_TEXT_FLAG_PATTERN})(\\s*=\\s*)([^'\\r\\n]*)'`,
+  'gi',
+)
+
+// Quoted argv pairs inside JSON-style token lists, e.g. ["--requirepass","secret"].
+const CLI_QUOTED_ARGV_RE = new RegExp(
+  `(["'])(${CLI_TEXT_FLAG_PATTERN})\\1(\\s*,\\s*)((?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'))`,
   'gi',
 )
 
@@ -53,11 +69,49 @@ function isPlaceholderValue(value: string, placeholder: string): boolean {
   return value === placeholder
 }
 
+function isRedisCliBinary(token: string): boolean {
+  const base = token
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop()
+    ?.toLowerCase() ?? ''
+  return REDIS_CLI_BINARIES.has(base) || REDIS_CLI_BINARIES.has(base.replace(/\.exe$/, ''))
+}
+
+function precedingSegmentHasRedisCli(text: string, index: number): boolean {
+  let start = index
+  while (start > 0) {
+    const ch = text[start - 1]
+    if (ch === '\n' || ch === '\r' || ch === ';' || ch === '|' || ch === '&' || ch === ']') break
+    start--
+  }
+  return REDIS_CLI_NAME_RE.test(text.slice(start, index))
+}
+
+function replaceUnquotedCliValue(rawValue: string, placeholder: string): string | null {
+  if (rawValue === placeholder) return null
+  if (
+    rawValue.startsWith(placeholder) &&
+    /^[)\]},]+$/.test(rawValue.slice(placeholder.length))
+  ) {
+    return null
+  }
+  const trailingMatch = /[)\]},]+$/.exec(rawValue)
+  const trailing = trailingMatch?.[0] ?? ''
+  const core = rawValue.slice(0, rawValue.length - trailing.length)
+  if (!core) return placeholder
+  if (core === placeholder) return null
+  return `${placeholder}${trailing}`
+}
+
 /** Redacts secret CLI flag values embedded in an argv token list. */
 export function redactCliSecretArgs(
   args: readonly string[],
   placeholder = DEFAULT_CLI_PLACEHOLDER,
 ): { args: string[]; maskedCount: number } {
+  const hasRedisCli = args.some((raw) => isRedisCliBinary(String(raw)))
   const result: string[] = []
   let maskedCount = 0
   let redactNext = false
@@ -75,21 +129,24 @@ export function redactCliSecretArgs(
     }
     const trimmed = token.trim()
     const lower = trimmed.toLowerCase()
-    if (CLI_SECRET_FLAGS.has(lower)) {
+    if (CLI_SECRET_FLAGS.has(lower) || (hasRedisCli && lower === '-a')) {
       result.push(token)
       redactNext = true
       continue
     }
     const separator = trimmed.indexOf('=')
-    if (separator > 0 && CLI_SECRET_FLAGS.has(trimmed.slice(0, separator).toLowerCase())) {
-      const value = trimmed.slice(separator + 1)
-      if (!value || isPlaceholderValue(value, placeholder)) {
-        result.push(token)
-      } else {
-        result.push(`${trimmed.slice(0, separator + 1)}${placeholder}`)
-        maskedCount++
+    if (separator > 0) {
+      const flag = trimmed.slice(0, separator).trim().toLowerCase()
+      if (CLI_SECRET_FLAGS.has(flag) || (hasRedisCli && flag === '-a')) {
+        const value = trimmed.slice(separator + 1)
+        if (!value || isPlaceholderValue(value, placeholder)) {
+          result.push(token)
+        } else {
+          result.push(`${trimmed.slice(0, separator + 1)}${placeholder}`)
+          maskedCount++
+        }
+        continue
       }
-      continue
     }
     result.push(token)
   }
@@ -103,17 +160,88 @@ export function redactCliSecretText(
 ): { text: string; maskedCount: number } {
   if (!text) return { text, maskedCount: 0 }
   let maskedCount = 0
-  CLI_SECRET_LINE_RE.lastIndex = 0
-  const output = text.replace(
-    CLI_SECRET_LINE_RE,
-    (full, flag: string, separator: string, rawValue: string) => {
-      const quote =
-        rawValue[0] === '"' || rawValue[0] === "'" ? rawValue[0] : ''
+
+  // Step A: quoted flag=value tokens must be replaced as a whole so spaces inside
+  // the value cannot leak the tail or corrupt trailing punctuation.
+  CLI_QUOTED_FLAG_EQ_RE.lastIndex = 0
+  let output = text.replace(
+    CLI_QUOTED_FLAG_EQ_RE,
+    (
+      full: string,
+      dqFlag: string | undefined,
+      dqSeparator: string | undefined,
+      dqValue: string | undefined,
+      sqFlag: string | undefined,
+      sqSeparator: string | undefined,
+      sqValue: string | undefined,
+      offset: number,
+      source: string,
+    ) => {
+      const flag = dqFlag ?? sqFlag ?? ''
+      if (flag.toLowerCase() === '-a' && !precedingSegmentHasRedisCli(source, offset)) {
+        return full
+      }
+      const quote = dqFlag !== undefined ? '"' : "'"
+      const separator = dqSeparator ?? sqSeparator ?? ''
+      const value = dqValue ?? sqValue ?? ''
+      if (!value.trim() || isPlaceholderValue(value.trim(), placeholder)) return full
+      maskedCount++
+      return `${quote}${flag}${separator}${placeholder}${quote}`
+    },
+  )
+
+  // Step B: quoted argv pairs such as ["--requirepass","secret"].
+  CLI_QUOTED_ARGV_RE.lastIndex = 0
+  output = output.replace(
+    CLI_QUOTED_ARGV_RE,
+    (
+      full: string,
+      flagQuote: string,
+      flag: string,
+      separator: string,
+      rawValue: string,
+      offset: number,
+      source: string,
+    ) => {
+      if (flag.toLowerCase() === '-a' && !precedingSegmentHasRedisCli(source, offset)) {
+        return full
+      }
+      const quote = rawValue[0] ?? ''
       const inner = quote ? rawValue.slice(1, -1) : rawValue
       const trimmed = inner.trim()
       if (!trimmed || isPlaceholderValue(trimmed, placeholder)) return full
       maskedCount++
-      return `${flag}${separator}${quote}${placeholder}${quote}`
+      return `${flagQuote}${flag}${flagQuote}${separator}${quote}${placeholder}${quote}`
+    },
+  )
+
+  // Step C: general CLI flag + value pairs in plain command lines.
+  CLI_SECRET_LINE_RE.lastIndex = 0
+  output = output.replace(
+    CLI_SECRET_LINE_RE,
+    (
+      full: string,
+      flag: string,
+      separator: string,
+      rawValue: string,
+      offset: number,
+      source: string,
+    ) => {
+      if (flag.toLowerCase() === '-a' && !precedingSegmentHasRedisCli(source, offset)) {
+        return full
+      }
+      const quote = rawValue[0] === '"' || rawValue[0] === "'" ? rawValue[0] : ''
+      if (quote) {
+        const inner = rawValue.slice(1, -1)
+        const trimmed = inner.trim()
+        if (!trimmed || isPlaceholderValue(trimmed, placeholder)) return full
+        maskedCount++
+        return `${flag}${separator}${quote}${placeholder}${quote}`
+      }
+      const replaced = replaceUnquotedCliValue(rawValue, placeholder)
+      if (replaced === null) return full
+      maskedCount++
+      return `${flag}${separator}${replaced}`
     },
   )
   return { text: output, maskedCount }

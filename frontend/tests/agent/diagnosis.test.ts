@@ -364,6 +364,62 @@ describe('redactDiagnosticText', () => {
     expect(redacted).toContain('keyboard=en bypass=true author=alice max_tokens=10')
     expect(containsResidualSecret(redacted)).toBe(false)
   })
+
+  it('redacts structured quoted JSON argv CLI secrets while preserving quotes and placeholders', () => {
+    const redacted = redactDiagnosticText(
+      [
+        '{"args":["redis-server","--requirepass","DemoValue"]}',
+        "['redis-server', '--requirepass', 'DemoValue']",
+        '{"args":["redis-server","--requirepass","[REDACTED]"]}',
+      ].join('\n'),
+    )
+
+    expect(redacted).toBe(
+      [
+        '{"args":["redis-server","--requirepass","[REDACTED]"]}',
+        "['redis-server', '--requirepass', '[REDACTED]']",
+        '{"args":["redis-server","--requirepass","[REDACTED]"]}',
+      ].join('\n'),
+    )
+    expect(redacted).not.toContain('DemoValue')
+    expect(containsResidualSecret(redacted)).toBe(false)
+  })
+
+  it('redacts Redis CLI -a flags and quoted flag=value tokens without leaking trailing text', () => {
+    const redacted = redactDiagnosticText(
+      [
+        '{"args":["redis-cli","-a","DemoValue"]}',
+        '{"args":["redis-cli","-a=DemoValue"]}',
+        '{"args":["--requirepass=Some DemoValue"]}',
+        'redis-cli -h 127.0.0.1 -a DemoValue ping',
+        'redis-cli -a ]DemoValue',
+        'REDIS_ARGS=--requirepass ]DemoValue',
+      ].join('\n'),
+    )
+
+    expect(redacted).not.toContain('DemoValue')
+    expect(redacted).toContain('{"args":["redis-cli","-a","[REDACTED]"]}')
+    expect(redacted).toContain('{"args":["redis-cli","-a=[REDACTED]"]}')
+    expect(redacted).toContain('{"args":["--requirepass=[REDACTED]"]}')
+    expect(redacted).toContain('redis-cli -h 127.0.0.1 -a [REDACTED] ping')
+    expect(redacted).toContain('REDIS_ARGS=--requirepass [REDACTED]')
+    expect(containsResidualSecret(redacted)).toBe(false)
+  })
+
+  it('does not treat generic -a flags on unrelated commands as secrets', () => {
+    const redacted = redactDiagnosticText(
+      [
+        'docker ps -a',
+        'cp -a /src /dst',
+        'docker ps -a && redis-cli -a DemoValue ping',
+      ].join('\n'),
+    )
+
+    expect(redacted).toContain('docker ps -a')
+    expect(redacted).toContain('cp -a /src /dst')
+    expect(redacted).toContain('docker ps -a && redis-cli -a [REDACTED] ping')
+    expect(redacted).not.toContain('DemoValue')
+  })
 })
 
 describe('redaction fixture vectors', () => {
@@ -813,7 +869,12 @@ describe('buildDiagnosisPrompt', () => {
     const prompt = buildDiagnosisPrompt(
       {
         target: { ...target, nodeName: 'master', containerName: 'web' },
-        logs: ['DB_PASSWORD=hunter2', 'Authorization: Bearer secret-token', 'api_key=secret-api-key'],
+        logs: [
+          'DB_PASSWORD=hunter2',
+          'Authorization: Bearer secret-token',
+          'api_key=secret-api-key',
+          '{"args":["redis-server","--requirepass","DemoValue"]}',
+        ],
       },
       'en-US',
     )
@@ -821,6 +882,8 @@ describe('buildDiagnosisPrompt', () => {
     expect(prompt).not.toContain('hunter2')
     expect(prompt).not.toContain('secret-token')
     expect(prompt).not.toContain('secret-api-key')
+    expect(prompt).not.toContain('DemoValue')
+    expect(prompt).toContain('{"args":["redis-server","--requirepass","[REDACTED]"]}')
     expect(prompt).toContain('## Target')
     expect(prompt).toContain('Node: master')
     expect(prompt).toContain('Container: web')

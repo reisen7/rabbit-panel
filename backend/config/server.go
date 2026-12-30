@@ -22,6 +22,7 @@ const (
 	serverReadHeaderTimeout = 30 * time.Second
 	serverIdleTimeout       = 180 * time.Second
 	serverShutdownTimeout   = 10 * time.Second
+	appCloseTimeout         = 30 * time.Second
 )
 
 // Run 启动 HTTP / HTTPS 服务，阻塞直到收到退出信号或服务异常。
@@ -78,7 +79,11 @@ func (app *App) Run() error {
 			log.Printf("关闭服务失败: %v", err)
 		}
 	}
-	app.Close(ctx)
+	// Use a fresh budget so an exhausted HTTP shutdown context cannot cut
+	// short application cleanup such as in-flight container recreation drain.
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), appCloseTimeout)
+	defer closeCancel()
+	app.Close(closeCtx)
 	return runErr
 }
 

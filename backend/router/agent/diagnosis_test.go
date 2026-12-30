@@ -528,6 +528,126 @@ func TestDiagnosisRejectsResidualCredentialsWithoutEcho(t *testing.T) {
 	}
 }
 
+func TestDiagnosisRejectsStructuredArgvCLISecretWithoutEcho(t *testing.T) {
+	const secret = "DemoValue"
+	handler, requests := newDiagnosisLLM(t, "分析完成")
+	engine, _, docker := newDiagnosisEngine(t, handler, "")
+
+	rejected := `{"args":["redis-server","--requirepass","DemoValue"]}`
+	payload, err := json.Marshal(map[string]string{"message": rejected})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := postDiagnosis(engine, string(payload))
+	assertJSONErrorBeforeSSE(t, rec, http.StatusBadRequest, `{"error":"diagnosis message contains unredacted credentials"}`)
+	if strings.Contains(rec.Body.String(), secret) {
+		t.Fatalf("response echoed raw secret %q: %s", secret, rec.Body.String())
+	}
+	if requests.Load() != 0 || docker.count() != 0 {
+		t.Fatalf("llm requests = %d, docker calls = %d, want 0", requests.Load(), docker.count())
+	}
+
+	accepted := `{"args":["redis-server","--requirepass","[REDACTED]"]}`
+	payload, err = json.Marshal(map[string]string{"message": accepted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = postDiagnosis(engine, string(payload))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("redacted structured argv status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("Content-Type = %q", rec.Header().Get("Content-Type"))
+	}
+	events, done := decodeDiagnosisSSE(t, rec.Body.String())
+	if !done || len(events) != 1 || events[0].Type != "chunk" || events[0].Text != "分析完成" {
+		t.Fatalf("events = %#v done = %v", events, done)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("llm requests = %d, want 1", requests.Load())
+	}
+}
+
+func TestDiagnosisRejectsRedisShortAuthSecretsWithoutEcho(t *testing.T) {
+	handler, requests := newDiagnosisLLM(t, "分析完成")
+	engine, _, docker := newDiagnosisEngine(t, handler, "")
+
+	rejected := []struct {
+		name    string
+		message string
+		secret  string
+	}{
+		{name: "structured redis-cli -a", message: `{"args":["redis-cli","-a","DemoValue"]}`, secret: "DemoValue"},
+		{name: "structured redis-cli options before -a", message: `{"args":["redis-cli","-h","127.0.0.1","-a","DemoValue"]}`, secret: "DemoValue"},
+		{name: "quoted requirepass assign with spaces", message: `redis-server "--requirepass=Some DemoValue"`, secret: "Some DemoValue"},
+		{name: "quoted requirepass placeholder plus leaked tail", message: `["--requirepass=[REDACTED] DemoValue"]`, secret: "DemoValue"},
+		{name: "single quoted password placeholder plus tail", message: `redis-server '--password=[REDACTED] extra'`, secret: "extra"},
+		{name: "unquoted requirepass leading bracket", message: `REDIS_ARGS=--requirepass ]DemoValue`, secret: "]DemoValue"},
+		{name: "quoted -a= assign", message: `redis-cli "-a=DemoValue" ping`, secret: "DemoValue"},
+		{name: "single quoted -a= assign with tail", message: `redis-cli '-a=[REDACTED] extra' ping`, secret: "extra"},
+		{name: "plain cli options before -a", message: `redis-cli -h 127.0.0.1 -a DemoValue ping`, secret: "DemoValue"},
+		{name: "plain cli -a leading bracket", message: `redis-cli -a ]DemoValue`, secret: "]DemoValue"},
+		{name: "plain cli -a= assign", message: `redis-cli -a=DemoValue`, secret: "DemoValue"},
+		{name: "valkey-cli -a", message: `valkey-cli -a DemoValue`, secret: "DemoValue"},
+		{name: "redis-benchmark -a", message: `redis-benchmark -a DemoValue`, secret: "DemoValue"},
+	}
+	for _, tc := range rejected {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			payload, err := json.Marshal(map[string]string{"message": tc.message})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := postDiagnosis(engine, string(payload))
+			assertJSONErrorBeforeSSE(t, rec, http.StatusBadRequest, `{"error":"diagnosis message contains unredacted credentials"}`)
+			if strings.Contains(rec.Body.String(), tc.secret) {
+				t.Fatalf("response echoed raw secret %q: %s", tc.secret, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "data:") {
+				t.Fatalf("credential rejection must not contain SSE frames: %q", rec.Body.String())
+			}
+		})
+	}
+	if requests.Load() != 0 || docker.count() != 0 {
+		t.Fatalf("rejected messages reached llm=%d docker=%d", requests.Load(), docker.count())
+	}
+
+	accepted := []struct {
+		name    string
+		message string
+	}{
+		{name: "redacted structured redis-cli -a", message: `{"args":["redis-cli","-a","[REDACTED]"]}`},
+		{name: "redacted plain redis-cli -a", message: `redis-cli -a [REDACTED] ping`},
+		{name: "redacted plain parenthesized value", message: `redis-cli -a ([REDACTED]) ping`},
+		{name: "redacted quoted -a= assign", message: `redis-cli "-a=[REDACTED]" ping`},
+		{name: "redacted quoted requirepass assign", message: `redis-server "--requirepass=[REDACTED]"`},
+		{name: "docker ps -a", message: `docker ps -a`},
+		{name: "cp -a", message: `cp -a /src /dst`},
+		{name: "multiline redis-cli and docker ps -a", message: "redis-cli ping\ndocker ps -a"},
+	}
+	for _, tc := range accepted {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			payload, err := json.Marshal(map[string]string{"message": tc.message})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := postDiagnosis(engine, string(payload))
+			if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/event-stream" {
+				t.Fatalf("expected SSE, got %d: %s", rec.Code, rec.Body.String())
+			}
+			events, done := decodeDiagnosisSSE(t, rec.Body.String())
+			if !done || len(events) != 1 || events[0].Text != "分析完成" {
+				t.Fatalf("events = %#v done = %v", events, done)
+			}
+		})
+	}
+	if int(requests.Load()) != len(accepted) {
+		t.Fatalf("llm requests = %d, want %d", requests.Load(), len(accepted))
+	}
+	if docker.count() != 0 {
+		t.Fatalf("docker calls = %d, want 0", docker.count())
+	}
+}
+
 func TestDiagnosisStreamsChunksAndWritesNoChatHistory(t *testing.T) {
 	handler, requests := newDiagnosisLLM(t, "① 可能根因：", "OOM 导致进程被杀。")
 	engine, svc, docker := newDiagnosisEngine(t, handler, "")

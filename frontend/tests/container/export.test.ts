@@ -151,6 +151,50 @@ describe('shared normalization', () => {
     expect(raw.text).toContain('health-secret')
   })
 
+  it.each(generators)('%s redacts CLI secret flags embedded in env values', generate => {
+    const input = config({ env: [{ key: 'REDIS_ARGS', value: '--requirepass DemoValue' }] })
+
+    const result = generate(input)
+
+    expect(result.text).not.toContain('DemoValue')
+    expect(result.text).toContain('REDIS_ARGS=--requirepass [REDACTED]')
+    expect(result.maskedCount).toBeGreaterThanOrEqual(1)
+  })
+
+  it.each(generators)('%s redacts leading-punctuation env flags and Redis CLI -a argv', generate => {
+    const input = config({
+      env: [{ key: 'REDIS_ARGS', value: '--requirepass ]DemoValue' }],
+      cmd: ['redis-cli', '-a', 'DemoValue'],
+    })
+
+    const result = generate(input)
+
+    expect(result.text).not.toContain('DemoValue')
+    expect(result.text).toContain('REDIS_ARGS=--requirepass [REDACTED]')
+    expect(result.maskedCount).toBeGreaterThanOrEqual(2)
+  })
+
+  it.each(generators)('%s masks secrets split across entrypoint and cmd argv', generate => {
+    const input = config({
+      entrypoint: ['redis-server', '--requirepass'],
+      cmd: ['DemoValue'],
+    })
+
+    const result = generate(input)
+
+    expect(result.text).not.toContain('DemoValue')
+    expect(result.maskedCount).toBeGreaterThanOrEqual(1)
+    if (generate === generateComposeYaml) {
+      expect(parse(result.text).services.web).toMatchObject({
+        entrypoint: ['redis-server', '--requirepass'],
+        command: ['[REDACTED]'],
+      })
+    } else {
+      expect(result.text).toContain("--entrypoint 'redis-server'")
+      expect(result.text).toContain("'example/web:1' '--requirepass' '[REDACTED]'")
+    }
+  })
+
   it.each(generators)('%s retains the last env value and produces deterministic, unique warnings', generate => {
     const input = config({ env: ['first', 'second', 'last'].map(value => ({ key: 'MODE', value })) }, {
       warnings: ['bad mount'], volumesFrom: ['other:ro'],

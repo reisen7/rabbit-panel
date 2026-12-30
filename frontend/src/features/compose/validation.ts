@@ -53,7 +53,11 @@ function unescapeDoubleQuoted(value: string): string {
 function findClosingQuoteAt(text: string, quoteStart: number, quote: "'" | '"'): number {
   for (let i = quoteStart + 1; i < text.length; i++) {
     const ch = text[i]
-    if (quote === '"' && ch === '\\') {
+    if (
+      ch === '\\' &&
+      i + 1 < text.length &&
+      (quote === '"' || text[i + 1] === "'" || text[i + 1] === '\\')
+    ) {
       i++
       continue
     }
@@ -65,6 +69,10 @@ function findClosingQuoteAt(text: string, quoteStart: number, quote: "'" | '"'):
 function findClosingQuote(raw: string, quote: "'" | '"'): number {
   if (raw[0] !== quote) return -1
   return findClosingQuoteAt(raw, 0, quote)
+}
+
+function hasValidQuotedSuffix(valueRaw: string, closeIdx: number): boolean {
+  return /^[ \t]*(?:#[^\r\n]*)?$/.test(valueRaw.slice(closeIdx + 1))
 }
 
 function parseDotEnvValue(rawValue: string): string {
@@ -93,6 +101,8 @@ interface DotEnvSegment {
   raw: string
   eol: string
   assignment: DotEnvAssignment | null
+  unclosedQuote: boolean
+  malformed: boolean
 }
 
 function splitDotEnvAssignment(raw: string): DotEnvAssignment | null {
@@ -131,6 +141,15 @@ function splitDotEnvAssignment(raw: string): DotEnvAssignment | null {
   }
 }
 
+function isMalformedDotEnvSegment(raw: string, assignment: DotEnvAssignment | null): boolean {
+  const firstLine = raw.split('\n', 1)[0] ?? ''
+  const trimmedStart = firstLine.trimStart()
+  if (!trimmedStart || trimmedStart.startsWith('#')) return false
+  if (!firstLine.includes('=')) return true
+  if (!assignment) return true
+  return !VAR_NAME_RE.test(assignment.rawKey.trim())
+}
+
 function scanDotEnvSegments(content: string): DotEnvSegment[] {
   const segments: DotEnvSegment[] = []
   let pos = 0
@@ -159,7 +178,8 @@ function scanDotEnvSegments(content: string): DotEnvSegment[] {
       : initial?.valueRaw.startsWith("'")
         ? "'"
         : null
-    if (quote && findClosingQuoteAt(initial!.valueRaw, 0, quote) === -1) {
+    let closed = quote === null || findClosingQuoteAt(initial!.valueRaw, 0, quote) !== -1
+    if (quote && !closed) {
       while (nextPos < content.length) {
         const nextLineEnd = content.indexOf('\n', nextPos)
         let nextRawEnd: number
@@ -182,10 +202,28 @@ function scanDotEnvSegments(content: string): DotEnvSegment[] {
         eol = nextEol
         nextPos = afterNext
         const currentValueRaw = splitDotEnvAssignment(raw)?.valueRaw ?? ''
-        if (findClosingQuoteAt(currentValueRaw, 0, quote) !== -1) break
+        if (findClosingQuoteAt(currentValueRaw, 0, quote) !== -1) {
+          closed = true
+          break
+        }
       }
     }
-    segments.push({ raw, eol, assignment: splitDotEnvAssignment(raw) })
+    const assignment = splitDotEnvAssignment(raw)
+    let malformed = isMalformedDotEnvSegment(raw, assignment)
+    if (quote !== null && closed) {
+      const currentValueRaw = assignment?.valueRaw ?? ''
+      const closeIdx = findClosingQuoteAt(currentValueRaw, 0, quote)
+      if (closeIdx === -1 || !hasValidQuotedSuffix(currentValueRaw, closeIdx)) {
+        malformed = true
+      }
+    }
+    segments.push({
+      raw,
+      eol,
+      assignment,
+      unclosedQuote: quote !== null && !closed,
+      malformed,
+    })
     pos = nextPos
   }
   return segments
@@ -442,8 +480,16 @@ export function maskDotEnvSecrets(content: string): string {
  * shared as AI context—never leaking raw credentials or configuration values.
  */
 export function stripDotEnvValues(content: string): string {
-  const keys = Object.keys(parseDotEnv(content))
-  return keys.map((key) => `${key}=`).join('\n')
+  const keys = new Set<string>()
+  for (const segment of scanDotEnvSegments(content)) {
+    if (segment.unclosedQuote || segment.malformed) break
+    const assignment = segment.assignment
+    if (!assignment) continue
+    const key = assignment.rawKey.trim()
+    if (!VAR_NAME_RE.test(key)) continue
+    keys.add(key)
+  }
+  return [...keys].map((key) => `${key}=`).join('\n')
 }
 
 const AI_PLACEHOLDER_ONLY_RE = /^(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\[REDACTED\])$/
@@ -460,12 +506,35 @@ const AI_CLI_FLAG_NAMES = new Set([
   '--auth',
   '--masterauth',
 ])
-const AI_CLI_INLINE_RE = /(--?(?:requirepass|password|passwd|pass|secret|token|api-?key|auth|masterauth))(\s*=\s*|\s+)("(?:\\.|[^"\r\n])*"|'(?:\\.|[^'\r\n])*'|[^\s,'"\)\]]+)/gi
+const AI_REDIS_CLI_BINARIES = new Set(['redis-cli', 'redis-benchmark', 'valkey-cli'])
+const AI_REDIS_CLI_NAME_RE = /(?:^|[^A-Za-z0-9_])(?:redis-cli|redis-benchmark|valkey-cli)(?=$|[^A-Za-z0-9_])/i
+const AI_CLI_INLINE_RE = /(?<![\w-])(--?(?:requirepass|masterauth|password|passwd|pass|secret|token|api-?key|auth)|-a(?![A-Za-z0-9_-]))(\s*=\s*|\s+)("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s'"`;&|\r\n]+)/gi
 const AI_URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^@/\s]*:[^@/\s]*)@/g
 
 function isAiPlaceholderValue(value: string): boolean {
   const trimmed = value.trim()
   return trimmed === '' || AI_PLACEHOLDER_ONLY_RE.test(trimmed)
+}
+
+function isRedisCliBinaryToken(value: string): boolean {
+  const base = value
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop()
+    ?.toLowerCase() ?? ''
+  return AI_REDIS_CLI_BINARIES.has(base) || AI_REDIS_CLI_BINARIES.has(base.replace(/\.exe$/, ''))
+}
+
+function precedingSegmentHasRedisCli(text: string, index: number): boolean {
+  let start = index
+  while (start > 0) {
+    const ch = text[start - 1]
+    if (ch === '\n' || ch === '\r' || ch === ';' || ch === '|' || ch === '&' || ch === ']') break
+    start--
+  }
+  return AI_REDIS_CLI_NAME_RE.test(text.slice(start, index))
 }
 
 const AI_ASSIGNMENT_RE =
@@ -486,11 +555,33 @@ function scrubCliAssignments(text: string): string {
 
 function scrubCliCommandString(text: string): string {
   let out = text.replace(AI_URL_USERINFO_RE, '$1[REDACTED]@')
-  out = out.replace(AI_CLI_INLINE_RE, (full, flag: string, sep: string, val: string) => {
-    const clean = val.replace(/^["']|["']$/g, '')
-    if (isAiPlaceholderValue(clean)) return full
-    return `${flag}${sep}[REDACTED]`
-  })
+  out = out.replace(
+    AI_CLI_INLINE_RE,
+    (full, flag: string, sep: string, rawValue: string, offset: number, source: string) => {
+      if (flag.toLowerCase() === '-a' && !precedingSegmentHasRedisCli(source, offset)) {
+        return full
+      }
+      const quote = rawValue[0] === '"' || rawValue[0] === "'" ? rawValue[0] : ''
+      if (quote) {
+        const inner = rawValue.slice(1, -1)
+        if (isAiPlaceholderValue(inner)) return full
+        return `${flag}${sep}${quote}[REDACTED]${quote}`
+      }
+      if (isAiPlaceholderValue(rawValue)) return full
+      if (
+        rawValue.startsWith('[REDACTED]') &&
+        /^[)\]},]+$/.test(rawValue.slice('[REDACTED]'.length))
+      ) {
+        return full
+      }
+      const trailingMatch = /[)\]},]+$/.exec(rawValue)
+      const trailing = trailingMatch?.[0] ?? ''
+      const core = rawValue.slice(0, rawValue.length - trailing.length)
+      if (!core) return `${flag}${sep}[REDACTED]`
+      if (isAiPlaceholderValue(core)) return full
+      return `${flag}${sep}[REDACTED]${trailing}`
+    },
+  )
   return scrubCliAssignments(out)
 }
 
@@ -512,36 +603,44 @@ function scrubCommandNode(node: unknown, doc: Document): void {
   }
   if (!isSeq(resolved)) return
   let redactNext = false
+  let isRedisCli = false
   for (const rawItem of resolved.items) {
     const item = resolveYamlNode(rawItem, doc)
-    if (!isScalar(item) || typeof item.value !== 'string') {
+    if (!isScalar(item)) {
       redactNext = false
       continue
     }
-    const raw = item.value
     if (redactNext) {
-      if (!isAiPlaceholderValue(raw)) item.value = '[REDACTED]'
+      if (item.value != null && !isAiPlaceholderValue(String(item.value))) {
+        item.value = '[REDACTED]'
+      }
       redactNext = false
       continue
     }
+    if (typeof item.value !== 'string') continue
+    const raw = item.value
+    if (isRedisCliBinaryToken(raw)) isRedisCli = true
     const lower = raw.trim().toLowerCase()
-    if (AI_CLI_FLAG_NAMES.has(lower)) {
+    if (AI_CLI_FLAG_NAMES.has(lower) || (isRedisCli && lower === '-a')) {
       redactNext = true
       continue
     }
     const eqIdx = raw.indexOf('=')
-    if (eqIdx > 0 && AI_CLI_FLAG_NAMES.has(raw.slice(0, eqIdx).trim().toLowerCase())) {
-      const val = raw.slice(eqIdx + 1)
-      if (!isAiPlaceholderValue(val)) {
-        item.value = `${raw.slice(0, eqIdx + 1)}[REDACTED]`
+    if (eqIdx > 0) {
+      const flag = raw.slice(0, eqIdx).trim().toLowerCase()
+      if (AI_CLI_FLAG_NAMES.has(flag) || (isRedisCli && flag === '-a')) {
+        const val = raw.slice(eqIdx + 1)
+        if (!isAiPlaceholderValue(val)) {
+          item.value = `${raw.slice(0, eqIdx + 1)}[REDACTED]`
+        }
+        continue
       }
-      continue
     }
     item.value = scrubCliCommandString(raw)
   }
 }
 
-function scrubEnvironmentNode(node: unknown, doc: Document): void {
+function scrubEnvironmentNode(node: unknown, doc: Document, seen: Set<unknown> = new Set()): void {
   const resolved = resolveYamlNode(node, doc)
   if (isSeq(resolved)) {
     for (const rawItem of resolved.items) {
@@ -556,29 +655,55 @@ function scrubEnvironmentNode(node: unknown, doc: Document): void {
     }
     return
   }
-  if (isMap(resolved)) {
-    for (const pair of resolved.items) {
-      if (!isPair(pair)) continue
-      const value = resolveYamlNode(pair.value, doc)
-      if (!isScalar(value)) continue
-      const val = value.value
-      if (val === null || val === undefined) continue
-      if (!isAiPlaceholderValue(String(val))) {
-        value.value = '[REDACTED]'
+  if (!isMap(resolved)) return
+  if (seen.has(resolved)) return
+  seen.add(resolved)
+  for (const pair of resolved.items) {
+    if (!isPair(pair)) continue
+    const rawKey = isScalar(pair.key) ? String(pair.key.value ?? '').trim() : ''
+    if (rawKey === '<<') {
+      const mergeValue = resolveYamlNode(pair.value, doc)
+      if (isSeq(mergeValue)) {
+        for (const item of mergeValue.items) scrubEnvironmentNode(item, doc, seen)
+      } else {
+        scrubEnvironmentNode(mergeValue, doc, seen)
       }
+      continue
+    }
+    const value = resolveYamlNode(pair.value, doc)
+    if (!isScalar(value)) continue
+    const val = value.value
+    if (val === null || val === undefined) continue
+    if (!isAiPlaceholderValue(String(val))) {
+      value.value = '[REDACTED]'
     }
   }
 }
 
-function scrubHealthcheckNode(node: unknown, doc: Document, seen: Set<unknown>): void {
+function scrubHealthcheckNode(
+  node: unknown,
+  doc: Document,
+  healthSeen: Set<unknown> = new Set(),
+): void {
   const resolved = resolveYamlNode(node, doc)
   if (!isMap(resolved)) {
-    scrubYamlNode(resolved, doc, seen)
+    scrubYamlNode(resolved, doc)
     return
   }
+  if (healthSeen.has(resolved)) return
+  healthSeen.add(resolved)
   for (const pair of resolved.items) {
     if (!isPair(pair)) continue
     const key = isScalar(pair.key) ? String(pair.key.value ?? '').trim().toLowerCase() : ''
+    if (key === '<<') {
+      const mergeValue = resolveYamlNode(pair.value, doc)
+      if (isSeq(mergeValue)) {
+        for (const item of mergeValue.items) scrubHealthcheckNode(item, doc, healthSeen)
+      } else {
+        scrubHealthcheckNode(mergeValue, doc, healthSeen)
+      }
+      continue
+    }
     if (key === 'test') {
       scrubCommandNode(pair.value, doc)
       continue
@@ -590,7 +715,7 @@ function scrubHealthcheckNode(node: unknown, doc: Document, seen: Set<unknown>):
         continue
       }
     }
-    scrubYamlNode(pair.value, doc, seen)
+    scrubYamlNode(pair.value, doc)
   }
 }
 
@@ -611,7 +736,7 @@ function scrubYamlNode(node: unknown, doc: Document, seen: Set<unknown> = new Se
         continue
       }
       if (key === 'healthcheck') {
-        scrubHealthcheckNode(pair.value, doc, seen)
+        scrubHealthcheckNode(pair.value, doc)
         continue
       }
       const value = resolveYamlNode(pair.value, doc)

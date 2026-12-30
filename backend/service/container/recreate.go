@@ -22,6 +22,7 @@ const (
 	startReplacementTimeout      = 30 * time.Second
 	backupCleanupTimeout         = 15 * time.Second
 	finalReplacementCheckTimeout = 2 * time.Second
+	prepareReplacementTimeout    = 30 * time.Second
 	recoveryTimeout              = time.Minute
 )
 
@@ -135,7 +136,9 @@ func (s *Service) prepareReplacement(ctx context.Context, plan *configPlan) (*co
 	if err := applyReplacementChanges(original, &config, &plan.host, changes); err != nil {
 		return nil, err
 	}
-	image, _, err := s.dockerRepo.ImageInspectWithRaw(ctx, config.Image)
+	inspectCtx, cancelInspect := context.WithTimeout(ctx, prepareReplacementTimeout)
+	image, _, err := s.dockerRepo.ImageInspectWithRaw(inspectCtx, config.Image)
+	cancelInspect()
 	if err != nil {
 		return nil, fmt.Errorf("请先在目标节点确认本地镜像: %w", err)
 	}
@@ -165,7 +168,9 @@ func (s *Service) resetInheritedHealthcheck(ctx context.Context, original types.
 	if ref == "" {
 		ref = original.Config.Image
 	}
-	originalImage, _, err := s.dockerRepo.ImageInspectWithRaw(ctx, ref)
+	inspectCtx, cancelInspect := context.WithTimeout(ctx, prepareReplacementTimeout)
+	originalImage, _, err := s.dockerRepo.ImageInspectWithRaw(inspectCtx, ref)
+	cancelInspect()
 	if err != nil {
 		if isHealthcheckDisabled(originalHealth) {
 			return nil

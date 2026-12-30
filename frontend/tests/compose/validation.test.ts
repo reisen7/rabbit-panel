@@ -66,6 +66,32 @@ describe('parseDotEnv', () => {
     })
     expect(stripDotEnvValues(input)).toBe('CERT=\nNEXT=\nSINGLE=\nAFTER=')
   })
+
+  it("keeps escaped single quotes inside one multiline assignment and masks it", () => {
+    const input = "NOTE='can\\'t split\nDemoValue=='"
+    expect(stripDotEnvValues(input)).toBe('NOTE=')
+    expect(stripDotEnvValues(input)).not.toContain('DemoValue=')
+
+    const secretInput = "DB_PASSWORD='can\\'t split\nDemoValue=='"
+    expect(maskDotEnvSecrets(secretInput)).toBe('DB_PASSWORD=••••••••')
+    expect(maskDotEnvSecrets(secretInput)).not.toContain('DemoValue')
+  })
+
+  it('excludes ambiguous keys after unclosed or malformed assignments', () => {
+    expect(stripDotEnvValues('BAD KEY=secret\nDemoValue==')).toBe('')
+    expect(stripDotEnvValues('CERT="unclosed\nDemoValue==')).toBe('')
+  })
+
+  it('excludes stray continuation lines after malformed quoted values', () => {
+    expect(stripDotEnvValues("NOTE='can't split\nDemoValue=='")).toBe('')
+    expect(stripDotEnvValues("APP_ENV=prod\nNOTE='can't split\nDemoValue=='")).toBe('APP_ENV=')
+    expect(stripDotEnvValues('APP_ENV=prod\nSTRAY_LINE\nDemoValue==')).toBe('APP_ENV=')
+  })
+
+  it('keeps valid escaped, commented and multiline quoted values', () => {
+    expect(stripDotEnvValues("NOTE='can\\'t split\nDemoValue=='")).toBe('NOTE=')
+    expect(stripDotEnvValues("NOTE='val' # comment")).toBe('NOTE=')
+  })
 })
 
 describe('extractComposeEnvVars', () => {
@@ -283,6 +309,27 @@ describe('sanitizeComposeYamlForAi', () => {
     expect(sanitized).toContain('[REDACTED]')
   })
 
+  it('redacts healthcheck and environment merge-key aliases', () => {
+    const yaml = [
+      'x-health: &health',
+      '  test: ["CMD", "tool", "--password", "DemoValue"]',
+      'x-env: &env',
+      '  PLAIN: env-secret',
+      'services:',
+      '  app:',
+      '    image: alpine',
+      '    environment:',
+      '      <<: *env',
+      '    healthcheck:',
+      '      <<: *health',
+    ].join('\n')
+    const sanitized = sanitizeComposeYamlForAi(yaml)
+    expect(sanitized).not.toBeNull()
+    expect(sanitized).not.toContain('DemoValue')
+    expect(sanitized).not.toContain('env-secret')
+    expect(sanitized).toContain('[REDACTED]')
+  })
+
   it('redacts anchored and aliased command arrays and healthcheck strings', () => {
     const yaml = [
       'services:',
@@ -304,6 +351,39 @@ describe('sanitizeComposeYamlForAi', () => {
     expect(sanitized).not.toBeNull()
     expect(sanitized).not.toContain('anchored-secret')
     expect(sanitized).not.toContain('health-secret')
+    expect(sanitized).toContain('[REDACTED]')
+  })
+
+  it('redacts numeric scalar passwords in merged healthcheck commands', () => {
+    const yaml = [
+      'x-health: &health {test: [CMD, tool, --password, 123456]}',
+      'services:',
+      '  app:',
+      '    image: alpine',
+      '    healthcheck: {<<: *health}',
+    ].join('\n')
+    const sanitized = sanitizeComposeYamlForAi(yaml)
+    expect(sanitized).not.toBeNull()
+    expect(sanitized).not.toContain('123456')
+    expect(sanitized).toContain('[REDACTED]')
+  })
+
+  it('redacts Redis CLI -a argv secrets and leading-punctuation passwords', () => {
+    const yaml = [
+      'services:',
+      '  redis:',
+      '    image: redis:7',
+      '    command: [CMD, redis-cli, -a, 123456]',
+      '  cache:',
+      '    image: redis:7',
+      '    command: [CMD, redis-cli, -a, DemoValue]',
+      '    healthcheck:',
+      '      test: ["CMD-SHELL", "redis-cli --requirepass ]DemoValue"]',
+    ].join('\n')
+    const sanitized = sanitizeComposeYamlForAi(yaml)
+    expect(sanitized).not.toBeNull()
+    expect(sanitized).not.toContain('123456')
+    expect(sanitized).not.toContain('DemoValue')
     expect(sanitized).toContain('[REDACTED]')
   })
 
