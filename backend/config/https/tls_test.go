@@ -315,3 +315,91 @@ func TestExternalCertificateNotOverwritten(t *testing.T) {
 		t.Fatal("external certificate must not be overwritten")
 	}
 }
+
+func TestPartialTLSPairIsRejectedWithoutChangingExistingFile(t *testing.T) {
+	for _, existing := range []string{"server.crt", "server.key"} {
+		t.Run(existing, func(t *testing.T) {
+			dir := t.TempDir()
+			tc := TLSConfig{Enabled: true, SelfSigned: true, CertFile: filepath.Join(dir, "server.crt"), KeyFile: filepath.Join(dir, "server.key")}
+			path := filepath.Join(dir, existing)
+			if err := os.WriteFile(path, []byte("external"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.Prepare(); err == nil || !strings.Contains(err.Error(), "不完整") {
+				t.Fatalf("expected incomplete-pair error, got %v", err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != "external" {
+				t.Fatalf("existing file changed: %q, %v", got, err)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Fatalf("unexpected files: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestInvalidMarkerDoesNotAuthorizeRenewal(t *testing.T) {
+	dir := t.TempDir()
+	tc := TLSConfig{Enabled: true, SelfSigned: true, CertFile: filepath.Join(dir, "server.crt"), KeyFile: filepath.Join(dir, "server.key")}
+	if err := GenerateSelfSignedCert(tc.CertFile, tc.KeyFile, []string{"external.example"}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(tc.KeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{"", "legacy.example", "fingerprint=\nhosts=external.example"} {
+		if err := os.WriteFile(tc.hostsMarkerPath(), []byte(marker), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := tc.Prepare(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(tc.KeyFile); err != nil || string(got) != string(before) {
+			t.Fatalf("marker %q caused replacement: %v", marker, err)
+		}
+	}
+}
+
+func TestTLSKeyInstallFailureRollsBackCertificate(t *testing.T) {
+	dir := t.TempDir()
+	cert, key := filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key")
+	if err := GenerateSelfSignedCert(cert, key, []string{"original.example"}); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := stageTLSFile(cert, []byte("replacement"), 0644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceTLSPair(cert, key, staged, filepath.Join(dir, "missing-key")); err == nil {
+		t.Fatal("missing staged key succeeded")
+	}
+	if _, err := tls.LoadX509KeyPair(cert, key); err != nil {
+		t.Fatalf("original pair no longer valid: %v", err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Fatalf("unexpected files: %v, %v", entries, err)
+	}
+}
+
+func TestInvalidStagedPairIsNeverInstalled(t *testing.T) {
+	dir := t.TempDir()
+	cert, key := filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key")
+	if err := installTLSPair(cert, key, []byte("invalid"), []byte("invalid")); err == nil {
+		t.Fatal("invalid staged pair succeeded")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("unexpected files: %v, %v", entries, err)
+	}
+}
+
+func TestTLSStatFailureDoesNotCreateCounterpart(t *testing.T) {
+	dir := t.TempDir()
+	tc := TLSConfig{Enabled: true, SelfSigned: true, CertFile: filepath.Join(dir, "server.crt"), KeyFile: filepath.Join(dir, "invalid\x00key")}
+	if err := tc.Prepare(); err == nil || !strings.Contains(err.Error(), "检查 TLS 文件") {
+		t.Fatalf("expected stat failure, got %v", err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("files created after stat failure: %v, %v", entries, err)
+	}
+}

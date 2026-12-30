@@ -17,6 +17,7 @@ import {
 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
+import { useFileUpload } from '@/composables/useFileUpload'
 import { useConfirm } from '@/composables/useConfirm'
 import { sshApi, type SshConnParams } from '../sshApi'
 import type { FileInfo } from '@/types'
@@ -44,11 +45,10 @@ import {
 
 import { getSftpHostKeyMismatch, type SshHostKeyMismatch } from '../sshKnownHosts'
 
-const MAX_UPLOAD_SIZE = 10 * 1024 * 1024 // 10MB
-
 const props = defineProps<{
   /** SSH 连接参数（credential_id 或明文 host/port/username/password），由父组件注入 */
   conn: SshConnParams
+  sessionLabel?: string
   /** 页签激活时才拉取数据，切换回来保持状态 */
   active: boolean
 }>()
@@ -74,8 +74,6 @@ const creating = ref(false)
 const renameTarget = ref<FileInfo | null>(null)
 const renameValue = ref('')
 const renaming = ref(false)
-const filePicker = ref<InstanceType<typeof FilePicker>>()
-const uploading = ref(false)
 const downloadingPath = ref<string | null>(null)
 
 // 在线编辑
@@ -246,33 +244,18 @@ async function handleSaveEdit() {
   }
 }
 
-function triggerUpload() {
-  filePicker.value?.open()
-}
-
-async function handleFileSelect(file: File) {
-  if (file.size > MAX_UPLOAD_SIZE) {
-    toast.error(t('file.fileTooLarge'))
-    return
+const filePicker = ref<InstanceType<typeof FilePicker>>()
+const { uploading, triggerUpload, handleFileSelect } = useFileUpload(() => {
+  if (!props.active) return null
+  const conn = { ...props.conn }
+  const path = currentPath.value
+  const label = props.sessionLabel || (conn.host ? `${conn.host}:${conn.port ?? 22}` : `SSH #${conn.credential_id}`)
+  return {
+    label,
+    path,
+    upload: (name, content, overwrite) => sshApi.sftpUpload(conn, path, name, content, overwrite),
   }
-
-  uploading.value = true
-  try {
-    const base64 = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve((reader.result as string).split(',')[1] || '')
-      reader.onerror = reject
-      reader.readAsDataURL(file)
-    })
-    await sshApi.sftpUpload(props.conn, currentPath.value, file.name, base64)
-    toast.success(t('file.uploadSuccess'))
-    fetchFiles()
-  } catch (error) {
-    await reportHostKeyMismatch(error)
-  } finally {
-    uploading.value = false
-  }
-}
+}, fetchFiles, reportHostKeyMismatch)
 
 function isProtectedPath(path: string): boolean {
   return PROTECTED_PATHS.includes(path)
@@ -368,7 +351,7 @@ watch(
             <FolderPlus />
             {{ t('file.createDir') }}
           </Button>
-          <Button variant="outline" size="sm" :disabled="uploading" @click="triggerUpload">
+          <Button variant="outline" size="sm" :disabled="uploading" @click="triggerUpload(filePicker)">
             <Loader2 v-if="uploading" class="animate-spin" />
             <Upload v-else />
             {{ t('file.upload') }}

@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, Loader2 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { renderLogLine } from '@/utils/logHighlight'
+import { getTargetNodeId } from '@/features/node/targetNode'
 import { containerApi } from '../api'
 import { Button } from '@/components/ui/button'
 import {
@@ -21,6 +22,7 @@ const toast = useToast()
 
 const props = defineProps<{
   visible: boolean
+  nodeId: string
 }>()
 
 const emit = defineEmits<{
@@ -238,6 +240,10 @@ watch(
   }
 )
 
+watch([getTargetNodeId, isExecuting], ([nodeId, executing]) => {
+  if (props.visible && !executing && nodeId !== props.nodeId) handleClose()
+})
+
 watch(
   output,
   async () => {
@@ -263,6 +269,11 @@ onUnmounted(() => {
 })
 
 async function handleExecute() {
+  if (!props.visible || isExecuting.value) return
+  if (props.nodeId !== getTargetNodeId()) {
+    handleClose()
+    return
+  }
   const cmd = command.value.trim()
   if (!cmd) return
 
@@ -286,21 +297,13 @@ async function handleExecute() {
           message: data.message || data.container_id || data.id || '',
         })
       },
-      (error) => {
-        output.value.push({ type: 'error', message: error })
-      },
-      () => {
-        isExecuting.value = false
-        const lastOutput = output.value[output.value.length - 1]
-        if (lastOutput?.type === 'success') {
-          toast.success(t('container.createSuccess'))
-          emit('created')
-        }
-      },
-      controller.signal
+      controller.signal,
+      props.nodeId,
     )
-  } catch {
-    isExecuting.value = false
+    if (!controller.signal.aborted && output.value[output.value.length - 1]?.type === 'success') {
+      toast.success(t('container.createSuccess'))
+      emit('created')
+    }
   } finally {
     if (runController === controller) {
       runController = null

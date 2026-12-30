@@ -26,7 +26,9 @@ export function setTargetNodeId(id: string): void {
   }
 }
 
-export function targetNodeHeaders(): Record<string, string> {
+export function targetNodeHeaders(nodeId?: string): Record<string, string> {
+  // An explicitly selected Master needs an empty header to block Axios from injecting a later Worker.
+  if (nodeId !== undefined) return { 'X-Target-Node': nodeId }
   return targetNodeId.value ? { 'X-Target-Node': targetNodeId.value } : {}
 }
 

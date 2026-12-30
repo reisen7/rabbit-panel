@@ -124,11 +124,13 @@ func TestRecreationCheckRejectsInvalidDurationsBeforeMutation(t *testing.T) {
 
 type protectedRecreationDocker struct {
 	*configDocker
-	blockCreate bool
-	blockStart  bool
-	entered     chan struct{}
-	release     chan struct{}
-	enterOnce   sync.Once
+	blockSnapshot bool
+	blockPrepare  bool
+	blockCreate   bool
+	blockStart    bool
+	entered       chan struct{}
+	release       chan struct{}
+	enterOnce     sync.Once
 }
 
 func (d *protectedRecreationDocker) waitGate(ctx context.Context) error {
@@ -141,8 +143,19 @@ func (d *protectedRecreationDocker) waitGate(ctx context.Context) error {
 	}
 }
 
+func (d *protectedRecreationDocker) ImageInspectWithRaw(ctx context.Context, ref string) (types.ImageInspect, []byte, error) {
+	if d.blockPrepare {
+		if err := d.waitGate(ctx); err != nil {
+			return types.ImageInspect{}, nil, err
+		}
+	}
+	return d.configDocker.ImageInspectWithRaw(ctx, ref)
+}
+
 func (d *protectedRecreationDocker) ContainerCreate(ctx context.Context, c *container.Config, h *container.HostConfig, n *network.NetworkingConfig, p interface{}, name string) (container.CreateResponse, error) {
 	if d.blockCreate {
+		// Docker can expose a labelled container before the create response.
+		d.config = c
 		if err := d.waitGate(ctx); err != nil {
 			return container.CreateResponse{}, err
 		}
@@ -160,6 +173,21 @@ func (d *protectedRecreationDocker) ContainerStart(ctx context.Context, id strin
 }
 
 func (d *protectedRecreationDocker) ContainerInspect(ctx context.Context, id string) (types.ContainerJSON, error) {
+	if d.blockSnapshot && id == d.inspect.ID {
+		if err := d.waitGate(ctx); err != nil {
+			return types.ContainerJSON{}, err
+		}
+	}
+	if d.blockCreate && (id == "web" || id == "replacement") && d.config != nil {
+		select {
+		case <-d.release:
+		default:
+			return types.ContainerJSON{ContainerJSONBase: &types.ContainerJSONBase{ID: "replacement"}, Config: d.config}, nil
+		}
+	}
+	if id == "unrelated" {
+		return types.ContainerJSON{ContainerJSONBase: &types.ContainerJSONBase{ID: "other-full-id"}, Config: &container.Config{}}, nil
+	}
 	if id == "replacement" {
 		return types.ContainerJSON{
 			ContainerJSONBase: &types.ContainerJSONBase{State: &types.ContainerState{Running: true, Health: &types.Health{Status: "healthy"}}},
@@ -173,11 +201,13 @@ func TestRecreationProtectsOriginalAndReplacementUntilCompletion(t *testing.T) {
 	const longID = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6"
 	const shortID = "a1b2c3d4e5f6"
 	for _, tc := range []struct {
-		name                    string
-		blockCreate, blockStart bool
+		name                                                 string
+		blockSnapshot, blockPrepare, blockCreate, blockStart bool
 	}{
-		{"backup original while replacement is created", true, false},
-		{"backup and replacement while replacement starts", false, true},
+		{name: "while taking the configuration snapshot", blockSnapshot: true},
+		{name: "during image inspection", blockPrepare: true},
+		{name: "inspectable replacement before create returns its ID", blockCreate: true},
+		{name: "backup and replacement while replacement starts", blockStart: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -185,7 +215,9 @@ func TestRecreationProtectsOriginalAndReplacementUntilCompletion(t *testing.T) {
 			base := configFixture()
 			base.inspect.ID = longID
 			d := &protectedRecreationDocker{
-				configDocker: base, blockCreate: tc.blockCreate, blockStart: tc.blockStart,
+				configDocker:  base,
+				blockSnapshot: tc.blockSnapshot, blockPrepare: tc.blockPrepare,
+				blockCreate: tc.blockCreate, blockStart: tc.blockStart,
 				entered: make(chan struct{}), release: make(chan struct{}),
 			}
 			svc := New(d, cacherepo.New())
@@ -208,8 +240,8 @@ func TestRecreationProtectsOriginalAndReplacementUntilCompletion(t *testing.T) {
 				t.Fatal("recreation did not reach gate")
 			}
 
-			targets := []struct{ label, id string }{{"original", shortID}, {"backup", longID}}
-			if tc.blockStart {
+			targets := []struct{ label, id string }{{"original", shortID}, {"backup", longID}, {"name", "web"}}
+			if tc.blockStart || tc.blockCreate {
 				targets = append(targets, struct{ label, id string }{"replacement", "replacement"})
 			}
 			for _, target := range targets {
@@ -222,6 +254,7 @@ func TestRecreationProtectsOriginalAndReplacementUntilCompletion(t *testing.T) {
 					{"restart", func() error { return svc.RestartContainer(ctx, target.id) }},
 					{"remove", func() error { return svc.RemoveContainer(ctx, target.id, true) }},
 					{"rename", func() error { return svc.RenameContainer(ctx, target.id, "blocked") }},
+					{"update", func() error { return svc.UpdateContainer(ctx, target.id, 128, 0, "") }},
 				} {
 					err := call.run()
 					if err == nil || !strings.Contains(err.Error(), "容器正在重建中") {
@@ -230,6 +263,11 @@ func TestRecreationProtectsOriginalAndReplacementUntilCompletion(t *testing.T) {
 				}
 			}
 
+			if !tc.blockSnapshot {
+				if err := svc.StopContainer(ctx, "unrelated"); err != nil || !slices.Contains(d.events, "stop:other-full-id") {
+					t.Fatalf("unrelated mutation not pinned to full ID: %v %v", err, d.events)
+				}
+			}
 			close(d.release)
 			select {
 			case err := <-done:
@@ -528,6 +566,35 @@ func (d *upgradeImageRecreationDocker) ContainerInspect(ctx context.Context, id 
 		}, nil
 	}
 	return d.configDocker.ContainerInspect(ctx, id)
+}
+
+func TestRecreationRejectsTagDriftAfterPreparationBeforeStartingReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mode    ConfigSaveMode
+		running bool
+	}{
+		{"environment edit", SaveChanges, true},
+		{"stopped legacy recreation", LegacyRecreate, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &upgradeImageRecreationDocker{configDocker: configFixture(), overrideCreatedImageID: "sha256:drifted"}
+			d.inspect.State.Running = tc.running
+			d.inspect.Image = "sha256:original"
+			d.images = map[string]types.ImageInspect{"fixture:1": {ID: d.inspect.Image}}
+			_, err := New(d, nil).SaveConfig(t.Context(), model.ContainerConfigRequest{
+				ContainerID: d.inspect.ID, Revision: ConfigRevision(d.inspect), ConfirmRecreate: true,
+				Changes: model.ContainerChanges{Env: []model.EnvVar{{Key: "A", Value: "changed"}}},
+			}, tc.mode, nil)
+			want := []string{"rename:backup", "create:web", "remove:replacement", "rename:web"}
+			if tc.running {
+				want = append(append([]string{"stop:original"}, want...), "start:original")
+			}
+			if err == nil || !strings.Contains(err.Error(), "镜像与预期不一致") || !slices.Equal(d.events, want) {
+				t.Fatalf("err=%v events=%v want=%v", err, d.events, want)
+			}
+		})
+	}
 }
 
 func TestRecreationOrdinaryEditRejectsResubmittedImageTagDrift(t *testing.T) {

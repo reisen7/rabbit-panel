@@ -12,11 +12,17 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/client"
+	"github.com/docker/docker/errdefs"
 	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/gin-gonic/gin"
 
@@ -195,14 +201,27 @@ func TestIsBinaryPreview(t *testing.T) {
 
 type fileOpsDocker struct {
 	dockerrepo.Repository
-	t           *testing.T
-	execCalled  bool
-	gotID       string
-	gotCmd      []string
-	copyCalled  bool
-	copyDirPath string
-	copyTarName string
-	copyContent string
+	t             *testing.T
+	execCalled    bool
+	gotID         string
+	gotCmd        []string
+	copyCalled    bool
+	copyDirPath   string
+	copyTarName   string
+	copyContent   string
+	original      *tar.Header
+	inspectErr    error
+	inspectedPath string
+	savedHeader   *tar.Header
+	copyErr       error
+}
+
+func (d *fileOpsDocker) ContainerInspect(_ context.Context, id string) (types.ContainerJSON, error) {
+	return types.ContainerJSON{ContainerJSONBase: &types.ContainerJSONBase{ID: id, State: &types.ContainerState{Running: true}}}, nil
+}
+
+func (d *fileOpsDocker) ContainerExecInspect(context.Context, string) (types.ContainerExecInspect, error) {
+	return types.ContainerExecInspect{}, nil
 }
 
 func (d *fileOpsDocker) ContainerExecCreate(_ context.Context, id string, cfg types.ExecConfig) (types.IDResponse, error) {
@@ -218,6 +237,34 @@ func (d *fileOpsDocker) ContainerExecAttach(_ context.Context, _ string, _ types
 	return types.HijackedResponse{Conn: conn, Reader: bufio.NewReader(bytes.NewReader(nil))}, nil
 }
 
+func (d *fileOpsDocker) CopyFromContainer(_ context.Context, id, src string) (io.ReadCloser, types.ContainerPathStat, error) {
+	d.inspectedPath = src
+	if d.inspectErr != nil {
+		return nil, types.ContainerPathStat{}, d.inspectErr
+	}
+	if d.original == nil {
+		return nil, types.ContainerPathStat{}, errdefs.NotFound(errors.New("not found"))
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	h := *d.original
+	if h.Typeflag == tar.TypeReg {
+		h.Size = int64(len(d.copyContent))
+	}
+	if err := tw.WriteHeader(&h); err != nil {
+		d.t.Fatal(err)
+	}
+	if h.Size > 0 {
+		if _, err := tw.Write([]byte(d.copyContent)); err != nil {
+			d.t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		d.t.Fatal(err)
+	}
+	return io.NopCloser(&buf), types.ContainerPathStat{}, nil
+}
+
 func (d *fileOpsDocker) CopyToContainer(_ context.Context, id, dstPath string, content io.Reader, _ types.CopyToContainerOptions) error {
 	d.copyCalled = true
 	d.gotID = id
@@ -227,13 +274,16 @@ func (d *fileOpsDocker) CopyToContainer(_ context.Context, id, dstPath string, c
 	if err != nil {
 		return err
 	}
+	d.savedHeader = hdr
 	d.copyTarName = hdr.Name
 	data, err := io.ReadAll(tr)
 	if err != nil {
 		return err
 	}
 	d.copyContent = string(data)
-	return nil
+	err = d.copyErr
+	d.copyErr = nil
+	return err
 }
 
 func TestHandleContainerFilesList_UsesOptionTerminator(t *testing.T) {
@@ -400,7 +450,8 @@ func TestHandleContainerFileUpload_RejectsTraversalAndWritesSafeTarEntry(t *test
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 		}
-		if docker.copyDirPath != "/tmp/uploads" || docker.copyTarName != "ok.txt" || docker.copyContent != "hello" {
+		if docker.copyDirPath != "/tmp/uploads" || !strings.HasPrefix(docker.copyTarName, ".rabbit-upload-") ||
+			!isValidContainerFileName(docker.copyTarName) || docker.copyContent != "hello" {
 			t.Fatalf("unexpected copy: dir=%q name=%q content=%q", docker.copyDirPath, docker.copyTarName, docker.copyContent)
 		}
 	})
@@ -448,4 +499,247 @@ func TestHandleContainerFileWrite_RejectsInvalidPathsAndWritesValidFile(t *testi
 			t.Fatalf("unexpected copy: dir=%q name=%q content=%q", docker.copyDirPath, docker.copyTarName, docker.copyContent)
 		}
 	})
+}
+
+func TestContainerFileEditsAndUploadsPreserveOwnersAndRejectConflicts(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const upload = `{"container_id":"c1","path":"/app","filename":"run","content":"bmV3"}`
+	const overwrite = `{"container_id":"c1","path":"/app","filename":"run","content":"bmV3","overwrite":true}`
+	const edit = `{"container_id":"c1","path":"/app/run","content":"new"}`
+	for _, tc := range []struct {
+		name, body          string
+		kind                byte
+		status              int
+		inspectErr, copyErr error
+	}{
+		{name: "edit executable", body: edit, kind: tar.TypeReg, status: 200},
+		{name: "unconfirmed upload", body: upload, kind: tar.TypeReg, status: 409},
+		{name: "confirmed upload", body: overwrite, kind: tar.TypeReg, status: 200},
+		{name: "reject directory upload", body: overwrite, kind: tar.TypeDir, status: 400},
+		{name: "reject directory edit", body: edit, kind: tar.TypeDir, status: 400},
+		{name: "reject symlink", body: edit, kind: tar.TypeSymlink, status: 400},
+		{name: "reject FIFO", body: edit, kind: tar.TypeFifo, status: 400},
+		{name: "reject device", body: edit, kind: tar.TypeChar, status: 400},
+		{name: "inspection failed", body: edit, kind: tar.TypeReg, status: 500, inspectErr: errors.New("inspection failed")},
+		{name: "upload inspection failed", body: upload, kind: tar.TypeReg, status: 500, inspectErr: errors.New("inspection failed")},
+		{name: "write failed after extraction restores original", body: edit, kind: tar.TypeReg, status: 500, copyErr: errors.New("extract failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &fileOpsDocker{t: t, copyContent: "old", inspectErr: tc.inspectErr, copyErr: tc.copyErr,
+				original: &tar.Header{Name: "run", Typeflag: tc.kind, Mode: 0755, Uid: 1000, Gid: 1000, Uname: "app", Gname: "users"}}
+			h := handlers{app: &config.App{DockerRepo: d}}
+			engine := gin.New()
+			engine.POST("/upload", h.handleContainerFileUpload)
+			engine.POST("/write", h.handleContainerFileWrite)
+			route := "/upload"
+			if tc.body == edit {
+				route = "/write"
+			}
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, route, strings.NewReader(tc.body)))
+			if rec.Code != tc.status || d.inspectedPath != "/app/run" {
+				t.Fatalf("status=%d body=%s inspected=%q", rec.Code, rec.Body, d.inspectedPath)
+			}
+			if tc.status == 409 {
+				var conflict map[string]any
+				if err := json.Unmarshal(rec.Body.Bytes(), &conflict); err != nil || conflict["code"] != "file_exists" || conflict["path"] != "/app/run" || conflict["error"] != "目标文件已存在" || conflict["exists"] != true {
+					t.Fatalf("wrong conflict: %s", rec.Body)
+				}
+			}
+			if tc.status != 200 && (d.copyContent != "old" || d.copyCalled != (tc.copyErr != nil)) {
+				t.Fatalf("original changed: content=%q copied=%v", d.copyContent, d.copyCalled)
+			}
+			if tc.status == 200 && d.copyContent != "new" {
+				t.Fatalf("content=%q", d.copyContent)
+			}
+			if d.copyCalled {
+				got := d.savedHeader
+				if got.Name != "run" || got.Mode != 0755 || got.Uid != 1000 || got.Gid != 1000 || got.Uname != "app" || got.Gname != "users" {
+					t.Fatalf("metadata lost: %+v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestContainerUploadUsesDockerHEADAndOnlyCreatesOnNotFound(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct{ stat, want int }{{200, 409}, {404, 200}, {500, 500}} {
+		t.Run(http.StatusText(tc.stat), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodHead || !strings.HasSuffix(r.URL.Path, "/containers/c1/archive") || r.URL.Query().Get("path") != "/app/run" {
+					t.Errorf("unexpected Docker request: %s %v", r.Method, r.URL)
+				}
+				w.Header().Set("X-Docker-Container-Path-Stat", base64.StdEncoding.EncodeToString([]byte(`{"name":"run","mode":493}`)))
+				w.WriteHeader(tc.stat)
+			}))
+			defer server.Close()
+			cli, err := client.NewClientWithOpts(client.WithHost(server.URL), client.WithVersion("1.44"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cli.Close()
+			d := &fileOpsDocker{t: t}
+			h := handlers{app: &config.App{Docker: cli, DockerRepo: d}}
+			engine := gin.New()
+			engine.POST("/upload", h.handleContainerFileUpload)
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/upload", strings.NewReader(`{"container_id":"c1","path":"/app","filename":"run","content":"bmV3"}`)))
+			if rec.Code != tc.want || d.copyCalled != (tc.stat == 404) || d.inspectedPath != "" {
+				t.Fatalf("status=%d body=%s copied=%v inspected=%q", rec.Code, rec.Body, d.copyCalled, d.inspectedPath)
+			}
+			if d.copyCalled && (d.savedHeader.Mode != 0644 || d.copyContent != "new") {
+				t.Fatalf("unexpected new file: %+v, %q", d.savedHeader, d.copyContent)
+			}
+		})
+	}
+}
+
+// Each request has its own Docker client, but all clients see the same volume.
+type uploadDocker struct {
+	*fileOpsDocker
+	fullID, dir                    string
+	ready                          *sync.WaitGroup
+	lateConflict, stopped, noTools bool
+}
+
+func (d *uploadDocker) ContainerInspect(_ context.Context, ref string) (types.ContainerJSON, error) {
+	if ref != "web" && !strings.HasPrefix(d.fullID, ref) {
+		return types.ContainerJSON{}, errors.New("unexpected reference")
+	}
+	if d.ready != nil {
+		d.ready.Done()
+		d.ready.Wait()
+	}
+	return types.ContainerJSON{ContainerJSONBase: &types.ContainerJSONBase{
+		ID: d.fullID, State: &types.ContainerState{Running: !d.stopped},
+	}}, nil
+}
+
+func (d *uploadDocker) CopyFromContainer(_ context.Context, id, src string) (io.ReadCloser, types.ContainerPathStat, error) {
+	if id != d.fullID || src != "/app/run" {
+		return nil, types.ContainerPathStat{}, errors.New("noncanonical inspection")
+	}
+	f, err := os.Open(filepath.Join(d.dir, "run"))
+	if err != nil {
+		return nil, types.ContainerPathStat{}, errdefs.NotFound(err)
+	}
+	return f, types.ContainerPathStat{}, nil
+}
+
+func (d *uploadDocker) CopyToContainer(ctx context.Context, id, dir string, data io.Reader, opts types.CopyToContainerOptions) error {
+	if id != d.fullID || dir != "/app" {
+		return errors.New("noncanonical upload")
+	}
+	if err := d.fileOpsDocker.CopyToContainer(ctx, id, dir, data, opts); err != nil {
+		return err
+	}
+	if d.lateConflict {
+		// Another container sharing the volume won after our initial stat.
+		if err := os.WriteFile(filepath.Join(d.dir, "run"), []byte("other"), 0600); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(filepath.Join(d.dir, path.Base(d.copyTarName)), []byte(d.copyContent), 0600)
+}
+
+func (d *uploadDocker) ContainerExecInspect(context.Context, string) (types.ContainerExecInspect, error) {
+	cmd := d.gotCmd
+	if d.gotID != d.fullID || d.stopped {
+		return types.ContainerExecInspect{}, errors.New("invalid exec target")
+	}
+	tmp := filepath.Join(d.dir, path.Base(d.copyTarName))
+	stage := path.Join("/app", d.copyTarName)
+	switch {
+	case cmd[0] == "sh":
+		if d.noTools {
+			return types.ContainerExecInspect{ExitCode: 127}, nil
+		}
+	case slices.Equal(cmd, []string{"ln", "-T", "--", stage, "/app/run"}):
+		if err := os.Link(tmp, filepath.Join(d.dir, "run")); err != nil {
+			return types.ContainerExecInspect{ExitCode: 1}, nil
+		}
+	case slices.Equal(cmd, []string{"rm", "-f", "--", stage}):
+		if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return types.ContainerExecInspect{}, err
+		}
+	default:
+		return types.ContainerExecInspect{}, errors.New("unexpected command: " + strings.Join(cmd, " "))
+	}
+	return types.ContainerExecInspect{}, nil
+}
+
+func createUpload(d *uploadDocker, id, content string) *httptest.ResponseRecorder {
+	h := handlers{app: &config.App{DockerRepo: d}}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	body, _ := json.Marshal(gin.H{"container_id": id, "path": "/app", "filename": "run", "overwrite": false, "content": base64.StdEncoding.EncodeToString([]byte(content))})
+	c.Request = httptest.NewRequest(http.MethodPost, "/upload", bytes.NewReader(body))
+	h.handleContainerFileUpload(c)
+	return rec
+}
+
+func assertUploadConflict(t *testing.T, rec *httptest.ResponseRecorder, dir, want string) {
+	t.Helper()
+	var conflict map[string]any
+	if rec.Code != 409 || json.Unmarshal(rec.Body.Bytes(), &conflict) != nil || len(conflict) != 4 ||
+		conflict["code"] != "file_exists" || conflict["exists"] != true || conflict["error"] != "目标文件已存在" || conflict["path"] != "/app/run" {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 1 || files[0].Name() != "run" {
+		t.Fatalf("staged files left behind: %v err=%v", files, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "run")); err != nil || string(data) != want {
+		t.Fatalf("winner overwritten: got %q err=%v want %q", data, err, want)
+	}
+}
+
+func TestConcurrentContainerUploadAliasesUseOneCanonicalLock(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	fullID := strings.Repeat("abcd", 16)
+	var ready, done sync.WaitGroup
+	refs := []string{fullID[:12], fullID, "web"}
+	ready.Add(len(refs))
+	clients := make([]*uploadDocker, len(refs))
+	responses := make([]*httptest.ResponseRecorder, len(refs))
+	for i, ref := range refs {
+		clients[i] = &uploadDocker{fileOpsDocker: &fileOpsDocker{t: t}, fullID: fullID, dir: dir, ready: &ready}
+		done.Go(func() { responses[i] = createUpload(clients[i], ref, ref) })
+	}
+	done.Wait()
+	winner, copies := "", 0
+	for i, rec := range responses {
+		if clients[i].copyCalled {
+			copies++
+		}
+		if rec.Code == 200 {
+			winner = refs[i]
+		}
+	}
+	if copies != 1 || winner == "" {
+		t.Fatalf("copies=%d winner=%q responses=%v", copies, winner, responses)
+	}
+	for i, rec := range responses {
+		if refs[i] != winner {
+			assertUploadConflict(t, rec, dir, winner)
+		}
+	}
+}
+
+func TestContainerUploadLateConflictPreservesSharedVolumeFile(t *testing.T) {
+	d := &uploadDocker{fileOpsDocker: &fileOpsDocker{t: t}, fullID: "c1", dir: t.TempDir(), lateConflict: true}
+	rec := createUpload(d, "c1", "new")
+	assertUploadConflict(t, rec, d.dir, "other")
+}
+
+func TestContainerUploadWithoutAtomicInstallFailsBeforeStaging(t *testing.T) {
+	for _, stopped := range []bool{true, false} {
+		d := &uploadDocker{fileOpsDocker: &fileOpsDocker{t: t}, fullID: "c1", dir: t.TempDir(), stopped: stopped, noTools: !stopped}
+		rec := createUpload(d, "c1", "new")
+		if rec.Code < 400 || d.copyCalled {
+			t.Fatalf("stopped=%v status=%d copy=%v", stopped, rec.Code, d.copyCalled)
+		}
+	}
 }

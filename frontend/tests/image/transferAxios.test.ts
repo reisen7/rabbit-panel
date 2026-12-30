@@ -14,6 +14,16 @@ describe('imageApi.importImage real Axios FormData transformation', () => {
     setTargetNodeId('')
   })
 
+  it.each(['worker-1', ''])('keeps the explicit target %s even if Axios sees another Worker', async target => {
+    setTargetNodeId('worker-2')
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      data: {}, status: 200, statusText: 'OK', headers: {}, config,
+    }))
+    request.defaults.adapter = adapter
+    await imageApi.importImage(new File(['tar'], 'image.tar'), undefined, target)
+    expect(adapter.mock.calls[0]![0].headers.get('X-Target-Node')).toBe(target)
+  })
+
   it('sends real FormData without inheriting application/json Content-Type', async () => {
     setTargetNodeId('worker-2')
     let capturedConfig: InternalAxiosRequestConfig | undefined

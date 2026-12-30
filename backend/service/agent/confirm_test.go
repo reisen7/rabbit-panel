@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	containers "rabbit-panel/service/container"
 )
 
 func TestConfirmStoreApproveReject(t *testing.T) {
@@ -111,6 +113,7 @@ func (d *stopStubDocker) ContainerStop(_ context.Context, id string, _ *int) err
 func TestExecuteToolWithConfirmInteractiveApprove(t *testing.T) {
 	dockerStub := &stopStubDocker{}
 	svc := &Service{confirms: newConfirmStore(), dockerRepo: dockerStub}
+	svc.UseContainers(containers.New(dockerStub, nil))
 
 	var mu sync.Mutex
 	var events []ChatEvent

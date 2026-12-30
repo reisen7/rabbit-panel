@@ -1,12 +1,19 @@
 package ssh
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
 
 	sshservice "rabbit-panel/service/ssh"
 )
@@ -105,4 +112,97 @@ func TestFormatSftpAttachmentDisposition_PreservesSpacesAndEncodesUTF8(t *testin
 	if fallbackDisp != "attachment; filename=download" {
 		t.Fatalf("fallback Content-Disposition = %q, want attachment; filename=download", fallbackDisp)
 	}
+}
+
+// Serve a shared in-memory filesystem across the separate SSH sessions
+// opened by the upload and read handlers.
+func startSftpUploadServer(t *testing.T) string {
+	t.Helper()
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	cfg.AddHostKey(signer)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	fs := sftp.InMemHandler()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+				server, channels, requests, err := ssh.NewServerConn(conn, cfg)
+				if err != nil {
+					return
+				}
+				defer server.Close()
+				go ssh.DiscardRequests(requests)
+				channel, ok := <-channels
+				if !ok {
+					return
+				}
+				session, reqs, err := channel.Accept()
+				if err != nil {
+					return
+				}
+				defer session.Close()
+				req, ok := <-reqs
+				if !ok || req.Type != "subsystem" {
+					return
+				}
+				if err := req.Reply(true, nil); err != nil {
+					return
+				}
+				srv := sftp.NewRequestServer(session, fs)
+				defer srv.Close()
+				_ = srv.Serve()
+			}()
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func TestSftpUploadConflictProtectsOriginalUntilJSONConfirmation(t *testing.T) {
+	env := newSshTestEnv(t)
+	addr := startSftpUploadServer(t)
+	request := func(op, fields string, want int) map[string]any {
+		t.Helper()
+		body := `{"host":"` + addr + `","username":"demo",` + fields + `}`
+		rec := requestSshEndpoint(env.engine, http.MethodPost, "/api/ssh/sftp/"+op, body)
+		if rec.Code != want {
+			t.Fatalf("%s: status=%d, body=%s", op, rec.Code, rec.Body)
+		}
+		var result map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	const file = `"path":"/","name":"target","content":`
+	request("upload", file+`"b2xk"`, 200)
+	conflict := request("upload", file+`"bmV3"`, 409)
+	if conflict["error"] != "目标文件已存在" || conflict["code"] != "file_exists" || conflict["exists"] != true || conflict["path"] != "/target" {
+		t.Fatalf("unexpected conflict: %v", conflict)
+	}
+	if got := request("read", `"path":"/target"`, 200)["content"]; got != "old" {
+		t.Fatalf("original changed: %v", got)
+	}
+	request("upload", file+`"bmV3","overwrite":true`, 200)
+	if got := request("read", `"path":"/target"`, 200)["content"]; got != "new" {
+		t.Fatalf("replacement failed: %v", got)
+	}
+	request("mkdir", `"path":"/folder"`, 200)
+	request("upload", `"path":"/","name":"folder","content":"","overwrite":true`, 400)
 }

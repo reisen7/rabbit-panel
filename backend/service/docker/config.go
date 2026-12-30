@@ -1,7 +1,10 @@
 package docker
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,6 +24,7 @@ func NewDockerConfigService() *DockerConfigService {
 }
 
 var (
+	daemonUpdateMu           sync.Mutex
 	dockerConfigPathMu       sync.RWMutex
 	dockerConfigPathOverride string
 )
@@ -123,23 +127,47 @@ func LoadDaemonConfig() (*DaemonConfig, error) {
 	return loadDaemonConfig(GetDockerConfigPath())
 }
 
-func loadDaemonConfig(path string) (*DaemonConfig, error) {
-	defaultIptables := true
-	dc := DaemonConfig{Iptables: &defaultIptables}
+// Reject symlinks (including dangling ones): rename would replace the link
+// itself instead of updating the configuration we read through it.
+func readDockerConfig(path string) ([]byte, os.FileMode, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return []byte("{}"), 0o644, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, fmt.Errorf("Docker 配置不是普通文件: %s", path)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return &dc, nil
-		}
+		return nil, 0, err
+	}
+	return data, info.Mode().Perm(), nil
+}
+
+func loadDaemonConfig(path string) (*DaemonConfig, error) {
+	data, _, err := readDockerConfig(path)
+	if err != nil {
 		return nil, err
 	}
+	return parseDaemonConfig(data)
+}
+
+func parseDaemonConfig(data []byte) (*DaemonConfig, error) {
+	var dc *DaemonConfig
 	if err := json.Unmarshal(data, &dc); err != nil {
 		return nil, err
 	}
+	if dc == nil {
+		return nil, errors.New("daemon.json 必须是 JSON 对象")
+	}
 	if dc.Iptables == nil {
+		defaultIptables := true
 		dc.Iptables = &defaultIptables
 	}
-	return &dc, nil
+	return dc, nil
 }
 
 // SaveDaemonConfig 保存 daemon.json（临时文件 + fsync + rename 原子落盘）
@@ -148,14 +176,23 @@ func SaveDaemonConfig(dc *DaemonConfig) error {
 }
 
 func saveDaemonConfig(path string, dc *DaemonConfig) error {
-	base := make(map[string]any)
-	if existing, err := os.ReadFile(path); err == nil {
-		// Keep daemon options owned by Docker or another integration. Invalid JSON
-		// is replaced with a clean managed configuration below.
-		_ = json.Unmarshal(existing, &base)
+	daemonUpdateMu.Lock()
+	defer daemonUpdateMu.Unlock()
+
+	existing, mode, err := readDockerConfig(path)
+	if err != nil {
+		return err
 	}
-	if base == nil {
-		base = make(map[string]any)
+	previous, err := parseDaemonConfig(existing)
+	if err != nil {
+		return fmt.Errorf("解析 %s 失败: %w", path, err)
+	}
+	// Preserve numbers in unmanaged fields without rounding through float64.
+	var base map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(existing))
+	decoder.UseNumber()
+	if err := decoder.Decode(&base); err != nil {
+		return err
 	}
 
 	setOrDelete := func(key string, value any, keep bool) {
@@ -182,15 +219,9 @@ func saveDaemonConfig(path string, dc *DaemonConfig) error {
 	// Keep non-native exec options (for example custom.option=true), while the
 	// native cgroup driver is the only exec option managed by this API.
 	execOpts := make([]string, 0, len(dc.ExecOpts)+1)
-	hadExecOpts := false
-	if raw, ok := base["exec-opts"]; ok {
-		if values, ok := raw.([]any); ok {
-			hadExecOpts = true
-			for _, value := range values {
-				if opt, ok := value.(string); ok && !strings.HasPrefix(opt, "native.cgroupdriver=") {
-					execOpts = append(execOpts, opt)
-				}
-			}
+	for _, opt := range previous.ExecOpts {
+		if !strings.HasPrefix(opt, "native.cgroupdriver=") {
+			execOpts = append(execOpts, opt)
 		}
 	}
 	var native string
@@ -201,7 +232,7 @@ func saveDaemonConfig(path string, dc *DaemonConfig) error {
 		}
 		// A caller that supplies a complete DaemonConfig without an existing
 		// file may still provide unmanaged options explicitly.
-		if !hadExecOpts {
+		if previous.ExecOpts == nil {
 			execOpts = append(execOpts, opt)
 		}
 	}
@@ -217,5 +248,5 @@ func saveDaemonConfig(path string, dc *DaemonConfig) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	return atomicfile.Write(path, append(data, '\n'), 0644)
+	return atomicfile.Write(path, append(data, '\n'), mode)
 }

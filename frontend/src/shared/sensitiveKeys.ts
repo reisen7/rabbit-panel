@@ -34,6 +34,66 @@ export function isSensitiveKey(key: string): boolean {
 
 const DEFAULT_CLI_PLACEHOLDER = '[REDACTED]'
 
+export const HTTP_SECRET_HEADER = /(?:(?<![\w-])(?:-H|--header=)|\b)(?:(?:proxy-)?authorization|(?:set-)?cookie)["']?[ \t]*[:=][ \t]*/i
+
+export function isSecretPlaceholder(value: string): boolean {
+  return /^(?:(?:bearer|basic)[ \t]+)?(?:\[REDACTED\]|CHANGE_ME)$/i.test(value.trim())
+}
+
+// Shell words can alternate between quoted and unquoted pieces without a separator.
+// Keep scanning after each closing quote, including escaped spaces and quoted delimiters.
+function credentialWordEnd(text: string, start: number, quote: string): number {
+  let end = start
+  while (end < text.length) {
+    const ch = text[end]!
+    if (ch === '\r' || ch === '\n') break
+    if (!quote && /[\s;|&]/.test(ch)) break
+    if (ch === '\\' && quote !== "'" && end + 1 < text.length && !/[\r\n]/.test(text[end + 1]!)) {
+      end++
+    } else if (quote === ch) {
+      quote = ''
+    } else if (!quote && (ch === '"' || ch === "'")) {
+      quote = ch
+    }
+    end++
+  }
+  return end
+}
+
+/** Mask a whole header (including all cookies), or just the token for standalone schemes. */
+export function redactHttpSecrets(text: string): { text: string; maskedCount: number } {
+  const credentials = new RegExp('(' + HTTP_SECRET_HEADER.source + ')|\\b(?:bearer|basic)[ \\t]+', 'gi')
+  let maskedCount = 0
+  let last = 0
+  const parts: string[] = []
+  for (let match = credentials.exec(text); match; match = credentials.exec(text)) {
+    const start = credentials.lastIndex
+    const before = text[match.index - 1]
+    // A quoted JSON field name does not wrap its value like a shell argument.
+    const quote = (before === '"' || before === "'") && !match[0].includes(before) ? before : ''
+    const header = match[1]
+    // A complete argv entry can contain arbitrary schemes and multi-cookie lists.
+    // In a command with multiple flags, keep each shell word separate.
+    const attachedArg = match.index === 0 && header?.startsWith('-') && !/[ \t](?:-H|--header=)/.test(text)
+    let end = start
+    if (header && !quote && (!header.startsWith('-') || attachedArg)) {
+      while (end < text.length && text[end] !== '\r' && text[end] !== '\n') end++
+    } else {
+      // An attached -H argv entry may include a scheme and token in the same string.
+      const scheme = header && !quote ? /^(?:bearer|basic)[ \t]+/i.exec(text.slice(start)) : null
+      end = credentialWordEnd(text, start + (scheme?.[0].length ?? 0), quote)
+    }
+    credentials.lastIndex = end
+    const value = text.slice(start, end).replace(/["']/g, '')
+    if (!value.trim() || isSecretPlaceholder(header ? value : value.replace(/[,)]$/, ''))) continue
+    parts.push(text.slice(last, start), DEFAULT_CLI_PLACEHOLDER, quote)
+    last = end
+    maskedCount++
+  }
+  parts.push(text.slice(last))
+  return { text: parts.join(''), maskedCount }
+}
+
 // Redis/Valkey CLIs use -a for their auth password; other commands use -a for ordinary flags.
 const CLI_TEXT_FLAG_PATTERN =
   '(?:--?(?:requirepass|masterauth|password|passwd|pass|token|secret|api-?key|auth)|-a(?![A-Za-z0-9_-]))'
@@ -66,7 +126,7 @@ const CLI_QUOTED_ARGV_RE = new RegExp(
 )
 
 function isPlaceholderValue(value: string, placeholder: string): boolean {
-  return value === placeholder
+  return value === placeholder || isSecretPlaceholder(value)
 }
 
 function isRedisCliBinary(token: string): boolean {
@@ -91,7 +151,7 @@ function precedingSegmentHasRedisCli(text: string, index: number): boolean {
 }
 
 function replaceUnquotedCliValue(rawValue: string, placeholder: string): string | null {
-  if (rawValue === placeholder) return null
+  if (isPlaceholderValue(rawValue, placeholder)) return null
   if (
     rawValue.startsWith(placeholder) &&
     /^[)\]},]+$/.test(rawValue.slice(placeholder.length))
@@ -102,7 +162,7 @@ function replaceUnquotedCliValue(rawValue: string, placeholder: string): string 
   const trailing = trailingMatch?.[0] ?? ''
   const core = rawValue.slice(0, rawValue.length - trailing.length)
   if (!core) return placeholder
-  if (core === placeholder) return null
+  if (isPlaceholderValue(core, placeholder)) return null
   return `${placeholder}${trailing}`
 }
 

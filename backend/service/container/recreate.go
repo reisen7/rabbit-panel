@@ -4,15 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"time"
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/filters"
+	"github.com/docker/docker/errdefs"
+	"github.com/google/uuid"
 
 	model "rabbit-panel/model/container"
 )
+
+const recreationLabel = "com.rabbit-panel.recreate-op"
 
 const (
 	stopPhaseTimeout             = 45 * time.Second
@@ -46,11 +52,15 @@ func (s *Service) recreateContainer(ctx context.Context, plan *configPlan, markE
 		return model.ConfigResult{}, err
 	}
 
+	attempt := replacementAttempt{opID: uuid.NewString()}
+	replacement.Labels = maps.Clone(replacement.Labels)
+	if replacement.Labels == nil {
+		replacement.Labels = make(map[string]string)
+	}
+	replacement.Labels[recreationLabel] = attempt.opID
+
 	// A disconnected browser must not strand a stopped backup.
 	detached := context.WithoutCancel(ctx)
-
-	s.protectRecreationID(plan.original.ID)
-	defer s.unprotectRecreationID(plan.original.ID)
 
 	backup := containerBackup{
 		id:           plan.original.ID,
@@ -61,21 +71,22 @@ func (s *Service) recreateContainer(ctx context.Context, plan *configPlan, markE
 		return model.ConfigResult{}, err
 	}
 
+	s.activeConfig.Store(&recreationGuard{originalID: backup.id, replacement: attempt})
+
 	createCtx, cancelCreate := context.WithTimeout(detached, createReplacementTimeout)
 	networks := networkConfig(plan.original, &plan.host)
 	created, err := s.dockerRepo.ContainerCreate(createCtx, replacement, &plan.host, networks, nil, plan.name)
 	cancelCreate()
-	created.ID = strings.TrimSpace(created.ID)
-	if err == nil && created.ID == "" {
+	attempt.id = strings.TrimSpace(created.ID)
+	if err == nil && attempt.id == "" {
 		err = errors.New("创建替代容器未返回有效容器 ID")
 	}
-	if created.ID != "" {
-		s.protectRecreationID(created.ID)
-		defer s.unprotectRecreationID(created.ID)
+	if attempt.id != "" {
+		s.activeConfig.Store(&recreationGuard{originalID: backup.id, replacement: attempt})
 	}
-	if err == nil && plan.mode == UpgradeImage && plan.ExpectedImageID != "" {
+	if err == nil && plan.ExpectedImageID != "" {
 		verifyCtx, cancelVerify := context.WithTimeout(detached, finalReplacementCheckTimeout)
-		createdInfo, verifyErr := s.dockerRepo.ContainerInspect(verifyCtx, created.ID)
+		createdInfo, verifyErr := s.dockerRepo.ContainerInspect(verifyCtx, attempt.id)
 		cancelVerify()
 		switch {
 		case verifyErr != nil:
@@ -87,13 +98,13 @@ func (s *Service) recreateContainer(ctx context.Context, plan *configPlan, markE
 		}
 	}
 	if err == nil && backup.wasRunning {
-		err = s.startAndVerifyReplacement(detached, created.ID, plan.checks)
+		err = s.startAndVerifyReplacement(detached, attempt.id, plan.checks)
 	}
 	if err != nil {
-		return model.ConfigResult{}, s.rollbackRecreation(detached, backup, created.ID, err)
+		return model.ConfigResult{}, s.rollbackRecreation(detached, backup, attempt, err)
 	}
 
-	result := model.ConfigResult{Status: "success", ContainerID: created.ID, Recreated: true}
+	result := model.ConfigResult{Status: "success", ContainerID: attempt.id, Recreated: true}
 	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), backupCleanupTimeout)
 	err = s.dockerRepo.ContainerRemove(cleanupCtx, backup.id, container.RemoveOptions{})
 	cancelCleanup()
@@ -103,7 +114,7 @@ func (s *Service) recreateContainer(ctx context.Context, plan *configPlan, markE
 	if s.replaceScheduledContainerID != nil {
 		migration, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		if _, err := s.replaceScheduledContainerID(migration, backup.id, created.ID); err != nil {
+		if _, err := s.replaceScheduledContainerID(migration, backup.id, attempt.id); err != nil {
 			warning := fmt.Sprintf("重建成功，但定时任务目标迁移失败: %v", err)
 			if result.Warning != "" {
 				result.Warning += "；"
@@ -154,6 +165,8 @@ func (s *Service) prepareReplacement(ctx context.Context, plan *configPlan) (*co
 			return nil, err
 		}
 	}
+	// A tag can move after this inspect, even for a configuration-only edit.
+	plan.ExpectedImageID = image.ID
 	return &config, nil
 }
 
@@ -224,7 +237,7 @@ func (s *Service) backupOriginal(parent context.Context, backup *containerBackup
 			}
 		}
 		backup.renameAmbiguous = true
-		return s.rollbackRecreation(parent, *backup, "", renameErr)
+		return s.rollbackRecreation(parent, *backup, replacementAttempt{}, renameErr)
 	}
 	backup.backupName = name
 	return nil
@@ -447,14 +460,70 @@ func (s *Service) restoreBackupName(ctx context.Context, backup containerBackup)
 	return s.dockerRepo.ContainerRename(ctx, backup.id, backup.originalName)
 }
 
-func (s *Service) rollbackRecreation(ctx context.Context, backup containerBackup, replacementID string, cause error) error {
-	// Even when the operation has timed out, try every recovery step in order.
+type replacementAttempt struct {
+	id, opID string
+}
+
+// Names can be reused or changed while the create response is in flight.
+// Only the unique operation marker can identify a replacement without its ID.
+func (s *Service) findReplacement(ctx context.Context, backupID string, attempt replacementAttempt) (string, error) {
+	if attempt.id != "" || attempt.opID == "" {
+		return attempt.id, nil
+	}
+	items, err := s.dockerRepo.ContainerList(ctx, types.ContainerListOptions{
+		All:     true,
+		Filters: filters.NewArgs(filters.Arg("label", recreationLabel+"="+attempt.opID)),
+	})
+	if err != nil {
+		return "", fmt.Errorf("按重建标记 %s 查询替代容器失败: %w", attempt.opID, err)
+	}
+	var id string
+	for _, c := range items {
+		if c.ID == backupID || c.Labels[recreationLabel] != attempt.opID {
+			continue
+		}
+		if c.ID == "" || id != "" {
+			return "", fmt.Errorf("重建标记 %s 对应的替代容器身份缺失或不唯一", attempt.opID)
+		}
+		id = c.ID
+	}
+	return id, nil
+}
+
+// A failed force-remove can mean either a lost response or a live writer.
+func (s *Service) removeReplacement(ctx context.Context, id string) (stopped bool, err error) {
+	removeErr := s.dockerRepo.ContainerRemove(ctx, id, container.RemoveOptions{Force: true})
+	if removeErr == nil || errdefs.IsNotFound(removeErr) {
+		return true, nil
+	}
+	cleanupErr := fmt.Errorf("删除替代容器 %s 失败: %w", id, removeErr)
+	info, inspectErr := s.dockerRepo.ContainerInspect(ctx, id)
+	switch {
+	case errdefs.IsNotFound(inspectErr):
+		return true, nil
+	case inspectErr != nil:
+		return false, fmt.Errorf("%w；检查状态失败: %w", cleanupErr, inspectErr)
+	case info.ContainerJSONBase == nil || info.State == nil:
+		return false, fmt.Errorf("%w；替代容器状态缺失", cleanupErr)
+	case info.State.Running || info.State.Restarting || info.State.Paused:
+		return false, fmt.Errorf("%w；替代容器尚未停止", cleanupErr)
+	default:
+		return true, fmt.Errorf("%w；替代容器已停止但仍需清理", cleanupErr)
+	}
+}
+
+func (s *Service) rollbackRecreation(ctx context.Context, backup containerBackup, attempt replacementAttempt, cause error) error {
 	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), recoveryTimeout)
 	defer cancel()
-	var failures error
+	replacementID, cleanupErr := s.findReplacement(recovery, backup.id, attempt)
+	canRestore := cleanupErr == nil
 	if replacementID != "" {
-		failures = errors.Join(failures, s.dockerRepo.ContainerRemove(recovery, replacementID, container.RemoveOptions{Force: true}))
+		canRestore, cleanupErr = s.removeReplacement(recovery, replacementID)
 	}
+	if !canRestore {
+		return fmt.Errorf("重建失败: %w；回滚未完成: %w；为防止两个容器同时写入共享卷，已中止回滚并保留备份 %s，请人工干预", cause, cleanupErr, backup.id)
+	}
+	var failures error
 	if backup.backupName != "" || backup.renameAmbiguous {
 		failures = errors.Join(failures, s.restoreBackupName(recovery, backup))
 	}
@@ -462,7 +531,10 @@ func (s *Service) rollbackRecreation(ctx context.Context, backup containerBackup
 		failures = errors.Join(failures, s.dockerRepo.ContainerStart(recovery, backup.id, container.StartOptions{}))
 	}
 	if failures != nil {
-		return fmt.Errorf("重建失败: %w；回滚未完成，请检查原容器 %s: %v", cause, backup.id, failures)
+		return fmt.Errorf("重建失败: %w；回滚未完成，请检查原容器 %s: %w", cause, backup.id, errors.Join(cleanupErr, failures))
+	}
+	if cleanupErr != nil {
+		return fmt.Errorf("重建失败，已恢复原容器: %w；%w", cause, cleanupErr)
 	}
 	return fmt.Errorf("重建失败，已恢复原容器: %w", cause)
 }

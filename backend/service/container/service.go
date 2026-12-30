@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/docker/docker/api/types"
@@ -26,8 +27,8 @@ type Service struct {
 	dockerRepo                  dockerrepo.Repository
 	cacheRepo                   cacherepo.Repository
 	recreationProbeInterval     time.Duration
-	recreatingMu                sync.Mutex
-	recreatingIDs               map[string]struct{}
+	mutationGate                sync.RWMutex
+	activeConfig                atomic.Pointer[recreationGuard]
 	recreateMu                  sync.Mutex
 	recreateClosing             bool
 	recreateWG                  sync.WaitGroup
@@ -72,39 +73,76 @@ func (s *Service) Close(ctx context.Context) {
 	}
 }
 
-func (s *Service) protectRecreationID(id string) {
-	if id == "" {
-		return
-	}
-	s.recreatingMu.Lock()
-	defer s.recreatingMu.Unlock()
-	if s.recreatingIDs == nil {
-		s.recreatingIDs = make(map[string]struct{})
-	}
-	s.recreatingIDs[id] = struct{}{}
+var ErrContainerRecreating = errors.New("容器正在重建中，请稍后再操作")
+
+// configOperationLock serializes configuration writers. Publish immutable
+// snapshots so unrelated mutations can continue throughout health checks.
+type recreationGuard struct {
+	originalID  string
+	replacement replacementAttempt
 }
 
-func (s *Service) unprotectRecreationID(id string) {
-	if id == "" {
-		return
+func (s *Service) inspectForConfig(ctx context.Context, ref string) (types.ContainerJSON, error) {
+	// Exclude mutations already past their guard until their Docker call returns.
+	// While resolving a name or short ID, no alias can safely bypass the gate.
+	if !s.mutationGate.TryLock() {
+		return types.ContainerJSON{}, errors.New("容器操作正在进行，请稍后重试")
 	}
-	s.recreatingMu.Lock()
-	defer s.recreatingMu.Unlock()
-	delete(s.recreatingIDs, id)
+	defer s.mutationGate.Unlock()
+	info, err := s.dockerRepo.ContainerInspect(ctx, ref)
+	if err != nil {
+		return types.ContainerJSON{}, err
+	}
+	if info.ContainerJSONBase == nil || info.ID == "" {
+		return types.ContainerJSON{}, errors.New("容器配置不完整")
+	}
+	s.activeConfig.Store(&recreationGuard{originalID: info.ID})
+	return info, nil
 }
 
-func (s *Service) ensureNotRecreating(id string) error {
-	if id == "" {
-		return nil
+func (g *recreationGuard) protects(ref string) bool {
+	return ref != "" && (strings.HasPrefix(g.originalID, ref) || strings.HasPrefix(g.replacement.id, ref))
+}
+
+func (s *Service) mutationTarget(ctx context.Context, ref string) (string, error) {
+	guard := s.activeConfig.Load()
+	if guard == nil {
+		return ref, nil
 	}
-	s.recreatingMu.Lock()
-	defer s.recreatingMu.Unlock()
-	for protected := range s.recreatingIDs {
-		if protected == id || strings.HasPrefix(protected, id) || strings.HasPrefix(id, protected) {
-			return errors.New("容器正在重建中，请稍后再操作")
+	if guard.protects(ref) {
+		return "", ErrContainerRecreating
+	}
+	// Resolve names once and mutate by immutable ID, even if the name is reused.
+	info, err := s.dockerRepo.ContainerInspect(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	if info.ContainerJSONBase == nil || info.ID == "" {
+		return "", ErrContainerIdentityMismatch
+	}
+	// Docker may expose the replacement before ContainerCreate returns its ID.
+	if guard = s.activeConfig.Load(); guard != nil {
+		opID := guard.replacement.opID
+		if guard.protects(info.ID) || (opID != "" && (info.Config == nil || info.Config.Labels[recreationLabel] == opID)) {
+			return "", ErrContainerRecreating
 		}
 	}
-	return nil
+	return info.ID, nil
+}
+
+func (s *Service) mutateContainer(ctx context.Context, ref string, mutate func(string) error) error {
+	if !s.mutationGate.TryRLock() {
+		return ErrContainerRecreating
+	}
+	defer s.mutationGate.RUnlock()
+	id, err := s.mutationTarget(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if s.cacheRepo != nil {
+		defer s.cacheRepo.InvalidateContainers()
+	}
+	return mutate(id)
 }
 
 // SetScheduleMigration wires the node-local scheduler before serving requests.
@@ -163,50 +201,55 @@ func (s *Service) InspectContainer(ctx context.Context, id string) (types.Contai
 
 // StartContainer 启动容器
 func (s *Service) StartContainer(ctx context.Context, id string) error {
-	if err := s.ensureNotRecreating(id); err != nil {
-		return err
-	}
-	err := s.dockerRepo.ContainerStart(ctx, id, container.StartOptions{})
-	s.cacheRepo.InvalidateContainers()
-	return err
+	return s.mutateContainer(ctx, id, func(target string) error {
+		return s.dockerRepo.ContainerStart(ctx, target, container.StartOptions{})
+	})
 }
 
 // StopContainer 停止容器
 func (s *Service) StopContainer(ctx context.Context, id string) error {
-	if err := s.ensureNotRecreating(id); err != nil {
-		return err
-	}
-	err := s.dockerRepo.ContainerStop(ctx, id, nil)
-	s.cacheRepo.InvalidateContainers()
-	return err
+	return s.mutateContainer(ctx, id, func(target string) error {
+		return s.dockerRepo.ContainerStop(ctx, target, nil)
+	})
 }
 
 // RestartContainer 重启容器
 func (s *Service) RestartContainer(ctx context.Context, id string) error {
-	if err := s.ensureNotRecreating(id); err != nil {
-		return err
-	}
-	err := s.dockerRepo.ContainerRestart(ctx, id, nil)
-	s.cacheRepo.InvalidateContainers()
-	return err
+	return s.mutateContainer(ctx, id, func(target string) error {
+		return s.dockerRepo.ContainerRestart(ctx, target, nil)
+	})
 }
 
 // RemoveContainer 删除容器
 func (s *Service) RemoveContainer(ctx context.Context, id string, force bool) error {
-	if err := s.ensureNotRecreating(id); err != nil {
-		return err
-	}
-	err := s.dockerRepo.ContainerRemove(ctx, id, container.RemoveOptions{Force: force})
-	s.cacheRepo.InvalidateContainers()
-	return err
+	return s.mutateContainer(ctx, id, func(target string) error {
+		return s.dockerRepo.ContainerRemove(ctx, target, container.RemoveOptions{Force: force})
+	})
 }
 
 // RenameContainer 重命名容器
 func (s *Service) RenameContainer(ctx context.Context, id, newName string) error {
-	if err := s.ensureNotRecreating(id); err != nil {
-		return err
+	return s.mutateContainer(ctx, id, func(target string) error {
+		return s.dockerRepo.ContainerRename(ctx, target, newName)
+	})
+}
+
+// UpdateContainer preserves the legacy endpoint's sparse updates and CPU period.
+func (s *Service) UpdateContainer(ctx context.Context, id string, memoryMiB int64, cpus float64, restart string) error {
+	var update container.UpdateConfig
+	if memoryMiB > 0 {
+		update.Memory = memoryMiB * bytesPerMiB
+		update.MemorySwap = update.Memory * 2
 	}
-	return s.dockerRepo.ContainerRename(ctx, id, newName)
+	if cpus > 0 {
+		update.CPUPeriod = defaultCPUPeriodMicros
+		update.CPUQuota = int64(cpus * defaultCPUPeriodMicros)
+	}
+	update.RestartPolicy.Name = container.RestartPolicyMode(restart)
+	return s.mutateContainer(ctx, id, func(target string) error {
+		_, err := s.dockerRepo.ContainerUpdate(ctx, target, update)
+		return err
+	})
 }
 
 // PruneContainers 清理所有已停止容器。

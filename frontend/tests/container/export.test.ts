@@ -151,6 +151,101 @@ describe('shared normalization', () => {
     expect(raw.text).toContain('health-secret')
   })
 
+  it.each(generators)('%s masks HTTP credentials once per header or token across export fields', generate => {
+    const input = config({
+      env: [{ key: 'EXTRA', value: 'Authorization: Bearer env-value' }, { key: 'NOTE', value: 'Basic env-basic==' }],
+      labels: { title: 'Cookie: sid=cookie-value; user=second-value' },
+      logDriver: 'local', logOptions: { tag: 'Set-Cookie: sid=session-value; Path=/' },
+      cmd: ['curl', '-H', 'Proxy-Authorization: Basic cmd-value==', '-H', 'Authorization: Bearer cmd-bearer'],
+    }, {
+      healthcheck: { test: ['CMD-SHELL', "curl -H 'Authorization: Bearer secret123' -H 'Cookie: id=health-value' http://localhost/health"] },
+    })
+    const masked = generate(input)
+    expect(masked.maskedCount).toBe(8)
+    expect(masked.text.match(/\[REDACTED\]/g)).toHaveLength(8)
+    expect(masked.text).toContain('http://localhost/health')
+    expect(masked.text).not.toMatch(/secret123|env-value|env-basic|cmd-value|cmd-bearer|cookie-value|second-value|session-value|health-value/)
+    const raw = generate(input, { maskSensitiveEnv: false })
+    expect(raw.maskedCount).toBe(0)
+    expect(raw.text).toContain('secret123')
+  })
+
+  it.each(generators)('%s masks attached headers and adjacent shell fragments exactly once', generate => {
+    const input = config({
+      cmd: ['curl', '-HCookie:sid=demoCookie', '-HAuthorization:demoAuth',
+        '-HProxy-Authorization:demoProxy', '-HSet-Cookie:sid=demoSetCookie',
+        '--header=Authorization:demoLong', '-H"Authorization: demoQuoted"', "-H'Cookie: demoSingle'"],
+    }, {
+      healthcheck: { test: ['CMD-SHELL', [
+        'curl -H "Authorization: Bearer "demoToken',
+        `-H 'Authorization: Bearer '"demoSecond"`,
+        '-H "Authorization: Bearer "$SECRET',
+        `-H 'Cookie: sid='demoThird"demoTail"`,
+        'http://localhost/health',
+      ].join(' ')] },
+    })
+    const masked = generate(input)
+    expect(masked.text).not.toMatch(/demo|SECRET/)
+    expect(masked.maskedCount).toBe(11)
+    expect(masked.text.match(/\[REDACTED\]/g)).toHaveLength(11)
+    expect(masked.text).toContain('http://localhost/health')
+    expect(generate(input, { maskSensitiveEnv: false }).text).toMatch(/demoToken/)
+  })
+
+  it.each(generators)('%s masks complete shell words and preserves delimiters and placeholders', generate => {
+    const input = config({ cmd: ['sh', '-c', [
+      `curl -HCookie:sid=demoCookie -HAuthorization:demoAuth -H "Authorization: Bearer "demoToken;echo visible`,
+      `echo Bearer "demoFirst"demoEnd|echo Basic demoBasic'demoMore'&echo "Bearer "demoLast`,
+      `curl -H"Authorization: Bearer [REDACTED]" -H 'Cookie: CHANGE_ME' --header=Authorization:CHANGE_ME`,
+      `echo Bearer "[REDACTED]" Basic CHANGE_ME non-HCookie:visible myAuthorization:visible`,
+    ].join('\n')] })
+    const masked = generate(input)
+    expect(masked.text).not.toContain('demo')
+    expect(masked.maskedCount).toBe(6)
+    expect(masked.text).toContain(';echo visible')
+    expect(masked.text).toContain('|echo Basic')
+    expect(masked.text).toContain('&echo')
+    expect(masked.text).toContain('non-HCookie:visible myAuthorization:visible')
+    expect(masked.text.match(/CHANGE_ME/g)).toHaveLength(3)
+    expect(masked.text.match(/\[REDACTED\]/g)).toHaveLength(8)
+  })
+
+  it.each(generators)('%s keeps attached argv cookie lists and multi-part schemes private', generate => {
+    const input = config({ cmd: [
+      'curl', '-HCookie:sid=demoCookie; other=demoSecond',
+      '--header=Authorization:Digest username=demoUser, response=demoDigest',
+      '-HAuthorization:Bearer CHANGE_ME', 'Bearer [REDACTED], Basic CHANGE_ME)',
+    ] })
+    const masked = generate(input)
+    expect(masked.text).not.toContain('demo')
+    expect(masked.maskedCount).toBe(2)
+    expect(masked.text).toContain('Bearer [REDACTED], Basic CHANGE_ME)')
+  })
+
+  it.each(generators)('%s hides opaque credentials in quoted header fields', generate => {
+    const input = config({
+      env: [{ key: 'HEADERS', value: '{"Authorization":"opaque-value"}' }],
+      cmd: ['curl', '-H', 'Cookie: a=one-private; b=two-private'],
+    })
+    const result = generate(input)
+    expect(result.maskedCount).toBe(2)
+    expect(result.text).not.toMatch(/opaque-value|one-private|two-private/)
+  })
+
+  it.each(generators)('%s masks exec healthcheck credentials and skips existing placeholders', generate => {
+    const input = config({
+      cmd: ['sh', '-c', 'echo Bearer token-value; echo Basic CHANGE_ME'],
+      env: [{ key: 'PASSWORD', value: 'CHANGE_ME' }, { key: 'EXTRA', value: 'Authorization: Bearer [REDACTED]' }],
+      labels: { token: '[REDACTED]', note: 'Set-Cookie: CHANGE_ME' },
+    }, {
+      healthcheck: { test: ['CMD', 'curl', '-H', 'Authorization: Basic health-basic==', '-H', 'Authorization: Bearer secret123', 'http://localhost/health'] },
+    })
+    const masked = generate(input)
+    expect(masked.maskedCount).toBe(3)
+    expect(masked.text).not.toMatch(/health-basic|secret123|token-value/)
+    expect(masked.text).toContain('CHANGE_ME')
+  })
+
   it.each(generators)('%s redacts CLI secret flags embedded in env values', generate => {
     const input = config({ env: [{ key: 'REDIS_ARGS', value: '--requirepass DemoValue' }] })
 

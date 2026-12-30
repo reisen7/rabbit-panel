@@ -166,6 +166,19 @@ describe('images page transfer actions', () => {
     expect(toastMock.error).not.toHaveBeenCalled()
   })
 
+  it.each(['', 'worker-1'])('blocks imports after Worker fallback while picking a file (final target: %s)', async finalNode => {
+    const { wrapper } = mountImages()
+    await flushPromises()
+    const { t } = useI18n()
+    await wrapper.findAll('button').find(button => button.text() === t('image.import'))!.trigger('click')
+    setTargetNodeId('')
+    setTargetNodeId(finalNode)
+    wrapper.getComponent(FilePicker).vm.$emit('select', new File(['tar'], 'nginx.tar'))
+    await flushPromises()
+    expect(vi.mocked(request.post).mock.calls.some(([url]) => url === '/images/import')).toBe(false)
+    expect(toastMock.warning).toHaveBeenCalledWith(t('image.importNodeChanged'))
+  })
+
   it('imports a selected archive and refreshes the current node list', async () => {
     const { wrapper, list } = mountImages()
     await flushPromises()
@@ -175,10 +188,11 @@ describe('images page transfer actions', () => {
     const { t } = useI18n()
     const file = new File(['tar'], 'nginx.tar', { type: 'application/x-tar' })
 
+    await wrapper.findAll('button').find(button => button.text() === t('image.import'))!.trigger('click')
     wrapper.getComponent(FilePicker).vm.$emit('select', file)
     await flushPromises()
 
-    expect(importSpy).toHaveBeenCalledWith(file)
+    expect(importSpy).toHaveBeenCalledWith(file, undefined, 'worker-1')
     expect(list).toHaveBeenCalledTimes(2)
     expect(list).toHaveBeenLastCalledWith(true)
     expect(toastMock.success).toHaveBeenCalledWith(t('image.importSuccessDetail', { detail: 'Loaded image: nginx:latest' }))
@@ -190,6 +204,7 @@ describe('images page transfer actions', () => {
     vi.spyOn(imageApi, 'importImage').mockRejectedValue(axiosError(413, { error: 'too large' }))
     const { t } = useI18n()
 
+    await wrapper.findAll('button').find(button => button.text() === t('image.import'))!.trigger('click')
     wrapper.getComponent(FilePicker).vm.$emit('select', new File(['tar'], 'huge.tar'))
     await flushPromises()
 

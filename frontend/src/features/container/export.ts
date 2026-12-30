@@ -1,6 +1,7 @@
 import { Document, Scalar, YAMLMap, YAMLSeq } from 'yaml'
 import {
-  isSensitiveKey, isSensitiveValue, redactCliSecretArgs, redactCliSecretText,
+  isSecretPlaceholder, isSensitiveKey, isSensitiveValue,
+  redactCliSecretArgs, redactCliSecretText, redactHttpSecrets,
 } from '@/shared/sensitiveKeys'
 import type { ContainerConfig, ContainerExportDetails } from './types'
 
@@ -49,7 +50,7 @@ function maskSecretAssignments(text: string): { text: string; maskedCount: numbe
       if (!isSensitiveKey(key)) return full
       const quote = rawValue[0] === '"' || rawValue[0] === "'" ? rawValue[0] : ''
       const inner = quote ? rawValue.slice(1, -1) : rawValue
-      if (!inner || inner === REDACTED_VALUE) return full
+      if (!inner || isSecretPlaceholder(inner)) return full
       maskedCount++
       return `${prefix}${key}${equals}${quote}${REDACTED_VALUE}${quote}`
     },
@@ -59,9 +60,10 @@ function maskSecretAssignments(text: string): { text: string; maskedCount: numbe
 
 function maskSecretText(text: string, enabled: boolean): { text: string; maskedCount: number } {
   if (!enabled || !text) return { text, maskedCount: 0 }
-  const cli = redactCliSecretText(text, REDACTED_VALUE)
+  const http = redactHttpSecrets(text)
+  const cli = redactCliSecretText(http.text, REDACTED_VALUE)
   const assignments = maskSecretAssignments(cli.text)
-  let maskedCount = cli.maskedCount + assignments.maskedCount
+  let maskedCount = http.maskedCount + cli.maskedCount + assignments.maskedCount
   let output = assignments.text
   if (isSensitiveValue(output)) {
     output = REDACTED_VALUE
@@ -107,17 +109,14 @@ function maskHealthcheck(health: Healthcheck, enabled: boolean): { health: Healt
 function normalizeEntries(config: ContainerConfig, options: ContainerExportOptions, warnings: Warnings) {
   let maskedCount = 0
   function mask(key: string, value: string): string {
-    if (options.maskSensitiveEnv === false) return value
+    if (options.maskSensitiveEnv === false || isSecretPlaceholder(value)) return value
     if (isSensitiveKey(key) || isSensitiveValue(value)) {
       maskedCount++
       return REDACTED_VALUE
     }
-    const redacted = redactCliSecretText(value, REDACTED_VALUE)
-    if (redacted.maskedCount > 0) {
-      maskedCount += redacted.maskedCount
-      return redacted.text
-    }
-    return value
+    const redacted = maskSecretText(value, true)
+    maskedCount += redacted.maskedCount
+    return redacted.text
   }
 
   const env = new Map<string, string>()

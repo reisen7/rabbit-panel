@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	model "rabbit-panel/model/docker"
@@ -137,5 +139,39 @@ func TestSaveDaemonConfigPreservesUnmanagedFieldsAndExecOptions(t *testing.T) {
 	}
 	if len(loaded.ExecOpts) != 2 || loaded.ExecOpts[0] != "custom.option=true" || loaded.ExecOpts[1] != "native.cgroupdriver=systemd" {
 		t.Fatalf("exec-opts after replacement = %v", loaded.ExecOpts)
+	}
+}
+
+func TestDaemonConfigRejectsUnreadableOrInvalidInputWithoutReplacement(t *testing.T) {
+	for _, raw := range []string{"", "{bad", "null", "[]", "{}{}", `{"iptables":"false"}`, `{"exec-opts":[1]}`} {
+		path := filepath.Join(t.TempDir(), "daemon.json")
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveDaemonConfig(path, &DaemonConfig{}); err == nil {
+			t.Fatalf("accepted invalid config %q", raw)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != raw {
+			t.Fatalf("file changed: %q, %v", got, err)
+		}
+	}
+	if err := saveDaemonConfig(t.TempDir(), &DaemonConfig{}); err == nil {
+		t.Fatal("accepted directory as daemon config")
+	}
+}
+
+func TestDaemonConfigReplacementPreservesPermissionsAndLargeNumbers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon.json")
+	if err := os.WriteFile(path, []byte(`{"custom":9007199254740993}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveDaemonConfig(path, &DaemonConfig{IPv6: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !strings.Contains(string(got), "9007199254740993") {
+		t.Fatalf("large number changed: %q, %v", got, err)
+	}
+	if info, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatalf("permissions changed: %v, %v", info, err)
 	}
 }

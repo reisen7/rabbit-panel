@@ -14,6 +14,7 @@ import {
 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
+import { useFileUpload } from '@/composables/useFileUpload'
 import { useConfirm } from '@/composables/useConfirm'
 import { getTargetNodeId } from '@/features/node/targetNode'
 import { containerApi } from '../api'
@@ -39,8 +40,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-
-const MAX_UPLOAD_SIZE = 10 * 1024 * 1024 // 10MB
 
 const props = defineProps<{
   visible: boolean
@@ -74,7 +73,6 @@ const showEditorDialog = ref(false)
 const newDirName = ref('')
 const editingFilePath = ref('')
 const editingFileName = ref('')
-const filePicker = ref<InstanceType<typeof FilePicker>>()
 
 const PROTECTED_PATHS = ['/', '/bin', '/sbin', '/usr', '/lib', '/lib64', '/etc', '/var', '/root', '/home']
 
@@ -192,33 +190,19 @@ function handleEdit(file: FileInfo) {
   showEditorDialog.value = true
 }
 
-function triggerUpload() {
-  filePicker.value?.open()
-}
-
-async function handleFileSelect(file: File) {
-  if (file.size > MAX_UPLOAD_SIZE) {
-    toast.error(t('file.fileTooLarge'))
-    return
-  }
-
-  const { containerId } = props
+const filePicker = ref<InstanceType<typeof FilePicker>>()
+const { uploading, triggerUpload, handleFileSelect } = useFileUpload(() => {
+  if (!props.visible || !props.containerId) return null
+  const { containerId, containerName } = props
   const nodeId = targetNodeId.value
+  const node = props.nodeName || nodeId || t('node.master')
   const path = currentPath.value
-  const reader = new FileReader()
-  reader.onload = async () => {
-    if (!isOpenTarget(containerId, nodeId)) return
-    const base64 = (reader.result as string).split(',')[1] || ''
-    try {
-      await containerApi.fileUpload(containerId, path, file.name, base64, nodeId)
-      toast.success(t('file.uploadSuccess'))
-      if (isOpenTarget(containerId, nodeId)) fetchFiles()
-    } catch {
-      // Error handled by interceptor
-    }
+  return {
+    label: `${node} / ${containerName} (${shortId.value})`,
+    path,
+    upload: (name, content, overwrite) => containerApi.fileUpload(containerId, path, name, content, nodeId, overwrite),
   }
-  reader.readAsDataURL(file)
-}
+}, fetchFiles)
 
 function isOpenTarget(containerId: string, nodeId: string) {
   return props.visible && props.containerId === containerId && targetNodeId.value === nodeId
@@ -311,7 +295,7 @@ watch(
               <FolderPlus />
               {{ t('file.createDir') }}
             </Button>
-            <Button variant="outline" size="sm" @click="triggerUpload">
+            <Button variant="outline" size="sm" :disabled="uploading" @click="triggerUpload(filePicker)">
               <Upload />
               {{ t('file.upload') }}
             </Button>

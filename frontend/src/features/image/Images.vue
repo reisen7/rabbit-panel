@@ -123,12 +123,27 @@ function errorDetail(error: unknown): string | null {
   return null
 }
 
+let importTarget: string | undefined
+// Invalidate even if the picker stays open through an A → Master → A round trip.
+watch(getTargetNodeId, () => { importTarget = undefined }, { flush: 'sync' })
+
+function openImportPicker() {
+  if (importing.value) return
+  importTarget = getTargetNodeId()
+  importPicker.value?.open()
+}
+
 async function handleImportFile(file: File) {
   if (importing.value) return
-  const node = getTargetNodeId()
+  const node = importTarget
+  importTarget = undefined
+  if (node === undefined || node !== getTargetNodeId()) {
+    toast.warning(t('image.importNodeChanged'))
+    return
+  }
   importing.value = true
   try {
-    const { messages } = await imageApi.importImage(file)
+    const { messages } = await imageApi.importImage(file, undefined, node)
     if (node === getTargetNodeId()) void imageStore.fetchImages(true)
     toast.success(messages[0]
       ? t('image.importSuccessDetail', { detail: messages[0] })
@@ -246,7 +261,7 @@ onMounted(() => {
           <Box />
           {{ t('image.build') }}
         </Button>
-        <Button variant="outline" :disabled="importing" @click="importPicker?.open()">
+        <Button variant="outline" :disabled="importing" @click="openImportPicker">
           <Loader2 v-if="importing" class="animate-spin" />
           <Upload v-else />
           {{ importing ? t('image.importing') : t('image.import') }}

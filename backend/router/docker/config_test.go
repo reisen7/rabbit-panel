@@ -160,7 +160,7 @@ func TestDockerConfigUpdateHandlerRejectsInvalidPayloads(t *testing.T) {
 	}
 }
 
-func TestDockerConfigHandlersRoundTripAndRecoverFromCorruptFile(t *testing.T) {
+func TestDockerConfigHandlersRoundTripAndRejectCorruptFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.json")
 	restore := daemon.SetDockerConfigPathForTest(path)
 	t.Cleanup(restore)
@@ -196,6 +196,16 @@ func TestDockerConfigHandlersRoundTripAndRecoverFromCorruptFile(t *testing.T) {
 	}
 
 	updateBody := `{"registryMirrors":["https://mirror.example.com"],"insecureRegistries":["192.168.1.10:5000"],"ipv6":true,"iptables":false,"liveRestore":true,"logDriver":"json-file","logOpts":{"max-size":"10m"},"storageDriver":"overlay2","dataRoot":"/var/lib/docker","cgroupDriver":"systemd"}`
+	rec = requestDockerEndpoint(engine, http.MethodPost, "/api/docker/config/update", updateBody)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("corrupt update status = %d; body = %s", rec.Code, rec.Body)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "{corrupt" {
+		t.Fatalf("corrupt file changed: %q, %v", got, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	rec = requestDockerEndpoint(engine, http.MethodPost, "/api/docker/config/update", updateBody)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update status = %d; body = %s", rec.Code, rec.Body)

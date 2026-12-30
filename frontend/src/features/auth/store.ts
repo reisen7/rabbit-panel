@@ -1,5 +1,6 @@
 import { defineStore, getActivePinia } from 'pinia'
 import { ref, computed } from 'vue'
+import { cancelAllConfirms } from '@/composables/useConfirm'
 import { authApi } from './api'
 import type { LoginRequest } from './types'
 import { useUpdateStore } from '@/features/update/store'
@@ -66,6 +67,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function clearSession(): void {
+    cancelAllConfirms()
     authenticated.value = false
     username.value = null
     needChangePassword.value = false

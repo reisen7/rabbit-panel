@@ -3,7 +3,10 @@ package docker
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/docker/docker/api/types"
 
+	"rabbit-panel/internal/atomicfile"
 	filerepo "rabbit-panel/repository/file"
 )
 
@@ -92,7 +96,9 @@ func (s *RegistryService) SaveRegistry(r *filerepo.RegistryRecord, previousURL s
 	if err := s.fileRepo.SaveRegistries(registries); err != nil {
 		return err
 	}
-	s.syncDockerCLIAuth(registries, obsolete)
+	if err := s.syncDockerCLIAuth(registries, obsolete); err != nil {
+		log.Printf("面板仓库配置已保存，但同步 Docker CLI 凭据失败: %v", err)
+	}
 	return nil
 }
 
@@ -115,7 +121,9 @@ func (s *RegistryService) DeleteRegistry(rawURL string) error {
 	if err := s.fileRepo.SaveRegistries(registries); err != nil {
 		return err
 	}
-	s.syncDockerCLIAuth(registries, trimmed)
+	if err := s.syncDockerCLIAuth(registries, trimmed); err != nil {
+		log.Printf("面板仓库配置已保存，但同步 Docker CLI 凭据失败: %v", err)
+	}
 	return nil
 }
 
@@ -374,19 +382,37 @@ func dockerCLIConfigPath() string {
 	return filepath.Join(home, ".docker", "config.json")
 }
 
-// syncDockerCLIAuth 把仓库账号写入 Docker CLI 配置，供 compose pull 使用。
-func (s *RegistryService) syncDockerCLIAuth(registries map[string]*filerepo.RegistryRecord, obsolete ...string) {
+var dockerCLIConfigMu sync.Mutex
+
+// The panel repository is authoritative. CLI sync is a separate, best-effort
+// update shared by all RegistryService instances on this host.
+func (s *RegistryService) syncDockerCLIAuth(registries map[string]*filerepo.RegistryRecord, obsolete ...string) error {
+	dockerCLIConfigMu.Lock()
+	defer dockerCLIConfigMu.Unlock()
+
 	path := dockerCLIConfigPath()
 	if path == "" {
-		return
+		return errors.New("未找到 Docker CLI 配置目录")
 	}
-	root := map[string]any{}
-	if data, err := os.ReadFile(path); err == nil && len(bytesTrim(data)) > 0 {
-		_ = json.Unmarshal(data, &root)
+	existing, _, err := readDockerConfig(path)
+	if err != nil {
+		return err
 	}
-	auths, _ := root["auths"].(map[string]any)
-	if auths == nil {
-		auths = map[string]any{}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(existing, &root); err != nil {
+		return fmt.Errorf("解析 %s 失败: %w", path, err)
+	}
+	if root == nil {
+		return fmt.Errorf("%s 必须是 JSON 对象", path)
+	}
+	auths := make(map[string]json.RawMessage)
+	if raw, ok := root["auths"]; ok {
+		if err := json.Unmarshal(raw, &auths); err != nil {
+			return fmt.Errorf("解析 %s 的 auths 失败: %w", path, err)
+		}
+		if auths == nil {
+			return fmt.Errorf("%s 的 auths 必须是 JSON 对象", path)
+		}
 	}
 
 	for _, raw := range obsolete {
@@ -403,21 +429,23 @@ func (s *RegistryService) syncDockerCLIAuth(registries map[string]*filerepo.Regi
 			delete(auths, key)
 			continue
 		}
-		auths[key] = map[string]string{
+		auths[key], err = json.Marshal(map[string]string{
 			"auth": base64.StdEncoding.EncodeToString([]byte(record.Username + ":" + record.Password)),
+		})
+		if err != nil {
+			return err
 		}
 	}
-	root["auths"] = auths
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return
+	root["auths"], err = json.Marshal(auths)
+	if err != nil {
+		return err
 	}
 	data, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
-	_ = os.WriteFile(path, append(data, '\n'), 0o600)
-}
-
-func bytesTrim(data []byte) []byte {
-	return []byte(strings.TrimSpace(string(data)))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return atomicfile.Write(path, append(data, '\n'), 0o600)
 }

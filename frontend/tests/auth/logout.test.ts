@@ -12,7 +12,10 @@ import request from '@/utils/request'
 
 const mocks = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), push: vi.fn() }))
 vi.mock('@/composables/useToast', () => ({ useToast: () => mocks, toast: mocks }))
-vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirm: async () => true }) }))
+vi.mock('@/composables/useConfirm', async importOriginal => ({
+  ...await importOriginal<typeof import('@/composables/useConfirm')>(),
+  useConfirm: () => ({ confirm: async () => true }),
+}))
 vi.mock('@xterm/xterm', () => ({ Terminal: vi.fn() }))
 vi.mock('@/router', () => ({ default: {} }))
 vi.mock('@/composables/useTheme', () => ({ useTheme: () => ({ theme: { value: 'light' } }) }))

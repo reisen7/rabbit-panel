@@ -826,7 +826,13 @@ onBeforeUnmount(invalidateSession)
               {{ t('ssh.resetHostKeyAndRetry') }}
             </Button>
           </div>
-          <SshFileExplorer ref="fileExplorer" :conn="sftpConn" :active="activeTab === 'files'" @host-key-mismatch="sftpMismatch = $event" />
+          <SshFileExplorer
+            ref="fileExplorer"
+            :conn="sftpConn"
+            :session-label="sessionLabel"
+            :active="visible && activeTab === 'files'"
+            @host-key-mismatch="sftpMismatch = $event"
+          />
         </div>
       </template>
     </DialogContent>

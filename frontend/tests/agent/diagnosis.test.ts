@@ -291,6 +291,17 @@ describe('redactDiagnosticText', () => {
     expect(containsResidualSecret(redacted)).toBe(false)
   })
 
+  it('redacts attached curl headers and the entire concatenated credential', () => {
+    const raw = [
+      'curl -HCookie:sid=demoCookie',
+      'curl -HAuthorization:demoAuth',
+      'curl -H "Authorization: Bearer "demoToken',
+    ].join('\n')
+    const redacted = redactDiagnosticText(raw)
+    expect(redacted).not.toMatch(/demoCookie|demoAuth|demoToken/)
+    expect(redacted.match(/\[REDACTED\]/g)).toHaveLength(3)
+  })
+
   it('redacts standalone Bearer and Basic credentials', () => {
     const redacted = redactDiagnosticText('Bearer standalone-bearer-token\nBasic c3RhbmRhbG9uZA==')
 

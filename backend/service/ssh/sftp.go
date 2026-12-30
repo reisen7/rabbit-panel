@@ -173,9 +173,37 @@ func (s *Service) SftpOpen(cl *sftp.Client, p string) (*sftp.File, int64, error)
 	return f, st.Size(), nil
 }
 
-// SftpUpload 把数据写入远端目录下的文件（覆盖已存在文件）
-func (s *Service) SftpUpload(cl *sftp.Client, dir, name string, data []byte) error {
-	return writeSftpTarget(cl, path.Join(dir, name), bytes.NewReader(data))
+var (
+	ErrFileExists     = errors.New("目标文件已存在")
+	ErrNotRegularFile = errors.New("目标不是普通文件")
+)
+
+// SftpUpload only follows the existing replacement path after confirmation.
+func (s *Service) SftpUpload(cl *sftp.Client, dir, name string, data []byte, overwrite bool) error {
+	target := path.Join(dir, name)
+	if overwrite {
+		return writeSftpTarget(cl, target, bytes.NewReader(data))
+	}
+	if _, err := cl.Lstat(target); err == nil {
+		return ErrFileExists
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	tmp, err := stageSftpFile(sftpWriterClient{cl}, target, bytes.NewReader(data), nil)
+	if err != nil {
+		return err
+	}
+	defer cl.Remove(tmp)
+	// SFTP v3 Rename, unlike PosixRename, must not replace a target that
+	// appeared while uploading. Never fall back to the backup/replace path.
+	if err := cl.Rename(tmp, target); err != nil {
+		if _, statErr := cl.Lstat(target); statErr == nil {
+			return ErrFileExists
+		}
+		return err
+	}
+	return nil
 }
 
 func writeSftpTarget(cl *sftp.Client, target string, src io.Reader) error {
@@ -227,28 +255,13 @@ func writeSftpAtomic(cl remoteFileWriter, target string, src io.Reader) error {
 		return err
 	}
 	if info != nil && !info.Mode().IsRegular() {
-		return fmt.Errorf("目标不是普通文件: %s", target)
+		return fmt.Errorf("%w: %s", ErrNotRegularFile, target)
 	}
-	tmp := path.Join(path.Dir(target), ".rabbit-upload-"+uuid.NewString())
-	f, err := cl.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	tmp, err := stageSftpFile(cl, target, src, info)
 	if err != nil {
 		return err
 	}
 	defer cl.Remove(tmp)
-	var writeErr error
-	if info != nil {
-		writeErr = f.Chmod(info.Mode().Perm())
-	}
-	if writeErr == nil {
-		_, writeErr = io.Copy(f, src)
-	}
-	closeErr := f.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
 	if _, ok := cl.HasExtension("posix-rename@openssh.com"); ok {
 		err := cl.PosixRename(tmp, target)
 		if !isSftpFxError(err, uint32(sftp.ErrSSHFxOpUnsupported)) {
@@ -259,6 +272,31 @@ func writeSftpAtomic(cl remoteFileWriter, target string, src io.Reader) error {
 	// Rename. Keep the old data in a unique sibling backup until installation
 	// succeeds; if restoration fails, report where the old file remains.
 	return replaceSftpCompatible(cl, tmp, target, info != nil)
+}
+
+func stageSftpFile(cl remoteFileWriter, target string, src io.Reader, info os.FileInfo) (string, error) {
+	tmp := path.Join(path.Dir(target), ".rabbit-upload-"+uuid.NewString())
+	f, err := cl.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		return "", err
+	}
+	var writeErr error
+	if info != nil {
+		writeErr = f.Chmod(info.Mode().Perm())
+	}
+	if writeErr == nil {
+		_, writeErr = io.Copy(f, src)
+	}
+	closeErr := f.Close()
+	if writeErr != nil {
+		_ = cl.Remove(tmp)
+		return "", writeErr
+	}
+	if closeErr != nil {
+		_ = cl.Remove(tmp)
+		return "", closeErr
+	}
+	return tmp, nil
 }
 
 func isSftpFxError(err error, code uint32) bool {
@@ -278,6 +316,12 @@ func replaceSftpCompatible(cl remoteFileWriter, tmp, target string, existed bool
 	}
 	if _, statErr := cl.Stat(tmp); statErr != nil {
 		return err
+	}
+	// A failed rename may mean the original path became a directory.
+	if current, statErr := cl.Stat(target); statErr != nil {
+		return errors.Join(err, statErr)
+	} else if !current.Mode().IsRegular() {
+		return fmt.Errorf("%w: %s", ErrNotRegularFile, target)
 	}
 	backup := path.Join(path.Dir(target), ".rabbit-backup-"+uuid.NewString())
 	if backupErr := cl.Rename(target, backup); backupErr != nil {

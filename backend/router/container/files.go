@@ -7,18 +7,24 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
+	"log"
 	"mime"
 	"net/http"
+	"os"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/errdefs"
 	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	model "rabbit-panel/model/container"
 	"rabbit-panel/router/respond"
@@ -187,6 +193,7 @@ func (r *handlers) handleContainerFileUpload(c *gin.Context) {
 		ContainerID string `json:"container_id"`
 		Path        string `json:"path"`
 		Filename    string `json:"filename"`
+		Overwrite   bool   `json:"overwrite"`
 		Content     string `json:"content"`
 	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
@@ -211,30 +218,11 @@ func (r *handlers) handleContainerFileUpload(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
 	defer cancel()
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	hdr := &tar.Header{
-		Name: reqBody.Filename,
-		Mode: 0644,
-		Size: int64(len(fileContent)),
+	policy := createOnly
+	if reqBody.Overwrite {
+		policy = replaceUpload
 	}
-	if err := tw.WriteHeader(hdr); err != nil {
-		respond.Error(c, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if _, err := tw.Write(fileContent); err != nil {
-		respond.Error(c, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := tw.Close(); err != nil {
-		respond.Error(c, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := r.app.DockerRepo.CopyToContainer(ctx, containerID, dirPath, &buf, types.CopyToContainerOptions{}); err != nil {
-		respond.Error(c, http.StatusInternalServerError, err.Error())
-		return
-	}
-	respond.OK(c)
+	r.writeContainerFile(c, ctx, containerFileWrite{id: containerID, target: path.Join(dirPath, reqBody.Filename), data: fileContent, policy: policy})
 }
 
 func (r *handlers) handleContainerFileDownload(c *gin.Context) {
@@ -452,37 +440,233 @@ func (r *handlers) handleContainerFileWrite(c *gin.Context) {
 		return
 	}
 	fileName := path.Base(cleanPath)
-	dirPath := path.Dir(cleanPath)
 	if !isValidContainerFileName(fileName) {
 		respond.Error(c, http.StatusBadRequest, "invalid path")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
 	defer cancel()
+	r.writeContainerFile(c, ctx, containerFileWrite{id: containerID, target: cleanPath, data: []byte(reqBody.Content), policy: editText})
+}
+
+type fileWritePolicy uint8
+
+const (
+	createOnly fileWritePolicy = iota
+	replaceUpload
+	editText
+)
+
+type containerFileWrite struct {
+	id, target string
+	data       []byte
+	policy     fileWritePolicy
+}
+
+var (
+	errContainerFileExists = errors.New("目标文件已存在")
+	errNonRegularTarget    = errors.New("目标不是普通文件")
+	errEditTooLarge        = errors.New("目标文件过大，无法备份原文")
+	// Serialize edits by immutable container ID and path. Shared volumes
+	// still require filesystem-level exclusion for create-only uploads.
+	writeSeed  = maphash.MakeSeed()
+	writeLocks [64]sync.Mutex
+)
+
+func (r *handlers) writeContainerFile(c *gin.Context, ctx context.Context, req containerFileWrite) {
+	info, err := r.app.DockerRepo.ContainerInspect(ctx, req.id)
+	if err != nil {
+		respond.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if info.ContainerJSONBase == nil || info.ID == "" {
+		respond.Error(c, http.StatusBadGateway, "容器身份缺失")
+		return
+	}
+	req.id = info.ID
+	lock := &writeLocks[maphash.String(writeSeed, req.id+"\x00"+req.target)%uint64(len(writeLocks))]
+	lock.Lock()
+	defer lock.Unlock()
+
+	hdr, original, err := r.inspectContainerFile(ctx, req)
+	if err == nil {
+		switch {
+		case req.policy != createOnly:
+			err = r.replaceContainerFile(ctx, req, hdr, original)
+		case info.State == nil || !info.State.Running || info.State.Paused || info.State.Restarting:
+			err = errors.New("容器未正常运行，无法保证上传不覆盖已有文件")
+		default:
+			err = r.createContainerFile(ctx, req, hdr)
+		}
+	}
+	switch {
+	case errors.Is(err, errContainerFileExists):
+		c.JSON(http.StatusConflict, gin.H{"error": errContainerFileExists.Error(), "code": "file_exists", "exists": true, "path": req.target})
+	case errors.Is(err, errNonRegularTarget):
+		respond.Error(c, http.StatusBadRequest, err.Error())
+	case errors.Is(err, errEditTooLarge):
+		respond.Error(c, http.StatusRequestEntityTooLarge, err.Error())
+	case err != nil:
+		respond.Error(c, http.StatusInternalServerError, err.Error())
+	default:
+		respond.OK(c)
+	}
+}
+
+func (r *handlers) replaceContainerFile(ctx context.Context, req containerFileWrite, hdr tar.Header, original *bytes.Buffer) error {
+	archive, err := containerFileArchive(hdr, req.data)
+	if err != nil {
+		return err
+	}
+	// In Docker v25 CopyUIDGID can force the configured container user
+	// instead of the archive owner. Keep the default header-based mapping.
+	dir := path.Dir(req.target)
+	err = r.app.DockerRepo.CopyToContainer(ctx, req.id, dir, archive, types.CopyToContainerOptions{})
+	if err == nil || original == nil {
+		return err
+	}
+	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if restoreErr := r.app.DockerRepo.CopyToContainer(restoreCtx, req.id, dir, original, types.CopyToContainerOptions{}); restoreErr != nil {
+		return errors.Join(err, fmt.Errorf("恢复原文件失败: %w", restoreErr))
+	}
+	return err
+}
+
+func (r *handlers) createContainerFile(ctx context.Context, req containerFileWrite, hdr tar.Header) error {
+	dir := path.Dir(req.target)
+	// Check exec and cleanup support before extracting anything into a minimal image.
+	const check = `command -v ln >/dev/null && command -v rm >/dev/null && test -w "$1"`
+	if _, err := r.runUploadCommand(ctx, req.id, "sh", "-c", check, "upload", dir); err != nil {
+		return fmt.Errorf("检查容器无覆盖上传能力失败: %w", err)
+	}
+	hdr.Name = ".rabbit-upload-" + uuid.NewString()
+	archive, err := containerFileArchive(hdr, req.data)
+	if err != nil {
+		return err
+	}
+	stage := path.Join(dir, hdr.Name)
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if _, err := r.runUploadCommand(cleanup, req.id, "rm", "-f", "--", stage); err != nil {
+			log.Printf("[Upload] 清理容器 %s 临时文件 %q 失败: %v", req.id, stage, err)
+		}
+	}()
+	if err := r.app.DockerRepo.CopyToContainer(ctx, req.id, dir, archive, types.CopyToContainerOptions{}); err != nil {
+		return fmt.Errorf("暂存上传文件失败: %w", err)
+	}
+
+	// A hard link installs the complete file without replacing any directory
+	// entry. -T also prevents following a newly created directory or symlink.
+	exit, err := r.runUploadCommand(ctx, req.id, "ln", "-T", "--", stage, req.target)
+	if err == nil {
+		return nil
+	}
+	if exit > 0 {
+		// Distinguish EEXIST from unsupported hard links without parsing localized stderr.
+		_, _, statErr := r.inspectContainerFile(ctx, req)
+		if statErr != nil {
+			return errors.Join(err, statErr)
+		}
+	}
+	return fmt.Errorf("无覆盖安装上传文件失败: %w", err)
+}
+
+func (r *handlers) runUploadCommand(ctx context.Context, id string, cmd ...string) (int, error) {
+	execID, err := r.app.DockerRepo.ContainerExecCreate(ctx, id, types.ExecConfig{Cmd: cmd, AttachStderr: true})
+	if err != nil {
+		return -1, err
+	}
+	resp, err := r.app.DockerRepo.ContainerExecAttach(ctx, execID.ID, types.ExecStartCheck{})
+	if err != nil {
+		return -1, err
+	}
+	defer resp.Close()
+	stop := context.AfterFunc(ctx, resp.Close)
+	defer stop()
+	if _, err := io.Copy(io.Discard, resp.Reader); err != nil {
+		return -1, err
+	}
+	state, err := r.app.DockerRepo.ContainerExecInspect(ctx, execID.ID)
+	if err != nil {
+		return -1, err
+	}
+	if state.Running {
+		return -1, fmt.Errorf("%s 未执行完毕", cmd[0])
+	}
+	if state.ExitCode != 0 {
+		return state.ExitCode, fmt.Errorf("%s 执行失败（退出码 %d）", cmd[0], state.ExitCode)
+	}
+	return 0, nil
+}
+
+func (r *handlers) inspectContainerFile(ctx context.Context, req containerFileWrite) (tar.Header, *bytes.Buffer, error) {
+	hdr := tar.Header{Name: path.Base(req.target), Mode: 0o644, Typeflag: tar.TypeReg}
+	// The repository exposes archive stat metadata but not the HEAD method.
+	// Use HEAD for create-only requests when the native client is available.
+	if req.policy == createOnly && r.app.Docker != nil {
+		_, err := r.app.Docker.ContainerStatPath(ctx, req.id, req.target)
+		switch {
+		case err == nil:
+			return hdr, nil, errContainerFileExists
+		case errdefs.IsNotFound(err):
+			return hdr, nil, nil
+		default:
+			return hdr, nil, err
+		}
+	}
+	reader, stat, err := r.app.DockerRepo.CopyFromContainer(ctx, req.id, req.target)
+	if errdefs.IsNotFound(err) || errors.Is(err, os.ErrNotExist) {
+		return hdr, nil, nil
+	}
+	if err != nil {
+		return hdr, nil, err
+	}
+	defer reader.Close()
+	if req.policy == createOnly {
+		return hdr, nil, errContainerFileExists
+	}
+	if !stat.Mode.IsRegular() || stat.LinkTarget != "" {
+		return hdr, nil, errNonRegularTarget
+	}
+	tr := tar.NewReader(reader)
+	old, err := tr.Next()
+	if err != nil {
+		return hdr, nil, fmt.Errorf("读取目标文件元数据失败: %w", err)
+	}
+	if old.Typeflag != tar.TypeReg || old.Linkname != "" {
+		return hdr, nil, errNonRegularTarget
+	}
+	hdr.Mode, hdr.Uid, hdr.Gid, hdr.Uname, hdr.Gname = old.Mode, old.Uid, old.Gid, old.Uname, old.Gname
+	if req.policy != editText {
+		return hdr, nil, nil
+	}
+	if old.Size > maxContainerWriteBodyBytes {
+		return hdr, nil, errEditTooLarge
+	}
+	original, err := io.ReadAll(tr)
+	if err != nil {
+		return hdr, nil, fmt.Errorf("备份原文件失败: %w", err)
+	}
+	backup, err := containerFileArchive(hdr, original)
+	return hdr, backup, err
+}
+
+func containerFileArchive(hdr tar.Header, content []byte) (*bytes.Buffer, error) {
+	hdr.Size = int64(len(content))
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	hdr := &tar.Header{
-		Name: fileName,
-		Mode: 0644,
-		Size: int64(len(reqBody.Content)),
+	if err := tw.WriteHeader(&hdr); err != nil {
+		return nil, err
 	}
-	if err := tw.WriteHeader(hdr); err != nil {
-		respond.Error(c, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if _, err := tw.Write([]byte(reqBody.Content)); err != nil {
-		respond.Error(c, http.StatusInternalServerError, err.Error())
-		return
+	if _, err := tw.Write(content); err != nil {
+		return nil, err
 	}
 	if err := tw.Close(); err != nil {
-		respond.Error(c, http.StatusInternalServerError, err.Error())
-		return
+		return nil, err
 	}
-	if err := r.app.DockerRepo.CopyToContainer(ctx, containerID, dirPath, &buf, types.CopyToContainerOptions{}); err != nil {
-		respond.Error(c, http.StatusInternalServerError, err.Error())
-		return
-	}
-	respond.OK(c)
+	return &buf, nil
 }
 
 type lsFieldSpan struct {

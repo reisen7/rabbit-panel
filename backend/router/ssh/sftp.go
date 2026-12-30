@@ -27,6 +27,7 @@ type sshSftpRequest struct {
 	Path         string `json:"path"`
 	NewPath      string `json:"new_path"`
 	Name         string `json:"name"`
+	Overwrite    bool   `json:"overwrite"`
 	Content      string `json:"content"`
 }
 
@@ -235,8 +236,8 @@ func (r *handlers) handleSshSftpUpload(c *gin.Context) {
 	}
 	defer conn.Close()
 	defer cl.Close()
-	if req.Path == "" || req.Name == "" {
-		respond.Error(c, http.StatusBadRequest, "path 与 name 不能为空")
+	if req.Path == "" || req.Name == "" || req.Name == "." || req.Name == ".." || path.Base(req.Name) != req.Name || strings.ContainsRune(req.Name, 0) {
+		respond.Error(c, http.StatusBadRequest, "path 或 name 无效")
 		return
 	}
 	data, err := base64.StdEncoding.DecodeString(req.Content)
@@ -244,7 +245,15 @@ func (r *handlers) handleSshSftpUpload(c *gin.Context) {
 		respond.Error(c, http.StatusBadRequest, "文件内容解码失败")
 		return
 	}
-	if err := r.app.SshService.SftpUpload(cl, req.Path, req.Name, data); err != nil {
+	err = r.app.SshService.SftpUpload(cl, req.Path, req.Name, data, req.Overwrite)
+	switch {
+	case errors.Is(err, sshservice.ErrFileExists):
+		c.JSON(http.StatusConflict, gin.H{"error": sshservice.ErrFileExists.Error(), "code": "file_exists", "exists": true, "path": path.Join(req.Path, req.Name)})
+		return
+	case errors.Is(err, sshservice.ErrNotRegularFile):
+		respond.Error(c, http.StatusBadRequest, err.Error())
+		return
+	case err != nil:
 		sftpErr(c, err)
 		return
 	}

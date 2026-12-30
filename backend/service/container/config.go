@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -54,10 +55,11 @@ func (s *Service) SaveConfig(ctx context.Context, req model.ContainerConfigReque
 		return model.ConfigResult{}, errors.New("另一个容器配置保存或清理操作正在进行，请稍后重试")
 	}
 
-	original, err := s.dockerRepo.ContainerInspect(ctx, req.ContainerID)
+	original, err := s.inspectForConfig(ctx, req.ContainerID)
 	if err != nil {
 		return model.ConfigResult{}, err
 	}
+	defer s.activeConfig.Store(nil)
 	if err := validateConfigRequest(original, req, mode); err != nil {
 		return model.ConfigResult{}, err
 	}
@@ -119,10 +121,11 @@ func (s *Service) UpgradeContainer(ctx context.Context, containerID, imageRef, e
 		return model.ConfigResult{}, errors.New("另一个容器配置保存或清理操作正在进行，请稍后重试")
 	}
 
-	original, err := s.dockerRepo.ContainerInspect(ctx, strings.TrimSpace(containerID))
+	original, err := s.inspectForConfig(ctx, strings.TrimSpace(containerID))
 	if err != nil {
 		return model.ConfigResult{}, err
 	}
+	defer s.activeConfig.Store(nil)
 	if err := validateContainerModificationState(original); err != nil {
 		return model.ConfigResult{}, err
 	}
@@ -195,6 +198,13 @@ func (s *Service) applyLiveChanges(ctx context.Context, plan *configPlan) (model
 		return model.ConfigResult{}, fmt.Errorf("更新失败: %w；恢复名称失败: %v", err, restoreErr)
 	}
 	return model.ConfigResult{}, err
+}
+
+// ConfigLabels excludes the internal operation marker from inspect and exports.
+func ConfigLabels(labels map[string]string) map[string]string {
+	visible := maps.Clone(labels)
+	delete(visible, recreationLabel)
+	return visible
 }
 
 func ConfigRevision(original types.ContainerJSON) string {

@@ -1,7 +1,7 @@
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { stripAnsi } from '@/utils/logHighlight'
-import { isSensitiveKey, redactCliSecretLine } from '@/shared/sensitiveKeys'
+import { HTTP_SECRET_HEADER, isSensitiveKey, redactCliSecretLine } from '@/shared/sensitiveKeys'
 import { classifyLogLevel, stripDockerTimestamp } from '@/features/container/logs'
 import type { ContainerConfig } from '@/features/container/types'
 import type { NotifyAlertRecord } from '@/features/notify/api'
@@ -184,10 +184,8 @@ function matchesKeywordCI(line: string, index: number, keyword: string): boolean
   return true
 }
 
-const HEADER_PREFIX = /\b(?:(?:proxy-)?authorization|(?:set-)?cookie)["']?\s*[:=]\s*/i
-
 function redactHeaderLine(line: string): string {
-  const match = HEADER_PREFIX.exec(line)
+  const match = HTTP_SECRET_HEADER.exec(line)
   return match ? line.slice(0, match.index + match[0].length) + REDACTED_TOKEN : line
 }
 

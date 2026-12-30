@@ -2,6 +2,7 @@ import request, { getErrorMessage, handleUnauthorized } from '@/utils/request'
 import { isAxiosError, type AxiosRequestConfig } from 'axios'
 import { targetNodeHeaders, withTargetNode, getTargetNodeId } from '@/features/node/targetNode'
 import { consumeSSEStream, isAbortError } from '@/utils/sse'
+import { isFileExistsConflict } from '@/shared/fileUpload'
 import { stripDockerTimestamp } from './logs'
 import type {
   ContainerInfo,
@@ -221,22 +222,20 @@ export const containerApi = {
    * Create container with streaming output using fetch
    * @param command Docker run command string
    * @param onMessage Callback for each message
-   * @param onError Callback for errors
-   * @param onComplete Callback when complete
+   * @param nodeId Target selected when the dialog opened
    */
   async createRawStream(
     command: string,
     onMessage: (data: ContainerRunEvent) => void,
-    onError: (error: string) => void,
-    onComplete: () => void,
-    signal?: AbortSignal
+    signal: AbortSignal,
+    nodeId: string,
   ): Promise<void> {
     try {
       const response = await fetch('/api/containers/run/raw', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...targetNodeHeaders(),
+          ...targetNodeHeaders(nodeId),
         },
         body: JSON.stringify({ command }),
         signal,
@@ -248,12 +247,12 @@ export const containerApi = {
       }
       if (!response.ok) {
         const text = await response.text()
-        onError(text || 'Request failed')
+        onMessage({ type: 'error', message: text || 'Request failed' })
         return
       }
 
       if (!response.body) {
-        onError('No response body')
+        onMessage({ type: 'error', message: 'No response body' })
         return
       }
 
@@ -269,11 +268,9 @@ export const containerApi = {
         },
         signal
       )
-
-      onComplete()
     } catch (error) {
       if (isAbortError(error)) return
-      onError(error instanceof Error ? error.message : 'Unknown error')
+      onMessage({ type: 'error', message: error instanceof Error ? error.message : 'Unknown error' })
     }
   },
 
@@ -468,9 +465,13 @@ export const containerApi = {
    * @param filename File name
    * @param content Base64 encoded file content
    */
-  async fileUpload(containerId: string, path: string, filename: string, content: string, nodeId = getTargetNodeId()): Promise<void> {
-    await request.post('/containers/files/upload', { container_id: containerId, path, filename, content }, {
+  async fileUpload(
+    containerId: string, path: string, filename: string, content: string,
+    nodeId = getTargetNodeId(), overwrite = false,
+  ): Promise<void> {
+    await request.post('/containers/files/upload', { container_id: containerId, path, filename, content, overwrite }, {
       headers: { 'X-Target-Node': nodeId },
+      suppressErrorMessage: overwrite ? false : isFileExistsConflict,
     })
   },
 

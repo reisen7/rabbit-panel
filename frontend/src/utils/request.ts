@@ -6,10 +6,10 @@ import { useAuthStore } from '@/features/auth/store'
 
 declare module 'axios' {
   interface AxiosRequestConfig {
-    suppressErrorMessage?: boolean
+    suppressErrorMessage?: boolean | ((error: AxiosError) => boolean)
   }
   interface InternalAxiosRequestConfig {
-    suppressErrorMessage?: boolean
+    suppressErrorMessage?: boolean | ((error: AxiosError) => boolean)
   }
 }
 
@@ -75,14 +75,18 @@ request.interceptors.response.use(
     const data = error.response?.data
     const suppressErrorMessage = (error.config as InternalAxiosRequestConfig | undefined)?.suppressErrorMessage
 
-    if (suppressErrorMessage) {
+    // Silent polling still expires the session. Auth flows handle their own 401s.
+    if (status === 401) {
+      const path = error.config?.url?.split(/[?#]/, 1)[0] ?? ''
+      if (!/^\/auth\/(?:login|status|logout|captcha)\/*$/.test(path)) handleUnauthorized()
       return Promise.reject(error)
     }
 
-    if (status === 401) {
-      // Token expired or invalid
-      handleUnauthorized()
-    } else if (status === 403) {
+    if (typeof suppressErrorMessage === 'function' ? suppressErrorMessage(error) : suppressErrorMessage) {
+      return Promise.reject(error)
+    }
+
+    if (status === 403) {
       // Check if password change is required
       if (typeof data === 'object' && data !== null && 'need_change_password' in data) {
         // This will be handled by the auth store

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { useConfirm } from '@/composables/useConfirm'
+import { onBeforeUnmount } from 'vue'
+import { cancelAllConfirms, useConfirm } from '@/composables/useConfirm'
 import { useI18n } from '@/composables/useI18n'
 import {
   AlertDialog,
@@ -14,26 +15,32 @@ import {
 
 const { t } = useI18n()
 const { pending, handleResult } = useConfirm()
+onBeforeUnmount(cancelAllConfirms)
 </script>
 
 <template>
-  <AlertDialog :open="!!pending">
-    <AlertDialogContent @escape-key-down="handleResult(false)">
+  <AlertDialog
+    v-for="request in pending ? [pending] : []"
+    :key="request.id"
+    :open="true"
+    @update:open="open => !open && handleResult(false, request)"
+  >
+    <AlertDialogContent @escape-key-down="handleResult(false, request)">
       <AlertDialogHeader>
-        <AlertDialogTitle>{{ pending?.title || t('common.confirm') }}</AlertDialogTitle>
-        <AlertDialogDescription v-if="pending?.description">
-          {{ pending.description }}
+        <AlertDialogTitle>{{ request.title || t('common.confirm') }}</AlertDialogTitle>
+        <AlertDialogDescription v-if="request.description">
+          {{ request.description }}
         </AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
-        <AlertDialogCancel @click="handleResult(false)">
-          {{ pending?.cancelText || t('common.cancel') }}
+        <AlertDialogCancel @click="handleResult(false, request)">
+          {{ request.cancelText || t('common.cancel') }}
         </AlertDialogCancel>
         <AlertDialogAction
-          :variant="pending?.destructive ? 'destructive' : 'default'"
-          @click="handleResult(true)"
+          :variant="request.destructive ? 'destructive' : 'default'"
+          @click.capture="handleResult(true, request)"
         >
-          {{ pending?.confirmText || t('common.confirm') }}
+          {{ request.confirmText || t('common.confirm') }}
         </AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>

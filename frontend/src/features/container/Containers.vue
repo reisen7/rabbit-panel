@@ -127,6 +127,13 @@ const containerCreateStore = useContainerCreateStore()
 
 const showCreateDialog = ref(false)
 const showDockerRunDialog = ref(false)
+const dockerRunNodeId = ref('')
+
+function openDockerRunDialog() {
+  dockerRunNodeId.value = getTargetNodeId()
+  showDockerRunDialog.value = true
+}
+
 const showLogsDialog = ref(false)
 const showTerminalDialog = ref(false)
 const showFilesDialog = ref(false)
@@ -732,7 +739,7 @@ onMounted(() => {
           <Plus />
           {{ t('container.create') }}
         </Button>
-        <Button variant="outline" @click="showDockerRunDialog = true">
+        <Button variant="outline" @click="openDockerRunDialog">
           <Monitor />
           {{ t('container.dockerRun') }}
         </Button>
@@ -1051,7 +1058,7 @@ onMounted(() => {
     </div>
 
     <CreateContainerDialog v-model:visible="showCreateDialog" @created="handleContainerCreated" />
-    <DockerRunDialog v-model:visible="showDockerRunDialog" @created="handleContainerCreated" />
+    <DockerRunDialog v-model:visible="showDockerRunDialog" :node-id="dockerRunNodeId" @created="handleContainerCreated" />
     <ContainerLogsDialog
       v-model:visible="showLogsDialog"
       :container-id="selectedContainerId"

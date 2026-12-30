@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/volume"
 
 	dockerrepo "rabbit-panel/repository/docker"
@@ -132,34 +131,33 @@ func (s *Service) executeLocalTool(ctx context.Context, name string, cleanArgs [
 		}
 		return sb.String()
 
-	case "start_container":
+	case "start_container", "stop_container", "restart_container", "delete_container":
 		if arg1 == "" {
 			return "Missing container ID"
 		}
-		if err := s.dockerRepo.ContainerStart(ctx, arg1, container.StartOptions{}); err != nil {
-			return fmt.Sprintf("Error starting: %v", err)
+		if s.containers == nil {
+			return "Error: 容器服务未配置。"
 		}
-		return fmt.Sprintf("✅ Container %s started.", arg1)
-
-	case "stop_container":
-		if arg1 == "" {
-			return "Missing container ID"
+		var err error
+		var action, result string
+		switch name {
+		case "start_container":
+			action, result = "starting", "started"
+			err = s.containers.StartContainer(ctx, arg1)
+		case "stop_container":
+			action, result = "stopping", "stopped"
+			err = s.containers.StopContainer(ctx, arg1)
+		case "restart_container":
+			action, result = "restarting", "restarted"
+			err = s.containers.RestartContainer(ctx, arg1)
+		case "delete_container":
+			action, result = "deleting", "deleted"
+			err = s.containers.RemoveContainer(ctx, arg1, true)
 		}
-		timeout := 10
-		if err := s.dockerRepo.ContainerStop(ctx, arg1, &timeout); err != nil {
-			return fmt.Sprintf("Error stopping: %v", err)
+		if err != nil {
+			return fmt.Sprintf("Error %s: %v", action, err)
 		}
-		return fmt.Sprintf("✅ Container %s stopped.", arg1)
-
-	case "restart_container":
-		if arg1 == "" {
-			return "Missing container ID"
-		}
-		timeout := 10
-		if err := s.dockerRepo.ContainerRestart(ctx, arg1, &timeout); err != nil {
-			return fmt.Sprintf("Error restarting: %v", err)
-		}
-		return fmt.Sprintf("✅ Container %s restarted.", arg1)
+		return fmt.Sprintf("✅ Container %s %s.", arg1, result)
 
 	case "get_container_logs":
 		if arg1 == "" {
@@ -194,15 +192,6 @@ func (s *Service) executeLocalTool(ctx context.Context, name string, cleanArgs [
 		mem, _ := tool.GetMemoryUsage()
 		disk, _ := tool.GetDiskUsage()
 		return fmt.Sprintf("| 指标 | 使用率 |\n| --- | --- |\n| CPU | %.1f%% |\n| 内存 | %.1f%% |\n| 磁盘 | %.1f%% |", cpu, mem.Usage, disk.Usage)
-
-	case "delete_container":
-		if arg1 == "" {
-			return "Missing container ID"
-		}
-		if err := s.dockerRepo.ContainerRemove(ctx, arg1, container.RemoveOptions{Force: true}); err != nil {
-			return fmt.Sprintf("Error deleting: %v", err)
-		}
-		return fmt.Sprintf("✅ Container %s deleted.", arg1)
 
 	case "run_container":
 		if err := validateRunContainerArgs(cleanArgs); err != nil {

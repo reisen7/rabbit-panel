@@ -15,6 +15,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -23,7 +24,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+
+	"rabbit-panel/internal/atomicfile"
 )
 
 // 默认自签证书存放位置（位于 data 目录，Docker 部署时随卷持久化）
@@ -82,9 +86,46 @@ func (tc *TLSConfig) Prepare() error {
 	return nil
 }
 
+var preparePairMu sync.Mutex
+
+// A dangling symlink is an existing user-managed path, not a missing file.
+func tlsFilePresent(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, linkErr := os.Lstat(path); errors.Is(linkErr, os.ErrNotExist) {
+			return false, nil
+		} else if linkErr != nil {
+			return false, linkErr
+		}
+	}
+	if err != nil {
+		return false, fmt.Errorf("检查 TLS 文件 %s 失败: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("TLS 路径不是普通文件: %s", path)
+	}
+	return true, nil
+}
+
 func (tc *TLSConfig) loadOrGenerate() (tls.Certificate, error) {
-	missing := !fileExists(tc.CertFile) || !fileExists(tc.KeyFile)
-	if missing {
+	preparePairMu.Lock()
+	defer preparePairMu.Unlock()
+
+	if filepath.Clean(tc.KeyFile) == filepath.Clean(tc.hostsMarkerPath()) {
+		return tls.Certificate{}, fmt.Errorf("TLS 私钥路径与证书标记文件冲突")
+	}
+	hasCert, err := tlsFilePresent(tc.CertFile)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	hasKey, err := tlsFilePresent(tc.KeyFile)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	if hasCert != hasKey {
+		return tls.Certificate{}, fmt.Errorf("TLS 证书和私钥不完整，请检查 %s 和 %s，已保留现有文件", tc.CertFile, tc.KeyFile)
+	}
+	if !hasCert {
 		if !tc.SelfSigned {
 			return tls.Certificate{}, fmt.Errorf(
 				"未找到 TLS 证书 %s / %s：请挂载已有证书，或设置 TLS_SELF_SIGNED=true 由面板自动生成自签证书",
@@ -171,19 +212,21 @@ func (tc *TLSConfig) markerFingerprint() string {
 	return ""
 }
 
-// isOwnSelfSigned 判断当前证书是否由面板生成。
-// 除了要求标记文件存在，还要校验指纹：标记文件存在但指纹对不上，说明用户直接替换了
-// 证书文件，此时按用户自备证书处理，绝不覆盖。
-// 旧格式标记文件（只记录主机列表、无指纹）视为面板生成，随后由 upgradeLegacyMarker 补齐。
+// Legacy markers have no fingerprint. Require an exact host list and the
+// panel's self-signed certificate profile before trusting a legacy marker.
 func (tc *TLSConfig) isOwnSelfSigned(leaf *x509.Certificate) bool {
-	if !fileExists(tc.hostsMarkerPath()) {
+	if leaf == nil || leaf.CheckSignatureFrom(leaf) != nil {
 		return false
 	}
-	recorded := tc.markerFingerprint()
-	if recorded == "" || leaf == nil {
-		return true
+	if fingerprint := tc.markerFingerprint(); fingerprint != "" {
+		return fingerprint == certFingerprint(leaf)
 	}
-	return recorded == certFingerprint(leaf)
+	data, err := os.ReadFile(tc.hostsMarkerPath())
+	if err != nil || len(leaf.Subject.Organization) != 1 || leaf.Subject.Organization[0] != "Rabbit Panel" {
+		return false
+	}
+	legacy := strings.TrimSpace(string(data))
+	return legacy != "" && legacy == strings.Join(sortedHosts(certificateHosts(leaf)), ",")
 }
 
 // selfSignedRenewReason 返回需要重新签发的原因；无需重签时返回空串。
@@ -219,8 +262,21 @@ func (tc *TLSConfig) upgradeLegacyMarker(leaf *x509.Certificate) {
 
 // writeMarker 写入标记文件：证书指纹 + 签发时使用的主机列表。
 func (tc *TLSConfig) writeMarker(hosts string, leaf *x509.Certificate) error {
+	// Relative paths, directory symlinks and case folding can alias the key
+	// even when the configured path strings differ.
+	if marker, err := os.Stat(tc.hostsMarkerPath()); err == nil {
+		key, err := os.Stat(tc.KeyFile)
+		if err != nil {
+			return err
+		}
+		if os.SameFile(marker, key) {
+			return errors.New("TLS 私钥路径与证书标记文件冲突")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	content := markerFingerprintPrefix + certFingerprint(leaf) + "\n" + markerHostsPrefix + hosts + "\n"
-	return writeFileAtomic(tc.hostsMarkerPath(), []byte(content), 0o644)
+	return atomicfile.Write(tc.hostsMarkerPath(), []byte(content), 0o644)
 }
 
 // markerHosts 从标记文件内容中取出主机列表，兼容只有一行主机列表的旧格式。
@@ -333,27 +389,92 @@ func GenerateSelfSignedCert(certFile, keyFile string, hosts []string) error {
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 
-	if err := writeFileAtomic(certFile, certPEM, 0o644); err != nil {
-		return err
-	}
-	if err := writeFileAtomic(keyFile, keyPEM, 0o600); err != nil {
-		return err
-	}
-	return nil
+	return installTLSPair(certFile, keyFile, certPEM, keyPEM)
 }
 
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
-		return fmt.Errorf("写入 %s 失败: %w", path, err)
+func stageTLSFile(target string, data []byte, mode os.FileMode) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(target), ".rabbit-tls-*")
+	if err != nil {
+		return "", err
 	}
-	if err := os.Chmod(tmp, perm); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("设置 %s 权限失败: %w", path, err)
+	if err = f.Chmod(mode); err == nil {
+		_, err = f.Write(data)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("替换 %s 失败: %w", path, err)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", fmt.Errorf("暂存 TLS 文件 %s 失败: %w", target, err)
+	}
+	return f.Name(), nil
+}
+
+func installTLSPair(certFile, keyFile string, certPEM, keyPEM []byte) error {
+	if filepath.Clean(certFile) == filepath.Clean(keyFile) {
+		return fmt.Errorf("TLS 证书和私钥路径必须不同")
+	}
+	certTmp, err := stageTLSFile(certFile, certPEM, 0o644)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(certTmp)
+	keyTmp, err := stageTLSFile(keyFile, keyPEM, 0o600)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(keyTmp)
+	if _, err := tls.LoadX509KeyPair(certTmp, keyTmp); err != nil {
+		return fmt.Errorf("验证暂存 TLS 证书和私钥失败: %w", err)
+	}
+	return replaceTLSPair(certFile, keyFile, certTmp, keyTmp)
+}
+
+// Two renames cannot be one filesystem transaction. Keep a sibling backup
+// of the public certificate until the key has been installed.
+func replaceTLSPair(certFile, keyFile, certTmp, keyTmp string) error {
+	info, err := os.Lstat(certFile)
+	if errors.Is(err, os.ErrNotExist) {
+		// Install without clobbering a file created during generation.
+		if err := os.Link(certTmp, certFile); err != nil {
+			return err
+		}
+		if err := os.Link(keyTmp, keyFile); err != nil {
+			return errors.Join(err, os.Remove(certFile))
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("拒绝替换非普通 TLS 证书文件: %s", certFile)
+	}
+	keyInfo, err := os.Lstat(keyFile)
+	if err != nil {
+		return err
+	}
+	if !keyInfo.Mode().IsRegular() || os.SameFile(info, keyInfo) {
+		return fmt.Errorf("TLS 私钥必须是独立的普通文件: %s", keyFile)
+	}
+	backup := certTmp + ".old"
+	if err := os.Link(certFile, backup); err != nil {
+		return fmt.Errorf("备份 TLS 证书失败: %w", err)
+	}
+	if err := os.Rename(certTmp, certFile); err != nil {
+		return errors.Join(err, os.Remove(backup))
+	}
+	if err := os.Rename(keyTmp, keyFile); err != nil {
+		if restoreErr := os.Rename(backup, certFile); restoreErr != nil {
+			return errors.Join(err, fmt.Errorf("恢复 TLS 证书失败，备份在 %s: %w", backup, restoreErr))
+		}
+		return err
+	}
+	if err := os.Remove(backup); err != nil {
+		log.Printf("TLS: 清理旧证书备份失败: %v", err)
 	}
 	return nil
 }

@@ -1,5 +1,5 @@
 import { isGatewayInterruption } from '@/utils/gateway'
-import { isAxiosError } from 'axios'
+import { isAxiosError, type AxiosProgressEvent } from 'axios'
 import request, { handleUnauthorized } from '@/utils/request'
 import { targetNodeHeaders, getTargetNodeId } from '@/features/node/targetNode'
 import { consumeSSEStream } from '@/utils/sse'
@@ -174,13 +174,18 @@ export const imageApi = {
     }
   },
 
-  async importImage(file: File): Promise<{ messages: string[] }> {
+  async importImage(
+    file: File,
+    onProgress?: (event: AxiosProgressEvent) => void,
+    nodeId = getTargetNodeId(),
+  ): Promise<{ messages: string[] }> {
     const formData = new FormData()
     formData.append('file', file)
     try {
       const response = await request.post<{ status?: string; messages?: string[] }>('/images/import', formData, {
+        onUploadProgress: onProgress,
         headers: {
-          'X-Target-Node': getTargetNodeId(),
+          ...targetNodeHeaders(nodeId),
           // Clear default application/json header so Axios transmits real multipart FormData.
           'Content-Type': undefined,
         },

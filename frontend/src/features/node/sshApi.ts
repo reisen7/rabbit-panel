@@ -1,4 +1,5 @@
 import request from '@/utils/request'
+import { isFileExistsConflict } from '@/shared/fileUpload'
 import type { FileInfo } from '@/types'
 
 /**
@@ -112,8 +113,12 @@ export const sshApi = {
     await request.post('/ssh/sftp/rename', { ...conn, path, new_path: newPath })
   },
 
-  async sftpUpload(conn: SshConnParams, dir: string, name: string, contentBase64: string): Promise<void> {
-    await request.post('/ssh/sftp/upload', { ...conn, path: dir, name, content: contentBase64 })
+  async sftpUpload(
+    conn: SshConnParams, dir: string, name: string, contentBase64: string, overwrite = false,
+  ): Promise<void> {
+    await request.post('/ssh/sftp/upload', { ...conn, path: dir, name, content: contentBase64, overwrite }, {
+      suppressErrorMessage: overwrite ? false : isFileExistsConflict,
+    })
   },
 
   /** 下载远端文件为 Blob，由调用方触发保存 */

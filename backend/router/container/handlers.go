@@ -82,11 +82,19 @@ func (r *handlers) handleContainerAction(c *gin.Context) {
 	}
 
 	if err != nil {
-		respond.Error(c, http.StatusInternalServerError, err.Error())
+		respondMutationError(c, err)
 		return
 	}
 
 	respond.OK(c)
+}
+
+func respondMutationError(c *gin.Context, err error) {
+	status := http.StatusInternalServerError
+	if errors.Is(err, containers.ErrContainerRecreating) || errors.Is(err, containers.ErrContainerIdentityMismatch) {
+		status = http.StatusConflict
+	}
+	respond.Error(c, status, err.Error())
 }
 
 func (r *handlers) markExpectedStop(containerRef string) {
@@ -216,7 +224,7 @@ func (r *handlers) handleContainerInspect(c *gin.Context) {
 		"capAdd":          inspect.HostConfig.CapAdd,
 		"capDrop":         inspect.HostConfig.CapDrop,
 		"securityOpt":     inspect.HostConfig.SecurityOpt,
-		"labels":          inspect.Config.Labels,
+		"labels":          containers.ConfigLabels(inspect.Config.Labels),
 		"logDriver":       inspect.HostConfig.LogConfig.Type,
 		"logOptions":      inspect.HostConfig.LogConfig.Config,
 		"exportDetails":   containers.BuildExportDetails(inspect),
@@ -234,9 +242,9 @@ func (r *handlers) handleContainerUpdate(c *gin.Context) {
 		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
-	err := r.app.TerminalService.UpdateContainer(c.Request.Context(), reqBody.ContainerID, reqBody.Memory, reqBody.CPUs, reqBody.Restart)
+	err := r.app.ContainerService.UpdateContainer(c.Request.Context(), reqBody.ContainerID, reqBody.Memory, reqBody.CPUs, reqBody.Restart)
 	if err != nil {
-		respond.Error(c, http.StatusInternalServerError, err.Error())
+		respondMutationError(c, err)
 		return
 	}
 	respond.OK(c)
@@ -251,9 +259,9 @@ func (r *handlers) handleContainerRename(c *gin.Context) {
 		respond.Error(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
-	err := r.app.TerminalService.RenameContainer(c.Request.Context(), reqBody.ContainerID, reqBody.NewName)
+	err := r.app.ContainerService.RenameContainer(c.Request.Context(), reqBody.ContainerID, reqBody.NewName)
 	if err != nil {
-		respond.Error(c, http.StatusInternalServerError, err.Error())
+		respondMutationError(c, err)
 		return
 	}
 	respond.OK(c)

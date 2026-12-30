@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -137,5 +138,51 @@ func TestSftpAtomicWritePreservesOriginalOnFailure(t *testing.T) {
 				t.Fatal("POSIX rename not used")
 			}
 		})
+	}
+}
+
+func TestSftpUploadRequiresConfirmationAndRejectsDirectories(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	server := sftp.NewRequestServer(serverConn, sftp.InMemHandler())
+	go func() {
+		defer server.Close()
+		_ = server.Serve()
+	}()
+	defer clientConn.Close()
+	cl, err := sftp.NewClientPipe(clientConn, clientConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	svc := &Service{}
+	if err := svc.SftpUpload(cl, "/", "target", []byte("old"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SftpUpload(cl, "/", "target", []byte("new"), false); !errors.Is(err, ErrFileExists) {
+		t.Fatalf("unexpected conflict: %v", err)
+	}
+	if got, err := svc.SftpRead(cl, "/target"); err != nil || got != "old" {
+		t.Fatalf("original changed: %q, %v", got, err)
+	}
+	if err := svc.SftpUpload(cl, "/", "target", []byte("new"), true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.SftpRead(cl, "/target"); err != nil || got != "new" {
+		t.Fatalf("replacement failed: %q, %v", got, err)
+	}
+	if err := cl.Mkdir("/folder"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SftpUpload(cl, "/", "folder", nil, true); !errors.Is(err, ErrNotRegularFile) {
+		t.Fatalf("directory accepted: %v", err)
+	}
+	if err := cl.Symlink("/missing", "/link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SftpUpload(cl, "/", "link", nil, false); !errors.Is(err, ErrFileExists) {
+		t.Fatalf("dangling symlink accepted: %v", err)
+	}
+	if entries, err := cl.ReadDir("/"); err != nil || len(entries) != 3 {
+		t.Fatalf("unexpected remote files: %v, %v", entries, err)
 	}
 }
