@@ -945,7 +945,7 @@ onMounted(() => {
             >
               {{ t('common.time') }}
             </SortableTableHead>
-            <TableHead class="text-center" :class="containerStore.allNodes ? 'w-12 md:w-28' : isCompactTable ? 'w-[104px]' : ''">
+            <TableHead class="text-right" :class="containerStore.allNodes ? 'w-12 md:w-28' : isCompactTable ? 'w-[104px]' : 'w-[1%] whitespace-nowrap'">
               <span :class="{ 'max-md:sr-only': containerStore.allNodes }">{{ t('common.actions') }}</span>
             </TableHead>
           </TableRow>
@@ -1064,7 +1064,7 @@ onMounted(() => {
             <TableCell v-if="!containerStore.allNodes" class="hidden min-[1440px]:table-cell text-xs text-muted-foreground">
               <span class="inline-block truncate align-bottom max-w-[160px]" :title="row.created">{{ row.created }}</span>
             </TableCell>
-            <TableCell class="text-center">
+            <TableCell class="text-right">
               <ContainerActions
                 :container="row"
                 :node-id="row.nodeId"

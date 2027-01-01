@@ -150,7 +150,7 @@ function handleOpenExport() {
 
 <template>
   <TooltipProvider>
-    <div class="flex items-center justify-center">
+    <div class="flex items-center justify-end">
       <!-- Compact mode: dropdown menu -->
       <DropdownMenu v-if="compact">
         <DropdownMenuTrigger as-child>
