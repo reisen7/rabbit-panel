@@ -18,6 +18,7 @@ type UserRecord struct {
 	ID                 int
 	Username           string
 	PasswordHash       string `json:"-"`
+	TokenVersion       int64  `json:"-"`
 	TOTPEnabled        bool
 	TOTPSecretEnc      string   `json:"-"`
 	TOTPRecoveryHashes []string `json:"-"`
@@ -54,19 +55,20 @@ func (r *Store) CreateUserWithFlags(username, passwordHash string, needChangePas
 }
 
 const selectUser = `SELECT id, username, password_hash, need_change_password, created_at, updated_at,
-	totp_enabled, totp_secret_enc, totp_recovery_hashes, totp_last_step FROM users`
+	totp_enabled, totp_secret_enc, totp_recovery_hashes, totp_last_step, token_version FROM users`
 
 func scanUser(row interface{ Scan(...any) error }) (*UserRecord, error) {
 	var user UserRecord
 	var hashes string
 	err := row.Scan(&user.ID, &user.Username, &user.PasswordHash, &user.NeedChangePassword,
-		&user.CreatedAt, &user.UpdatedAt, &user.TOTPEnabled, &user.TOTPSecretEnc, &hashes, &user.TOTPLastStep)
+		&user.CreatedAt, &user.UpdatedAt, &user.TOTPEnabled, &user.TOTPSecretEnc, &hashes, &user.TOTPLastStep, &user.TokenVersion)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	user.TokenVersion = max(user.TokenVersion, 1)
 	if hashes != "" {
 		if err := json.Unmarshal([]byte(hashes), &user.TOTPRecoveryHashes); err != nil {
 			return nil, fmt.Errorf("读取恢复码哈希失败: %w", err)
@@ -79,10 +81,29 @@ func (r *Store) GetUser(username string) (*UserRecord, error) {
 	return scanUser(r.db.QueryRow(selectUser+" WHERE username = ?", username))
 }
 
+func (r *Store) GetTokenVersion(username string) (int64, error) {
+	var version int64
+	if err := r.db.QueryRow("SELECT token_version FROM users WHERE username = ?", username).Scan(&version); err != nil {
+		return 0, err
+	}
+	return max(version, 1), nil
+}
+
+// Rotate in the same statement as each credential change, including TOTP,
+// so a failed write cannot leave a new credential with the previous sessions.
+const rotateTokenVersion = `token_version = CASE WHEN token_version < 1 THEN 2 ELSE token_version + 1 END,
+	updated_at = CURRENT_TIMESTAMP`
+
+func (r *Store) IncrementTokenVersion(username string) (int64, error) {
+	var version int64
+	err := r.db.QueryRow("UPDATE users SET "+rotateTokenVersion+" WHERE username = ? RETURNING token_version", username).Scan(&version)
+	return version, err
+}
+
 // UpdatePassword 更新密码
 func (r *Store) UpdatePassword(username, newPasswordHash string) error {
 	_, err := r.db.Exec(
-		"UPDATE users SET password_hash = ?, need_change_password = 0, updated_at = CURRENT_TIMESTAMP WHERE username = ?",
+		"UPDATE users SET password_hash = ?, need_change_password = 0, "+rotateTokenVersion+" WHERE username = ?",
 		newPasswordHash, username,
 	)
 	if err != nil {
@@ -238,13 +259,13 @@ func (r *Store) SaveTOTPConfig(userID int, secretEnc string, hashes []string, st
 		return err
 	}
 	return requireTOTPUpdate(r.db.Exec(`UPDATE users SET totp_enabled = 1, totp_secret_enc = ?,
-		totp_recovery_hashes = ?, totp_last_step = ? WHERE id = ? AND totp_enabled = 0`,
+		totp_recovery_hashes = ?, totp_last_step = ?, `+rotateTokenVersion+` WHERE id = ? AND totp_enabled = 0`,
 		secretEnc, string(raw), step, userID))
 }
 
 func (r *Store) DisableTOTP(userID int) error {
 	return requireTOTPUpdate(r.db.Exec(`UPDATE users SET totp_enabled = 0, totp_secret_enc = '',
-		totp_recovery_hashes = '', totp_last_step = 0 WHERE id = ? AND totp_enabled = 1`, userID))
+		totp_recovery_hashes = '', totp_last_step = 0, `+rotateTokenVersion+` WHERE id = ? AND totp_enabled = 1`, userID))
 }
 
 func (r *Store) ReplaceRecoveryCodeHashes(userID int, hashes []string) error {

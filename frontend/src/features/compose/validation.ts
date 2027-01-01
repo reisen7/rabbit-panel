@@ -1,4 +1,5 @@
 import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, type Document } from 'yaml'
+import { isSensitiveValue } from '@/shared/sensitiveKeys'
 
 export interface ComposeValidationIssue {
   severity: 'error' | 'warning'
@@ -464,7 +465,8 @@ function maskDotEnvSegment(segment: DotEnvSegment): string {
   const assignment = segment.assignment
   if (!assignment) return segment.raw + segment.eol
   const key = assignment.rawKey.trim()
-  if (!key || !SECRET_KEY_RE.test(key)) return segment.raw + segment.eol
+  const sensitive = SECRET_KEY_RE.test(key) || isSensitiveValue(assignment.value)
+  if (!key || !sensitive) return segment.raw + segment.eol
   if (isEmptyEnvValue(assignment.valueRaw)) return segment.raw + segment.eol
   const { value, comment } = splitInlineComment(assignment.valueRaw)
   if (value.trim() === '') return segment.raw + segment.eol

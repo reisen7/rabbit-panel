@@ -241,6 +241,23 @@ describe('validateComposeYaml', () => {
 })
 
 describe('maskDotEnvSecrets', () => {
+  it('masks credentials in ordinary URL fields but keeps public URLs and ports visible', () => {
+    const input = [
+      'DATABASE_URL=postgres://admin:s3cr3t@db:5432/app',
+      'REDIS_URI=redis://:pass123@127.0.0.1:6379/0',
+      'export CONNECTION="postgres://user:pass@db/app" # keep',
+      'APP_URL=https://example.com',
+      'PORT=8080',
+    ].join('\n')
+    expect(maskDotEnvSecrets(input)).toBe([
+      'DATABASE_URL=••••••••',
+      'REDIS_URI=••••••••',
+      'export CONNECTION=•••••••• # keep',
+      'APP_URL=https://example.com',
+      'PORT=8080',
+    ].join('\n'))
+  })
+
   it('masks sensitive keys case-insensitively while preserving keys and comments', () => {
     const input = [
       '# database settings',

@@ -124,6 +124,36 @@ describe('agent chat and diagnosis coordination', () => {
     setTargetNodeId('')
   })
 
+  it('strips Markdown trackers, HTML media and unsafe link attributes from chat', () => {
+    const { renderMarkdown } = useAgentChat(() => {})
+    const root = document.createElement('div')
+    root.innerHTML = renderMarkdown([
+      '![x](https://evil.example/p.png)',
+      '<img src="https://evil.example/p.png">',
+      '<svg><image href="https://evil.example/p.png"/></svg>',
+      '<video poster="x"></video><audio src="x"></audio><iframe src="x"></iframe>',
+      '<object data="x"></object><embed src="x"><style>body { color: red }</style>',
+      '<a href="javascript:alert(1)" ping="https://evil.example/" style="color:red">unsafe</a>',
+    ].join('\n\n'))
+    expect(root.querySelector('img,svg,video,audio,iframe,object,embed,style')).toBeNull()
+    expect(root.querySelector('[href],[ping],[style],[src],[poster]')).toBeNull()
+  })
+
+  it('preserves formatted chat, code, tables, safe links and tool markers', () => {
+    const { renderMarkdown } = useAgentChat(() => {})
+    const root = document.createElement('div')
+    root.innerHTML = renderMarkdown([
+      '# Heading', '**bold** *italic* `code`', '- item', '> quote',
+      '```sh\necho ok\n```', '| k |\n| --- |\n| v |',
+      '[docs](https://example.com)', '[[TOOL: inspect]]',
+    ].join('\n\n'))
+    for (const selector of ['h1', 'p strong', 'em', 'p code', 'ul li', 'blockquote', 'pre code', 'table td']) {
+      expect(root.querySelector(selector)).not.toBeNull()
+    }
+    expect(root.querySelector('a')?.getAttribute('href')).toBe('https://example.com')
+    expect(root.querySelector('blockquote code')?.textContent).toBe('inspect')
+  })
+
   it('rejects diagnosis while chat is streaming through the global store lock', async () => {
     let finishStream: () => void = () => {
       throw new Error('chat stream did not start')

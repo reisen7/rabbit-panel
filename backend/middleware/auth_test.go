@@ -2,9 +2,12 @@ package middleware
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -87,4 +90,49 @@ func TestValidateToken(t *testing.T) {
 			t.Fatalf("expected signature error for non-HMAC alg, got claims=%+v err=%v", claims, err)
 		}
 	})
+}
+
+func TestAuthVersionCheckRunsAfterSignatureBeforePasswordGate(t *testing.T) {
+	secret := []byte("test-secret")
+	engine := gin.New()
+	calls := 0
+	engine.Use(AuthMiddlewareWithVersionCheck(secret, func(username string, version int64) bool {
+		calls++
+		return username == "alice" && version == 3
+	}, "/public"))
+	engine.GET("/:path", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	for _, tc := range []struct {
+		name, path string
+		version    int64
+		change     bool
+		want       int
+	}{
+		{"legacy", "/private", 0, false, 401},
+		{"stale", "/private", 2, true, 401},
+		{"forced password change", "/private", 3, true, 403},
+		{"current", "/private", 3, false, 204},
+		{"public", "/public", 2, false, 204},
+		{"invalid signature", "/private", 3, false, 401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := secret
+			if tc.name == "invalid signature" {
+				key = []byte("different")
+			}
+			token, err := GenerateTokenWithVersion("alice", tc.change, tc.version, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			engine.ServeHTTP(rec, req)
+			if rec.Code != tc.want || tc.want == 401 && rec.Body.String() != `{"error":"token 无效或已过期"}` {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+	if calls != 4 {
+		t.Fatalf("version checks = %d, want 4", calls)
+	}
 }

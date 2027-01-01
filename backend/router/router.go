@@ -1,6 +1,10 @@
 package router
 
 import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+
 	"rabbit-panel/config"
 	"rabbit-panel/middleware"
 	"rabbit-panel/router/agent"
@@ -33,8 +37,23 @@ func NewRouter(app *config.App) *Router {
 func (r *Router) Register() {
 	app := r.app
 	engine := app.Engine
+	engine.Use(middleware.SecurityHeadersMiddleware(app.TLS.Enabled))
+
+	var verifyVersion func(string, int64) bool
+	if app.Mode != "worker" && app.SQLiteRepo != nil {
+		verifyVersion = func(username string, version int64) bool {
+			if version <= 0 {
+				return false
+			}
+			current, err := app.SQLiteRepo.GetTokenVersion(username)
+			return err == nil && current == version
+		}
+	}
 
 	if app.Mode == "master" {
+		if verifyVersion != nil {
+			engine.Use(checkProxySession(app.JWTSecret, verifyVersion))
+		}
 		engine.Use(node.Proxy(app))
 	}
 	if app.Mode != "worker" {
@@ -42,7 +61,7 @@ func (r *Router) Register() {
 	}
 	system.RegisterPublic(engine, app)
 
-	userAuth := middleware.AuthMiddleware(app.JWTSecret)
+	userAuth := middleware.AuthMiddlewareWithVersionCheck(app.JWTSecret, verifyVersion)
 	resourceAuth := userAuth
 	if app.Mode == "worker" {
 		resourceAuth = middleware.AuthOrNodeMiddleware(app.JWTSecret, app.NodeSecret)
@@ -82,4 +101,20 @@ func (r *Router) Register() {
 		node.RegisterWorkerAPI(nodeGroup, app)
 	}
 	system.RegisterFallback(engine, app)
+}
+
+// The master proxy can finish a request before route-group authentication runs.
+// Use its credential precedence (including query tokens) without changing how
+// the proxy handles missing/invalid credentials or unproxied public requests.
+func checkProxySession(secret []byte, verifyVersion func(string, int64) bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.GetHeader("X-Target-Node") != "" || c.Query("target_node") != "" {
+			claims, err := middleware.ParseUserToken(middleware.TokenFromRequest(c.Request), secret)
+			if err == nil && !verifyVersion(claims.Username, claims.TokenVersion) {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "token 无效或已过期"})
+				return
+			}
+		}
+		c.Next()
+	}
 }

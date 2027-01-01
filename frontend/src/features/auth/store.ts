@@ -66,26 +66,24 @@ export const useAuthStore = defineStore('auth', () => {
     return { ok: true }
   }
 
-  /**
-   * Clear local auth state without calling the API
-   * Used when the session is already invalid (e.g. a 401 response)
-   */
-  function resetContainerCreateSession(): void {
-    // Read the existing store from the Pinia registry to avoid a static import cycle
-    // through the container HTTP layer. A store that was never created has no state.
+  function resetFeatureSessions(): void {
+    // Avoid import cycles through feature HTTP clients and only reset instantiated stores.
     const registry = (pinia ?? getActivePinia()) as unknown as {
       _s?: Map<string, { resetSession?: () => void }>
     } | null
-    registry?._s?.get('containerCreate')?.resetSession?.()
+    for (const id of ['containerCreate', 'agent', 'compose']) {
+      registry?._s?.get(id)?.resetSession?.()
+    }
   }
 
+  /** Clear local state without contacting the server, including after a 401. */
   function clearSession(): void {
     cancelAllConfirms()
     authenticated.value = false
     username.value = null
     needChangePassword.value = false
     updateStore.resetAllState()
-    resetContainerCreateSession()
+    resetFeatureSessions()
   }
 
   /**

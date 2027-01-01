@@ -8,6 +8,7 @@ import { composeApi } from './api'
 import type { ComposeProject } from './types'
 
 interface RunningAction {
+  controller: AbortController
   action: ComposeAction
   startedAt: number
   output: string
@@ -37,6 +38,7 @@ export const useComposeStore = defineStore('compose', () => {
   let revision: string | undefined
   let envVersion = 0
   let envRevision: string | undefined
+  let sessionGeneration = 0
   let nodeVersion = 0
   let statusVersion = 0
   // Do not cancel a POST on navigation. The worker may already be writing.
@@ -51,7 +53,7 @@ export const useComposeStore = defineStore('compose', () => {
   const actionOutput = ref('')
   const actionResult = ref<ActionResult | null>(null)
 
-  watch(selectedProject, () => {
+  function resetProjectState(): void {
     fileVersion++
     envVersion++
     statusVersion++
@@ -70,7 +72,9 @@ export const useComposeStore = defineStore('compose', () => {
     visibleTask.value = project ? running.get(projectKey(project)) : undefined
     actionOutput.value = visibleTask.value?.output ?? ''
     actionResult.value = null
-  }, { flush: 'sync' })
+  }
+
+  watch(selectedProject, resetProjectState, { flush: 'sync' })
 
   // Search state
   const searchQuery = ref('')
@@ -100,9 +104,20 @@ export const useComposeStore = defineStore('compose', () => {
 
   function prepareNodeSwitch(): void {
     nodeVersion++
-    statusVersion++
     list.reset()
-    selectedProject.value = null
+    if (selectedProject.value === null) resetProjectState()
+    else selectedProject.value = null
+  }
+
+  function resetSession(): void {
+    sessionGeneration++
+    // Unlike navigation, logout also stops detached deployments' streams and recovery timers.
+    for (const task of running.values()) task.controller.abort()
+    running.clear()
+    writes.clear()
+    envWrites.clear()
+    searchQuery.value = ''
+    prepareNodeSwitch()
   }
 
   function fetchProjects(): Promise<void> {
@@ -117,6 +132,7 @@ export const useComposeStore = defineStore('compose', () => {
     if (node !== nodeVersion) return false
     selectedProject.value = name
     await loadFileContent(name)
+    if (node !== nodeVersion) return false
     await loadEnvContent(name).catch(() => undefined)
     return node === nodeVersion
   }
@@ -176,7 +192,7 @@ export const useComposeStore = defineStore('compose', () => {
       if (version !== fileVersion) return false
       throw error
     } finally {
-      writes.delete(key)
+      if (writes.get(key) === write) writes.delete(key)
       if (version === fileVersion) fileSaving.value = false
     }
   }
@@ -226,7 +242,7 @@ export const useComposeStore = defineStore('compose', () => {
       if (version !== envVersion) return false
       throw error
     } finally {
-      envWrites.delete(key)
+      if (envWrites.get(key) === write) envWrites.delete(key)
       if (version === envVersion) envSaving.value = false
     }
   }
@@ -253,27 +269,27 @@ export const useComposeStore = defineStore('compose', () => {
     const key = projectKey(project)
     if (running.has(key) || writes.has(key)) return
 
-    const task = { action, startedAt: Date.now(), output: '' }
+    const generation = sessionGeneration
+    const controller = new AbortController()
+    const task = { action, startedAt: Date.now(), output: '', controller }
     running.set(key, task)
     visibleTask.value = task
     clearOutput()
-    const controller = new AbortController()
-    const result = await runComposeAction(project, action, controller.signal, line => {
-      task.output += line + '\n'
-      if (visibleTask.value === task) actionOutput.value = task.output
-    }, {
+
+    const syncOutput = (output: string) => {
+      if (generation !== sessionGeneration) return
+      task.output = output
+      if (visibleTask.value === task) actionOutput.value = output
+    }
+    const appendLine = (line: string) => syncOutput(task.output + line + '\n')
+    const result = await runComposeAction(project, action, controller.signal, appendLine, {
       startedAt: task.startedAt,
       targetNode,
-      syncOutput: output => {
-        task.output = output
-        if (visibleTask.value === task) actionOutput.value = task.output
-      },
-      onReconnecting: () => {
-        task.output += t('compose.actionReconnecting') + '\n'
-        if (visibleTask.value === task) actionOutput.value = task.output
-      },
+      syncOutput,
+      onReconnecting: () => appendLine(t('compose.actionReconnecting')),
     })
     controller.abort()
+    if (generation !== sessionGeneration) return
     running.delete(key)
     if (visibleTask.value !== task) return
     visibleTask.value = undefined
@@ -345,6 +361,7 @@ export const useComposeStore = defineStore('compose', () => {
     currentProject,
     // Actions
     prepareNodeSwitch,
+    resetSession,
     fetchProjects,
     createProject,
     deleteProject,

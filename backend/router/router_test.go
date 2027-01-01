@@ -12,9 +12,11 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"rabbit-panel/config"
+	"rabbit-panel/middleware"
 	"rabbit-panel/repository/sqlite"
 	"rabbit-panel/router/auth"
 	authsvc "rabbit-panel/service/auth"
+	nodes "rabbit-panel/service/node"
 )
 
 func TestWorkerRejectsPanelAuthWithLocalAdmin(t *testing.T) {
@@ -69,4 +71,72 @@ func TestWorkerRejectsPanelAuthWithLocalAdmin(t *testing.T) {
 	for _, route := range direct.Routes() {
 		assertRejected(direct, route.Method, route.Path, http.StatusForbidden)
 	}
+}
+
+func TestMasterRejectsRevokedSessionsBeforeLocalHandlersAndProxy(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo, err := sqlite.New(filepath.Join(t.TempDir(), "auth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { repo.Close() })
+	if err := repo.CreateUserWithFlags("admin", "unused", false); err != nil {
+		t.Fatal(err)
+	}
+	app := &config.App{
+		Mode: "master", Engine: gin.New(), SQLiteRepo: repo, JWTSecret: []byte(strings.Repeat("a", 32)),
+		NodeSecret: strings.Repeat("b", 32),
+	}
+	app.NodeService = &nodes.Service{}
+	NewRouter(app).Register()
+
+	request := func(method, path, token string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, nil)
+		if token != "" {
+			req.AddCookie(&http.Cookie{Name: "token", Value: token})
+		}
+		rec := httptest.NewRecorder()
+		app.Engine.ServeHTTP(rec, req)
+		if rec.Code != want || rec.Result().Header.Get("X-Frame-Options") != "DENY" {
+			t.Fatalf("%s %s: status = %d, want %d with security headers", method, req.URL.Path, rec.Code, want)
+		}
+		return rec
+	}
+	sign := func(username string, version int64) string {
+		t.Helper()
+		token, err := middleware.GenerateTokenWithVersion(username, false, version, app.JWTSecret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	const me = "/api/auth/me"
+	const proxy = "/api/containers?target_node=missing&token="
+	request("GET", "/assets/missing.js", "", 404)
+	request("GET", me, sign("missing", 1), 401)
+	legacy, err := middleware.GenerateToken("admin", false, app.JWTSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request("GET", me, legacy, 401)
+	request("GET", proxy+legacy, "", 401)
+	current := sign("admin", 1)
+	request("GET", me, current, 200)
+	request("GET", proxy+current, "", 409) // Authenticated; unknown node.
+	logout := request("POST", "/api/auth/logout", current, 200)
+	cookies := logout.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "token" || cookies[0].MaxAge >= 0 || cookies[0].Value != "" {
+		t.Fatal("logout did not clear the cookie")
+	}
+	request("GET", me, current, 401)
+	request("GET", proxy+current, "", 401)
+	request("POST", "/api/auth/logout", current, 401)
+	next := sign("admin", 2)
+	request("GET", me, next, 200)
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request("GET", me, next, 401)
+	request("GET", proxy+next, "", 401)
 }

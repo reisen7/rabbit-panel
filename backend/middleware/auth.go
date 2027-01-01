@@ -19,11 +19,17 @@ import (
 type JWTClaims struct {
 	Username           string `json:"username"`
 	NeedChangePassword bool   `json:"need_change_password"`
+	TokenVersion       int64  `json:"tv,omitempty"`
 	jwt.RegisteredClaims
 }
 
 // AuthMiddleware creates a Gin JWT authentication middleware
 func AuthMiddleware(jwtSecret []byte, publicPaths ...string) gin.HandlerFunc {
+	return AuthMiddlewareWithVersionCheck(jwtSecret, nil, publicPaths...)
+}
+
+// AuthMiddlewareWithVersionCheck checks the signed session against the issuing panel.
+func AuthMiddlewareWithVersionCheck(jwtSecret []byte, verifyVersion func(username string, tokenVersion int64) bool, publicPaths ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		path := c.Request.URL.Path
 
@@ -52,7 +58,7 @@ func AuthMiddleware(jwtSecret []byte, publicPaths ...string) gin.HandlerFunc {
 
 		// Validate token
 		claims, err := validateToken(token, jwtSecret)
-		if err != nil {
+		if err != nil || (verifyVersion != nil && !verifyVersion(claims.Username, claims.TokenVersion)) {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "token 无效或已过期"})
 			return
 		}
@@ -68,6 +74,7 @@ func AuthMiddleware(jwtSecret []byte, publicPaths ...string) gin.HandlerFunc {
 
 		// Set username in context for downstream handlers
 		c.Set("username", claims.Username)
+		c.Set("token_version", claims.TokenVersion)
 		c.Set("need_change_password", claims.NeedChangePassword)
 		c.Next()
 	}
@@ -96,7 +103,13 @@ func validateToken(tokenString string, jwtSecret []byte) (*JWTClaims, error) {
 
 // GenerateToken generates a JWT token for the given user
 func GenerateToken(username string, needChangePassword bool, jwtSecret []byte) (string, error) {
+	return GenerateTokenWithVersion(username, needChangePassword, 0, jwtSecret)
+}
+
+// GenerateTokenWithVersion binds a JWT to the current credential generation.
+func GenerateTokenWithVersion(username string, needChangePassword bool, tokenVersion int64, jwtSecret []byte) (string, error) {
 	claims := &JWTClaims{
+		TokenVersion:       tokenVersion,
 		Username:           username,
 		NeedChangePassword: needChangePassword,
 		RegisteredClaims: jwt.RegisteredClaims{

@@ -10,6 +10,7 @@ import (
 
 	"rabbit-panel/middleware"
 	authmodel "rabbit-panel/model/auth"
+	"rabbit-panel/repository/sqlite"
 	"rabbit-panel/router/respond"
 	authsvc "rabbit-panel/service/auth"
 )
@@ -104,22 +105,47 @@ func (r *handlers) handleLogin(c *gin.Context) {
 		return
 	}
 
-	if r.issueSession(c, authmodel.LoginResponse{Username: user.Username, NeedChangePassword: user.NeedChangePassword}) {
+	if r.issueSession(c, user, authmodel.LoginResponse{}) {
 		client.failures = 0
 	}
 }
 
-func (r *handlers) issueSession(c *gin.Context, response authmodel.LoginResponse) bool {
-	token, err := middleware.GenerateToken(response.Username, response.NeedChangePassword, r.app.JWTSecret)
-	if err != nil {
-		respond.Error(c, http.StatusInternalServerError, "创建登录会话失败")
+func (r *handlers) issueSession(c *gin.Context, user *sqlite.UserRecord, response authmodel.LoginResponse) bool {
+	response.Username = user.Username
+	response.NeedChangePassword = user.NeedChangePassword
+	response.Token = r.issueSessionCookie(c, user.Username, user.NeedChangePassword, user.TokenVersion)
+	if response.Token == "" {
 		return false
 	}
-	r.setAuthCookie(c, token, 86400)
-	response.Token = token
 	response.Message = "登录成功"
 	c.JSON(http.StatusOK, response)
 	return true
+}
+
+func (r *handlers) issueSessionCookie(c *gin.Context, username string, needChangePassword bool, version int64) string {
+	token, err := middleware.GenerateTokenWithVersion(username, needChangePassword, version, r.app.JWTSecret)
+	if err != nil {
+		respond.Error(c, http.StatusInternalServerError, "创建登录会话失败")
+		return ""
+	}
+	r.setAuthCookie(c, token, 86400)
+	return token
+}
+
+// Password and TOTP writes rotate the version atomically. Never adopt a later
+// generation if another request revoked this session during the change.
+func (r *handlers) refreshSession(c *gin.Context) string {
+	username := c.GetString("username")
+	version, err := r.app.SQLiteRepo.GetTokenVersion(username)
+	if err != nil {
+		respond.Error(c, http.StatusInternalServerError, "刷新登录会话失败")
+		return ""
+	}
+	if previous := c.GetInt64("token_version"); previous > 0 && version != previous+1 {
+		respond.Error(c, http.StatusUnauthorized, "token 无效或已过期")
+		return ""
+	}
+	return r.issueSessionCookie(c, username, false, version)
 }
 
 func (r *handlers) handleChangePassword(c *gin.Context) {
@@ -152,8 +178,10 @@ func (r *handlers) handleChangePassword(c *gin.Context) {
 		return
 	}
 
-	token, _ := middleware.GenerateToken(usernameStr, false, r.app.JWTSecret)
-	r.setAuthCookie(c, token, 86400)
+	token := r.refreshSession(c)
+	if token == "" {
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"message": "密码修改成功", "token": token})
 }
 
@@ -175,6 +203,10 @@ func (r *handlers) handleLogout(c *gin.Context) {
 		return
 	}
 	r.setAuthCookie(c, "", -1)
+	if _, err := r.app.SQLiteRepo.IncrementTokenVersion(c.GetString("username")); err != nil {
+		respond.Error(c, http.StatusInternalServerError, "注销登录会话失败")
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"message": "登出成功"})
 }
 
@@ -221,8 +253,16 @@ func (r *handlers) handleVerifyLogin(c *gin.Context) {
 		respondTOTPError(c, err)
 		return
 	}
-	r.issueSession(c, authmodel.LoginResponse{
-		Username: result.Username, NeedChangePassword: result.NeedChangePassword,
+	user, err := r.app.SQLiteRepo.GetUser(result.Username)
+	if err != nil {
+		respondTOTPError(c, err)
+		return
+	}
+	if user == nil || !user.TOTPEnabled || user.NeedChangePassword != result.NeedChangePassword {
+		c.JSON(http.StatusUnauthorized, authmodel.TOTPVerifyLoginError{Error: authsvc.ErrInvalidChallenge.Error(), ChallengeExpired: true})
+		return
+	}
+	r.issueSession(c, user, authmodel.LoginResponse{
 		RecoveryCodeUsed: &result.RecoveryCodeUsed, RecoveryCodesRemaining: &result.RecoveryCodesRemaining,
 	})
 }
@@ -269,6 +309,9 @@ func (r *handlers) handleTOTPEnable(c *gin.Context) {
 		respondTOTPError(c, err)
 		return
 	}
+	if r.refreshSession(c) == "" {
+		return
+	}
 	c.JSON(http.StatusOK, authmodel.TOTPEnableResponse{Enabled: true, RecoveryCodesResponse: authmodel.RecoveryCodesResponse{
 		RecoveryCodes: codes, RecoveryCodesRemaining: len(codes),
 	}})
@@ -285,6 +328,9 @@ func (r *handlers) handleTOTPDisable(c *gin.Context) {
 	}
 	if err := r.app.TOTPService.Disable(c.GetString("username"), req); err != nil {
 		respondTOTPError(c, err)
+		return
+	}
+	if r.refreshSession(c) == "" {
 		return
 	}
 	c.JSON(http.StatusOK, authmodel.TOTPDisableResponse{Enabled: false, Message: "已关闭两步验证"})

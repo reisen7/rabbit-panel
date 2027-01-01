@@ -27,7 +27,7 @@ func TestTOTPMigrationPreservesLegacyUsersAndEnabledConfig(t *testing.T) {
 	}
 	repo := newTestRepo(t, dir)
 	u, err := repo.GetUser("admin")
-	if err != nil || u == nil || u.ID != 7 || u.PasswordHash != "existing" || !u.NeedChangePassword ||
+	if err != nil || u == nil || u.ID != 7 || u.TokenVersion != 1 || u.PasswordHash != "existing" || !u.NeedChangePassword ||
 		u.TOTPEnabled || u.TOTPSecretEnc != "" || u.TOTPLastStep != 0 || len(u.TOTPRecoveryHashes) != 0 {
 		t.Fatalf("legacy row or defaults changed: %v", err)
 	}
@@ -39,7 +39,7 @@ func TestTOTPMigrationPreservesLegacyUsersAndEnabledConfig(t *testing.T) {
 	}
 	repo = newTestRepo(t, dir)
 	u, err = repo.GetUserByID(7)
-	if err != nil || u == nil || !u.TOTPEnabled || u.TOTPSecretEnc != "encrypted" ||
+	if err != nil || u == nil || u.TokenVersion != 2 || !u.TOTPEnabled || u.TOTPSecretEnc != "encrypted" ||
 		u.TOTPLastStep != 42 || len(u.TOTPRecoveryHashes) != 1 || u.TOTPRecoveryHashes[0] != "hash" {
 		t.Fatalf("migration reset enabled config: %v", err)
 	}
@@ -105,5 +105,80 @@ func TestConcurrentTOTPAndRecoveryConsumptionAcceptExactlyOnce(t *testing.T) {
 	}
 	if err := repo.ReplaceRecoveryCodeHashes(1, []string{string(hash)}); err == nil {
 		t.Fatal("replaced recovery codes while disabled")
+	}
+}
+
+func TestTokenVersionDefaultsAndRotatesWithCredentials(t *testing.T) {
+	repo := newTestRepo(t, t.TempDir())
+	if _, err := repo.GetTokenVersion("missing"); err != sql.ErrNoRows {
+		t.Fatalf("missing user: %v", err)
+	}
+	if _, err := repo.IncrementTokenVersion("missing"); err != sql.ErrNoRows {
+		t.Fatalf("missing user increment: %v", err)
+	}
+	if err := repo.CreateUserWithFlags("admin", "original", true); err != nil {
+		t.Fatal(err)
+	}
+	checkVersion := func(want int64) {
+		t.Helper()
+		if v, err := repo.GetTokenVersion("admin"); err != nil || v != want {
+			t.Fatalf("version = %d, want %d: %v", v, want, err)
+		}
+		users, err := repo.GetAllUsers()
+		if err != nil || len(users) != 1 || users[0].TokenVersion != want {
+			t.Fatalf("GetAllUsers: expected one user at version %d: %v", want, err)
+		}
+	}
+	checkVersion(1)
+	if _, err := repo.db.Exec("UPDATE users SET token_version = -1"); err != nil {
+		t.Fatal(err)
+	}
+	checkVersion(1)
+	if v, err := repo.IncrementTokenVersion("admin"); err != nil || v != 2 {
+		t.Fatalf("increment = %d, want 2: %v", v, err)
+	}
+	if err := repo.UpdatePassword("admin", "updated"); err != nil {
+		t.Fatal(err)
+	}
+	checkVersion(3)
+	if err := repo.SaveTOTPConfig(1, "encrypted", nil, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveTOTPConfig(1, "replacement", nil, 43); err != sql.ErrNoRows {
+		t.Fatalf("duplicate enrollment = %v", err)
+	}
+	checkVersion(4)
+	if err := repo.DisableTOTP(1); err != nil {
+		t.Fatal(err)
+	}
+	checkVersion(5)
+}
+
+func TestConcurrentRevocationsReturnDistinctVersions(t *testing.T) {
+	repo := newTestRepo(t, t.TempDir())
+	if err := repo.CreateUserWithFlags("admin", "hash", false); err != nil {
+		t.Fatal(err)
+	}
+	const count = 12
+	versions := make(chan int64, count)
+	var wg sync.WaitGroup
+	for range count {
+		wg.Go(func() {
+			v, err := repo.IncrementTokenVersion("admin")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			versions <- v
+		})
+	}
+	wg.Wait()
+	close(versions)
+	seen := make(map[int64]bool)
+	for v := range versions {
+		if v < 2 || v > count+1 || seen[v] {
+			t.Fatalf("unexpected version %d", v)
+		}
+		seen[v] = true
 	}
 }

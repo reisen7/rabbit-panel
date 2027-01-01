@@ -19,6 +19,8 @@ type IAuthRepository interface {
 	GetUser(username string) (*UserRecord, error)
 	GetUserByID(id int) (*UserRecord, error)
 	GetAllUsers() ([]*UserRecord, error)
+	GetTokenVersion(username string) (int64, error)
+	IncrementTokenVersion(username string) (int64, error)
 	UpdatePassword(username, newPasswordHash string) error
 	VerifyPassword(userID int, password string) error
 	ChangePassword(username, oldPassword, newPassword string) error
@@ -113,8 +115,8 @@ func (r *Store) initTables() error {
 		return fmt.Errorf("创建用户表失败: %w", err)
 	}
 
-	if err := r.migrateUserTOTP(); err != nil {
-		return fmt.Errorf("迁移用户两步验证字段失败: %w", err)
+	if err := r.migrateUserAuth(); err != nil {
+		return fmt.Errorf("迁移用户认证字段失败: %w", err)
 	}
 
 	// Chat history table
@@ -225,7 +227,7 @@ func (r *Store) Close() error {
 	return r.db.Close()
 }
 
-func (r *Store) migrateUserTOTP() error {
+func (r *Store) migrateUserAuth() error {
 	rows, err := r.db.Query("PRAGMA table_info(users)")
 	if err != nil {
 		return err
@@ -248,6 +250,7 @@ func (r *Store) migrateUserTOTP() error {
 		return err
 	}
 	for _, column := range []struct{ name, definition string }{
+		{"token_version", "INTEGER NOT NULL DEFAULT 1"},
 		{"totp_enabled", "INTEGER NOT NULL DEFAULT 0"},
 		{"totp_secret_enc", "TEXT NOT NULL DEFAULT ''"},
 		{"totp_recovery_hashes", "TEXT NOT NULL DEFAULT ''"},

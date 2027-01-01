@@ -28,10 +28,11 @@ import (
 const testPassword = "initial-password-for-totp"
 
 type totpClient struct {
-	t      *testing.T
-	engine *gin.Engine
-	repo   *sqlite.Store
-	now    time.Time
+	t         *testing.T
+	engine    *gin.Engine
+	repo      *sqlite.Store
+	refreshed string
+	now       time.Time
 }
 
 func newTOTPClient(t *testing.T) *totpClient {
@@ -57,7 +58,11 @@ func newTOTPClient(t *testing.T) *totpClient {
 	}
 	app := &config.App{SQLiteRepo: repo, AuditRepo: repo, JWTSecret: []byte(strings.Repeat("a", 32)), TOTPService: svc}
 	RegisterPublic(client.engine, app)
-	RegisterAccount(client.engine.Group("/api", middleware.AuthMiddleware(app.JWTSecret), audit.Recorder(app)), app)
+	auth := middleware.AuthMiddlewareWithVersionCheck(app.JWTSecret, func(username string, version int64) bool {
+		current, err := repo.GetTokenVersion(username)
+		return err == nil && version > 0 && current == version
+	})
+	RegisterAccount(client.engine.Group("/api", auth, audit.Recorder(app)), app)
 	return client
 }
 
@@ -95,6 +100,15 @@ func (cl *totpClient) request(path, bearer string, body fields, status int) map[
 		if len(cookies) != 0 || result["token"] != nil {
 			cl.t.Fatalf("%s issued a premature session", path)
 		}
+	} else if path == "totp/enable" || path == "totp/disable" || path == "change-password" {
+		if len(cookies) != 1 || cookies[0].Name != "token" || !cookies[0].HttpOnly || cookies[0].MaxAge != 86400 ||
+			cookies[0].Value == "" || cookies[0].Value == bearer {
+			cl.t.Fatalf("%s did not rotate the session cookie", path)
+		}
+		cl.refreshed = cookies[0].Value
+		if path == "change-password" && result["token"] != cl.refreshed {
+			cl.t.Fatal("password change token differs from cookie")
+		}
 	} else if path == "login" || path == "totp/verify-login" {
 		if len(cookies) != 1 || cookies[0].Name != "token" || !cookies[0].HttpOnly || cookies[0].MaxAge != 86400 ||
 			cookies[0].Value == "" || cookies[0].Value != result["token"] || result["username"] != "admin" ||
@@ -103,6 +117,13 @@ func (cl *totpClient) request(path, bearer string, body fields, status int) map[
 		}
 	}
 	return result
+}
+
+func (cl *totpClient) checkRotation(previous string) string {
+	cl.t.Helper()
+	cl.request("me", previous, nil, http.StatusUnauthorized)
+	cl.request("me", cl.refreshed, nil, http.StatusOK)
+	return cl.refreshed
 }
 
 func (cl *totpClient) challenge(password string) string {
@@ -185,6 +206,7 @@ func TestTOTPLoginLifecycleRequiresTwoFactorsAndPreventsReplay(t *testing.T) {
 	cl.request("totp/enable", session, enable, 400)
 	enable["code"] = enrollCode
 	enabled := cl.request("totp/enable", session, enable, 200)
+	session = cl.checkRotation(session)
 	if enabled["enabled"] != true {
 		t.Fatal("not enabled")
 	}
@@ -245,11 +267,13 @@ func TestTOTPLoginLifecycleRequiresTwoFactorsAndPreventsReplay(t *testing.T) {
 
 	const newPassword = "changed-password-123"
 	cl.request("change-password", session, fields{"old_password": testPassword, "new_password": newPassword}, 200)
+	session = cl.checkRotation(session)
 	cl.reject(next, rotated[0], true)
 	pending := cl.challenge(newPassword)
 	cl.request("totp/disable", session, fields{"password": testPassword, "code": rotated[0]}, 400)
 	cl.request("totp/disable", session, fields{"password": newPassword, "code": "bad"}, 400)
 	disabled := cl.request("totp/disable", session, fields{"password": newPassword, "code": rotated[0]}, 200)
+	session = cl.checkRotation(session)
 	if disabled["enabled"] != false || disabled["message"] != "已关闭两步验证" {
 		t.Fatal("disable response mismatch")
 	}

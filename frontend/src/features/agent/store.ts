@@ -32,6 +32,7 @@ export const useAgentStore = defineStore('agent', () => {
   const messages = ref<AgentMessage[]>([])
   const historyLoaded = ref(false)
   const historyVersion = ref(0)
+  const sessionVersion = ref(0)
 
   let diagnosisCancel: (() => void) | null = null
 
@@ -127,6 +128,13 @@ export const useAgentStore = defineStore('agent', () => {
     clearDiagnosisState()
   }
 
+  function resetSession(): void {
+    sessionVersion.value++
+    closeDiagnosis()
+    clearMessages()
+    release()
+  }
+
   return {
     activity,
     diagnosisOpen,
@@ -142,6 +150,8 @@ export const useAgentStore = defineStore('agent', () => {
     messages,
     historyLoaded,
     historyVersion,
+    sessionVersion,
+    resetSession,
     isBusy,
     isChatBusy,
     isDiagnosing,
