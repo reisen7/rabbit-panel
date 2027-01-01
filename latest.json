@@ -1,30 +1,30 @@
 {
-  "version": "v2.3.15",
-  "version_number": "2.3.15",
-  "release_url": "https://github.com/reisen7/rabbit-panel/releases/tag/v2.3.15",
-  "release_name": "v2.3.15",
-  "release_notes": "### New Features\n\n- **Container Image Update Check & One-Click Smooth Upgrade**: Added `GET /api/containers/updates` and `POST /api/containers/upgrade` backed by Docker Engine native `DistributionInspect` (inheriting daemon proxy, CA certs, and mirror settings) with fail-closed Docker Hub mirror credential isolation, `library/*`-only `docker.1ms.run` connectivity-timeout fallback, multi-arch platform digest matching, containerd local-image skip detection, immutable `ExpectedImageID` / repo-digest verification, and panel self-container protection (`409`). Added inline update badges and confirm-gated upgrade controls on `/containers`.\n- **24-Hour Host Resource Metrics History**: Added a rolling SQLite `system_metrics` collector (30s interval) and `GET /api/system/stats/history` (`1h` / `6h` / `24h` downsampling with Master→Worker proxy routing), paired with a Dashboard `live` / `1h` / `6h` / `24h` resource trend chart featuring numeric-timestamp label formatting and HTML-escaped tooltips.\n- **Compose Aggregated Project Logs**: Added streaming `GET /api/compose/logs` SSE and a **Project Logs** dialog with service filtering, search, level pills with counts, follow/full modes, timestamps, ANSI colorization, 2,000-line / 2 MiB retention budgets, truncation indicators, export, and read-only AI diagnosis with per-service stream PEM redaction.\n- **Docker Disk Usage Analysis & Build Cache Prune**: Added `GET /api/docker/disk-usage` and `POST /api/docker/build-cache/prune` (allowlisted in Master→Worker proxy) plus a Dashboard **Disk Usage** card showing deduplicated image/container/volume/build-cache usage, mixed-image reclaimable space estimates, prominent dangling vs full cache prune controls, and a BuildKit non-dangling cache guidance toast.\n- **Image Detail / Layers & Container Top Processes**: Added `GET /api/images/inspect` with a tabbed Image Detail & Layers dialog on `/images`, and `GET /api/containers/processes` with a lazy-loaded **Processes** tab inside Container Config.\n\n### Fixes & Improvements\n\n- **Container Recreation, Upgrade & Shutdown Reliability (`#19`)**: Prevented rollback from restarting the original container while a replacement may still be running, reconciled ambiguous or externally renamed replacements via unique operation labels (fail-closed on listing errors), acquired canonical full-ID recreation guards before snapshotting config (covering legacy update/rename handlers and local AI agent mutations), verified resolved image IDs across all recreation modes, guarded nil `ContainerJSONBase` responses, and drained in-flight recreations completely before closing SQLite and Docker on shutdown with bounded image-inspect timeouts.\n- **Data Integrity, TLS & File Safety**: Rejected partial external TLS cert/key pairs without overwriting and staged atomic replacements with rollback; hardened SSH host-key initialization (fail-safe `0700`/`0600` exclusive creation) and bounded SFTP reads; preserved file permissions and UID/GID on container text edits while rejecting non-regular targets; serialized Docker `daemon.json` and `~/.docker/config.json` writes as atomic replacements that refuse to wipe corrupt JSON; enforced JSON `overwrite: boolean` conflict protection (`409 file_exists`) with canonical ID locking and staged atomic no-replace container uploads, backed by overwrite confirmation dialogs in both container and SSH file explorers.\n- **Secret Redaction & Export Hardening**: Unified client/server redaction for structured JSON argv, quoted `flag=value` tokens with spaces, punctuation-leading passwords, Redis/Valkey CLI `-a` flags, attached `-H` headers, shell-concatenated auth fragments, YAML `<<` merge-key healthcheck/environment blocks (including numeric scalar passwords), and malformed `.env` quoted continuations. Masked CLI secrets and HTTP auth headers across Compose and `docker run` exports (including split `entrypoint` + `cmd`), and prevented credential leaks on logout.\n- **Multi-Node & UI Safety**: Froze target nodes in `DockerRunDialog` and image imports before the OS file picker to prevent Worker offline fallback from targeting Master; queued concurrent `useConfirm` prompts in FIFO order and cancelled all pending/queued confirms on logout, unmount, and background suppressed HTTP `401` responses; frozen SSH connection snapshots and binary UTF-8 terminal frames; added Compose `down` confirmation, stale-response guards in `FileExplorer`, dual-stack port deduplication, and sticky/collapsible Compose container cards.\n- **Default Compose Filename & CI Stability**: Renamed `docker-compose.deploy.yml` to `docker-compose.yml` across deployment defaults and bilingual documentation, and stabilized Linux CI tests (`diagnosis.test.ts` warm-up, isolated Docker config temp dir, and localized SSH refusal assertion).\n\n**Full Changelog**: https://github.com/reisen7/rabbit-panel/compare/v2.3.14...v2.3.15\n",
-  "published_at": "2027-01-01T05:24:51Z",
+  "version": "v2.3.16",
+  "version_number": "2.3.16",
+  "release_url": "https://github.com/reisen7/rabbit-panel/releases/tag/v2.3.16",
+  "release_name": "v2.3.16",
+  "release_notes": "### New Features\n\n- **Host Resource & Worker Offline Alerts**: Extended real-time alert rules in Notification Settings with opt-in host CPU, memory, and disk usage thresholds (`1–100%`), configurable sustain duration (`1–60` minutes) to filter transient spikes, `5%` recovery hysteresis, per-(node, metric) cooldown isolation, and periodic Worker offline/online notifications. Reuses Showdoc and Webhook async delivery channels with downstream queue-admission tracking and SQLite alert history badges (preserving legacy name-only container alert diagnosis while hiding container-only actions for host/node alerts).\n- **TOTP Two-Factor Authentication (2FA)**: Added standards-compliant RFC 6238 TOTP authentication with local QR code enrollment, AES-256-GCM secret encryption at rest (fail-safe `.totp_secret_key`), atomic `totp_last_step` replay protection, 8 one-time bcrypt-hashed recovery codes with copy/download and regeneration, single-use opaque server-side login challenges (5-minute TTL, 5-failure lockout, invalidated on password change or 2FA disable), Worker-node authentication route isolation (HTTP 403 defense-in-depth), a two-step login UI with recovery-code support, and an account **Two-Factor Auth** dialog in the user menu and mobile drawer.\n- **Cross-Node Port Map**: Added `GET /api/containers/ports` (proxied to Workers) and `GET /api/containers/all/ports` (concurrent Master aggregation with authoritative node stamping and offline/older-Worker graceful degradation), paired with a **Port Map** dialog accessible from `/containers` and `Ctrl+K` featuring Current/All-Nodes switching, public-exposure (`0.0.0.0` / `::`) and port-conflict highlights, click-to-locate container navigation, and a **Find Next Free Port** helper with one-click copy.\n\n**Full Changelog**: https://github.com/reisen7/rabbit-panel/compare/v2.3.15...v2.3.16\n",
+  "published_at": "2027-01-01T09:11:08Z",
   "docker_image": "reisen7/rabbit-panel",
   "docker_tag": "latest",
   "docker_tags": [
-    "v2.3.15",
-    "2.3.15",
+    "v2.3.16",
+    "2.3.16",
     "latest"
   ],
   "assets": {
-    "linux-amd64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.15/rabbit-panel-linux-amd64-v2.3.15",
-    "linux-arm64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.15/rabbit-panel-linux-arm64-v2.3.15",
-    "linux-armv7": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.15/rabbit-panel-linux-armv7-v2.3.15",
-    "windows-amd64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.15/rabbit-panel-windows-amd64-v2.3.15.exe",
-    "windows-arm64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.15/rabbit-panel-windows-arm64-v2.3.15.exe",
-    "sha256sums": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.15/sha256sums.txt"
+    "linux-amd64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.16/rabbit-panel-linux-amd64-v2.3.16",
+    "linux-arm64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.16/rabbit-panel-linux-arm64-v2.3.16",
+    "linux-armv7": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.16/rabbit-panel-linux-armv7-v2.3.16",
+    "windows-amd64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.16/rabbit-panel-windows-amd64-v2.3.16.exe",
+    "windows-arm64": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.16/rabbit-panel-windows-arm64-v2.3.16.exe",
+    "sha256sums": "https://github.com/reisen7/rabbit-panel/releases/download/v2.3.16/sha256sums.txt"
   },
   "sha256": {
-    "linux-amd64": "e321962f5d57548d26c842775e69e63948973212a235d86c80167f9349b1620b",
-    "linux-arm64": "2b26ecece7f0e25aa758ba20aab084863dc15dd0e82331ad889039faafa19d87",
-    "linux-armv7": "ece7bacead2a5552ef46c2b4ecb112dae273aa4cce509b153785b200beeed97c",
-    "windows-amd64": "1e2d308df12d69458d6abd3f6bdae523b311320c56114c1383c9d9cedc6dfa78",
-    "windows-arm64": "8d17ecf73644b112d479a5bb6faec1a75da3567294804f7dab9f6e04a5ee2c82"
+    "linux-amd64": "ca7b4dcdede440f32bbdb12bbb3827da11aa04b94254b22b91e98b00e3830428",
+    "linux-arm64": "d5c3c7aa8371d3cb4142fae3fa6f52353aea7df77cee77eee55d733f5684dfe2",
+    "linux-armv7": "0d706b11646f287ceb378fc2744caa43685a2c472336a8c084370edd0a7568b0",
+    "windows-amd64": "30fe747407e57bca70d68582e920e518105ab675416c4730499c1c87b2f84cb6",
+    "windows-arm64": "8b763c2dea517d3c8180220065571e1909cadd75ae093c7f60d94c9541143815"
   }
 }
