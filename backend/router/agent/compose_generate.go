@@ -27,7 +27,7 @@ const (
 
 var (
 	// Catches compact secret env names like PGPASSWORD, REDIS_PASS, DBPASS, APIKEY, AUTHTOKEN, etc.
-	composeCompactSecretAssignRe = regexp.MustCompile(`(?i)\b[A-Z0-9_.-]*(?:PASSWORD|PASSWD|PASS|SECRET|TOKEN|APIKEY|PRIVATEKEY|PRIVATE_KEY|CREDENTIAL|AUTH|DSN|COOKIE|SESSION)[A-Z0-9_.-]*\s*[:=]\s*([^\r\n]*)`)
+	composeCompactSecretAssignRe = regexp.MustCompile(`(?i)\b[A-Z0-9_.-]*(?:PASSWORD|PASSWD|PASS|SECRET|TOKEN|APIKEY|PRIVATEKEY|PRIVATE_KEY|CREDENTIAL|AUTH|DSN|COOKIE|SESSION)[A-Z0-9_.-]*[ \t]*[:=][ \t]*([^\r\n]*)`)
 	// Catches CLI credential flags such as --requirepass foo, --requirepass "foo", --password=bar, --token baz.
 	composeCLISecretFlagRe = regexp.MustCompile(`(?i)(?:^|[\s,'"\[\(])--?(?:requirepass|password|passwd|pass|secret|token|api-?key|auth|masterauth)(?:\s*=\s*|\s+)("(?:\\.|[^"\r\n])*"|'(?:\\.|[^'\r\n])*'|[^\s,'"\)\]]+)`)
 	// Catches YAML block scalar headers on sensitive keys (e.g. "PASSWORD: |-\n  secret").
