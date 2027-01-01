@@ -243,3 +243,42 @@ func TestGenerateComposeReturns502OnUpstreamFailureWithoutLeaking(t *testing.T) 
 		t.Fatalf("docker calls = %d, want 0", docker.count())
 	}
 }
+
+func TestGenerateComposeAllowsStrippedMultilineExistingEnv(t *testing.T) {
+	reply := `{"yaml":"services:\n  web:\n    image: nginx:alpine","env":"","summary":"ok"}`
+
+	for _, tc := range []struct {
+		name        string
+		existingEnv string
+	}{
+		{
+			name:        "lf line endings",
+			existingEnv: "DB_PASSWORD=\nAPI_TOKEN=\nAPP_PORT=",
+		},
+		{
+			name:        "crlf line endings",
+			existingEnv: "DB_PASSWORD=\r\nAPI_TOKEN=\r\nAPP_PORT=",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, requests := newDiagnosisLLM(t, reply)
+			engine, _, _ := newDiagnosisEngine(t, handler, "")
+
+			payload, err := json.Marshal(map[string]string{
+				"prompt":       "update compose",
+				"existing_env": tc.existingEnv,
+			})
+			if err != nil {
+				t.Fatalf("marshal payload: %v", err)
+			}
+
+			rec := postComposeGenerate(engine, string(payload))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d body = %s, want 200", rec.Code, rec.Body.String())
+			}
+			if requests.Load() != 1 {
+				t.Fatalf("llm requests = %d, want 1", requests.Load())
+			}
+		})
+	}
+}
