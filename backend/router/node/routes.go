@@ -21,4 +21,5 @@ func RegisterManagement(api *gin.RouterGroup, app *config.App) {
 	api.DELETE("/nodes", r.handleNodeDelete)
 	api.POST("/containers/schedule", r.handleContainerSchedule)
 	api.GET("/containers/all", r.handleAllContainers)
+	api.GET("/containers/all/ports", r.handleAllPorts)
 }

@@ -35,6 +35,9 @@ type ContainerAlertEvent struct {
 	ExitCode      int       `json:"exit_code"`
 	OOMKilled     bool      `json:"oom_killed"`
 	Timestamp     time.Time `json:"timestamp"`
+
+	// Only local evaluators may enqueue precomputed alerts. Worker JSON cannot set this field.
+	hostAlerts []pendingAlert
 }
 
 type pendingAlert struct {
@@ -123,8 +126,12 @@ func (s *Service) dispatchEvent(ev ContainerAlertEvent, dispatch func(string, al
 	cfg := s.config
 	s.mu.RUnlock()
 
+	alerts := ev.hostAlerts
+	if len(alerts) == 0 {
+		alerts = s.evaluateEvent(cfg, ev)
+	}
 	webhook := cfg.webhook()
-	for _, alert := range s.evaluateEvent(cfg, ev) {
+	for _, alert := range alerts {
 		if cfg.Enabled {
 			dispatch(showdocChannel, alertDelivery{ev, alert, func(ctx context.Context) error {
 				if strings.TrimSpace(cfg.Token) == "" {
@@ -141,6 +148,13 @@ func (s *Service) dispatchEvent(ev ContainerAlertEvent, dispatch func(string, al
 	}
 }
 
+func (cfg NotifyConfig) cooldown() time.Duration {
+	if cfg.CooldownMinutes <= 0 {
+		return 10 * time.Minute
+	}
+	return time.Duration(cfg.CooldownMinutes) * time.Minute
+}
+
 func (s *Service) evaluateEvent(cfg NotifyConfig, ev ContainerAlertEvent) []pendingAlert {
 	now := ev.Timestamp
 	if now.IsZero() {
@@ -148,10 +162,7 @@ func (s *Service) evaluateEvent(cfg NotifyConfig, ev ContainerAlertEvent) []pend
 	}
 	key := containerStateKey(ev.NodeID, ev.ContainerName, ev.ContainerID)
 	inScope := (cfg.Enabled || cfg.webhook().Enabled) && matchesNotifyScope(cfg, ev.ContainerName)
-	cooldown := time.Duration(cfg.CooldownMinutes) * time.Minute
-	if cooldown <= 0 {
-		cooldown = 10 * time.Minute
-	}
+	cooldown := cfg.cooldown()
 
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
@@ -445,7 +456,11 @@ func normalizeAlertEvent(ev ContainerAlertEvent, fallbackNow time.Time) Containe
 		ev.NodeName = "local"
 	}
 	ev.ContainerID = strings.TrimSpace(ev.ContainerID)
-	ev.ContainerName = strings.TrimPrefix(strings.TrimSpace(ev.ContainerName), "/")
+	if len(ev.hostAlerts) != 0 {
+		ev.ContainerName = ev.NodeName
+	} else {
+		ev.ContainerName = strings.TrimPrefix(strings.TrimSpace(ev.ContainerName), "/")
+	}
 	if ev.ContainerName == "" {
 		ev.ContainerName = shortID(ev.ContainerID)
 	}

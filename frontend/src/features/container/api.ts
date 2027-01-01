@@ -15,6 +15,7 @@ import type {
   ContainerConfigRequest,
   ContainerUpdatesResponse,
   ContainerUpgradeResult,
+  PortMapResponse,
 } from './types'
 import { isUnauthorizedError } from './updates'
 import type { FileInfo } from '@/types'
@@ -119,6 +120,44 @@ export const containerApi = {
         items: Array.isArray(data?.items) ? data.items : [],
         summary: data?.summary ?? { updateAvailable: 0, upToDate: 0, skipped: 0, failed: 0 },
         checkedAt: data?.checkedAt ?? '',
+      }
+    } catch (error) {
+      if (isUnauthorizedError(error)) handleUnauthorized()
+      throw error
+    }
+  },
+
+  async ports(nodeId = getTargetNodeId(), signal?: AbortSignal): Promise<PortMapResponse> {
+    const config: AxiosRequestConfig = {
+      headers: targetNodeHeaders(nodeId),
+      suppressErrorMessage: true,
+    }
+    if (signal) config.signal = signal
+    try {
+      const response = await request.get<PortMapResponse>('/containers/ports', config)
+      const data = response.data
+      return {
+        ...data,
+        ports: Array.isArray(data?.ports) ? data.ports : [],
+      }
+    } catch (error) {
+      if (isUnauthorizedError(error)) handleUnauthorized()
+      throw error
+    }
+  },
+
+  async allPorts(signal?: AbortSignal): Promise<PortMapResponse> {
+    const config: AxiosRequestConfig = {
+      suppressErrorMessage: true,
+    }
+    if (signal) config.signal = signal
+    try {
+      const response = await request.get<PortMapResponse>('/containers/all/ports', config)
+      const data = response.data
+      return {
+        ...data,
+        ports: Array.isArray(data?.ports) ? data.ports : [],
+        nodes: Array.isArray(data?.nodes) ? data.nodes : [],
       }
     } catch (error) {
       if (isUnauthorizedError(error)) handleUnauthorized()

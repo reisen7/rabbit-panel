@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { isAxiosError } from 'axios'
 import { ref, onMounted, watch, computed, onUnmounted } from 'vue'
-import { Plus, RefreshCw, Search, Monitor, Trash2, Loader2, TriangleAlert, ArrowUpCircle } from 'lucide-vue-next'
+import { Plus, RefreshCw, Search, Monitor, Trash2, Loader2, TriangleAlert, ArrowUpCircle, Network } from 'lucide-vue-next'
+import { useRoute, useRouter } from 'vue-router'
 import { useContainerStore, type ContainerState, type SortField, type ContainerAction } from './store'
 import { useContainerCreateStore } from './createStore'
 import { useI18n } from '@/composables/useI18n'
@@ -36,7 +37,7 @@ import {
   type BatchReport,
   type BatchTarget,
 } from './batch'
-import type { ContainerDialogAction } from './location'
+import { containerLocation, type ContainerDialogAction } from './location'
 import { containerRowKey, type ContainerRow } from './overview'
 import { formatBytes } from '@/utils/format'
 import ContainerActions from './components/ContainerActions.vue'
@@ -50,6 +51,7 @@ import ContainerTerminal from './components/ContainerTerminal.vue'
 import FileExplorer from './components/FileExplorer.vue'
 import ContainerConfig from './components/ContainerConfig.vue'
 import ContainerOverviewFilters from './components/ContainerOverviewFilters.vue'
+import PortMapDialog from './components/PortMapDialog.vue'
 import DataPagination from '@/components/common/DataPagination.vue'
 import LoadingOverlay from '@/components/common/LoadingOverlay.vue'
 import SortableTableHead from '@/components/common/SortableTableHead.vue'
@@ -74,6 +76,8 @@ import {
 } from '@/components/ui/table'
 
 const { t } = useI18n()
+const route = useRoute()
+const router = useRouter()
 const containerStore = useContainerStore()
 const nodes = useNodesStore()
 const toast = useToast()
@@ -126,6 +130,7 @@ const pageSizeValue = ref(containerStore.pageSize)
 const containerCreateStore = useContainerCreateStore()
 
 const showCreateDialog = ref(false)
+const showPortMapDialog = ref(false)
 const showDockerRunDialog = ref(false)
 const dockerRunNodeId = ref('')
 
@@ -133,6 +138,32 @@ function openDockerRunDialog() {
   dockerRunNodeId.value = getTargetNodeId()
   showDockerRunDialog.value = true
 }
+
+function openPortMapDialog() {
+  showPortMapDialog.value = true
+}
+
+function handlePortMapLocate(payload: {
+  nodeId: string
+  containerId: string
+  containerName: string
+  allNodes: boolean
+}) {
+  showPortMapDialog.value = false
+  void router.push(containerLocation(payload.nodeId, payload.containerId, payload.containerName, 'locate'))
+}
+
+watch(
+  () => route.query.ports,
+  (ports) => {
+    if (ports !== '1') return
+    openPortMapDialog()
+    const query = { ...route.query }
+    delete query.ports
+    void router.replace({ query, hash: route.hash })
+  },
+  { immediate: true },
+)
 
 const showLogsDialog = ref(false)
 const showTerminalDialog = ref(false)
@@ -745,6 +776,14 @@ onMounted(() => {
         </Button>
         <Button
           variant="outline"
+          data-testid="open-port-map-button"
+          @click="openPortMapDialog"
+        >
+          <Network />
+          {{ t('container.portMap.action') }}
+        </Button>
+        <Button
+          variant="outline"
           :disabled="checkingUpdates || containerStore.allNodes"
           :title="containerStore.allNodes ? t('container.updates.singleNodeOnly') : undefined"
           data-testid="check-updates-button"
@@ -1058,6 +1097,11 @@ onMounted(() => {
     </div>
 
     <CreateContainerDialog v-model:visible="showCreateDialog" @created="handleContainerCreated" />
+    <PortMapDialog
+      v-model:visible="showPortMapDialog"
+      :initial-scope="containerStore.allNodes ? 'all' : 'current'"
+      @locate="handlePortMapLocate"
+    />
     <DockerRunDialog v-model:visible="showDockerRunDialog" :node-id="dockerRunNodeId" @created="handleContainerCreated" />
     <ContainerLogsDialog
       v-model:visible="showLogsDialog"

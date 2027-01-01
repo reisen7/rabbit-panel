@@ -22,6 +22,10 @@ type deliveryPolicy struct {
 	attempts   int
 	timeout    time.Duration
 	retryDelay time.Duration
+
+	// Queue admission is per service, protected by stateMu, never shared with
+	// delivery workers. Each token is a slot in the locally queued alert slice.
+	pendingHostAlerts map[*pendingAlert]*hostReservation
 }
 
 func (p deliveryPolicy) withDefaults() deliveryPolicy {
@@ -60,7 +64,12 @@ func (s *Service) EnqueueEvent(ev ContainerAlertEvent) error {
 		s.deliveryCancel = cancel
 		s.eventQueue = make(chan ContainerAlertEvent, eventQueueCapacity)
 		s.deliveryDone = make(chan struct{})
-		go s.runEventQueue(ctx, s.eventQueue, s.deliveryDone, s.deliveryPolicy)
+		policy := deliveryPolicy{
+			attempts:   s.deliveryPolicy.attempts,
+			timeout:    s.deliveryPolicy.timeout,
+			retryDelay: s.deliveryPolicy.retryDelay,
+		}
+		go s.runEventQueue(ctx, s.eventQueue, s.deliveryDone, policy)
 	}
 	select {
 	case s.eventQueue <- normalizeAlertEvent(ev, s.now()):
@@ -80,15 +89,12 @@ func (s *Service) runEventQueue(ctx context.Context, queue <-chan ContainerAlert
 	for ev := range queue {
 		if ctx.Err() != nil {
 			log.Printf("[Notify] 关闭期限到达，放弃 %d 个待评估事件", len(queue)+1)
+			s.stateMu.Lock()
+			clear(s.deliveryPolicy.pendingHostAlerts)
+			s.stateMu.Unlock()
 			break
 		}
-		s.dispatchEvent(ev, func(channel string, job alertDelivery) {
-			if channel == showdocChannel {
-				enqueueDelivery(showdoc, channel, job)
-			} else {
-				enqueueDelivery(webhook, channel, job)
-			}
-		})
+		s.dispatchQueuedEvent(ev, showdoc, webhook)
 	}
 	// Only the event consumer sends to and closes the delivery queues.
 	close(showdoc)
@@ -96,14 +102,49 @@ func (s *Service) runEventQueue(ctx context.Context, queue <-chan ContainerAlert
 	workers.Wait()
 }
 
-func enqueueDelivery(queue chan<- alertDelivery, channel string, job alertDelivery) {
+type channelDelivery struct {
+	queue   chan<- alertDelivery
+	channel string
+	job     alertDelivery
+}
+
+func (s *Service) dispatchQueuedEvent(ev ContainerAlertEvent, showdoc, webhook chan<- alertDelivery) {
+	queueFor := func(channel string) chan<- alertDelivery {
+		if channel == showdocChannel {
+			return showdoc
+		}
+		return webhook
+	}
+	if len(ev.hostAlerts) == 0 {
+		s.dispatchEvent(ev, func(channel string, job alertDelivery) {
+			enqueueDelivery(queueFor(channel), channel, job)
+		})
+		return
+	}
+
+	// Resolve channel settings before taking stateMu (Save takes mu first).
+	// Queue space can run out partway through a multi-metric sample.
+	for i := range ev.hostAlerts {
+		single := ev
+		single.hostAlerts = ev.hostAlerts[i : i+1]
+		jobs := make([]channelDelivery, 0, 2)
+		s.dispatchEvent(single, func(channel string, job alertDelivery) {
+			jobs = append(jobs, channelDelivery{queueFor(channel), channel, job})
+		})
+		s.admitHostAlert(&ev.hostAlerts[i], ev.Timestamp, jobs)
+	}
+}
+
+func enqueueDelivery(queue chan<- alertDelivery, channel string, job alertDelivery) bool {
 	select {
 	case queue <- job:
+		return true
 	default:
 		// Degrade to a log on overflow: writing history here would make event
 		// evaluation and the other channel wait for repository IO.
 		log.Printf("[Notify] %s 投递队列已满，丢弃告警，仅记日志 (%s/%s %s)",
 			channel, job.event.NodeID, job.event.ContainerName, job.alert.eventType)
+		return false
 	}
 }
 

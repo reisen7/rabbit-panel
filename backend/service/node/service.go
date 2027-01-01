@@ -265,6 +265,17 @@ func (s *Service) GetNode(nodeID string) (*model.NodeInfo, bool) {
 	return cloneNodeInfo(node), true
 }
 
+// ObserveWorker serializes a short, non-blocking observation with heartbeat
+// updates and deletion. A topology snapshot may already be stale by the time
+// the watcher reaches this Worker. The callback must not re-enter the service.
+func (s *Service) ObserveWorker(id string, observe func(model.NodeInfo)) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if worker := s.nodes[id]; worker != nil && worker.Mode == model.ModeWorker && id != s.nodeID {
+		observe(*cloneNodeInfo(worker))
+	}
+}
+
 // RemoveNode 移除节点
 func (s *Service) RemoveNode(nodeID string) {
 	s.mu.Lock()

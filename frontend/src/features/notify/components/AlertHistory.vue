@@ -54,6 +54,14 @@ async function handleClearHistory() {
   }
 }
 
+const HOST_OR_NODE_EVENT_TYPES = new Set([
+  'host_cpu', 'host_memory', 'host_disk', 'node_offline', 'host_recovery', 'node_online',
+])
+
+function isHostOrNodeAlert(eventType: string): boolean {
+  return HOST_OR_NODE_EVENT_TYPES.has(eventType)
+}
+
 function eventTypeLabel(eventType: string): string {
   switch (eventType) {
     case 'exit_nonzero':
@@ -64,6 +72,18 @@ function eventTypeLabel(eventType: string): string {
       return t('notify.eventRestart')
     case 'recovery':
       return t('notify.eventRecovery')
+    case 'host_cpu':
+      return t('notify.eventHostCpu')
+    case 'host_memory':
+      return t('notify.eventHostMemory')
+    case 'host_disk':
+      return t('notify.eventHostDisk')
+    case 'node_offline':
+      return t('notify.eventNodeOffline')
+    case 'host_recovery':
+      return t('notify.eventHostRecovery')
+    case 'node_online':
+      return t('notify.eventNodeOnline')
     default:
       return eventType
   }
@@ -72,12 +92,18 @@ function eventTypeLabel(eventType: string): string {
 function eventTypeBadgeClass(eventType: string): string {
   switch (eventType) {
     case 'exit_nonzero':
+    case 'node_offline':
       return 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20'
     case 'unhealthy':
+    case 'host_disk':
       return 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
     case 'restart_storm':
+    case 'host_cpu':
+    case 'host_memory':
       return 'bg-orange-500/10 text-orange-600 dark:text-orange-400 border-orange-500/20'
     case 'recovery':
+    case 'host_recovery':
+    case 'node_online':
       return 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
     default:
       return ''
@@ -160,7 +186,12 @@ onUnmounted(cancelPreparation)
               {{ formatAlertTime(item.created_at) }}
             </span>
           </div>
-          <div v-if="item.node_name || item.node_id || item.container_name || item.container_id" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+          <template v-if="isHostOrNodeAlert(item.event_type)">
+            <Badge v-if="item.node_name || item.node_id" variant="secondary" class="max-w-full font-mono break-all whitespace-normal">
+              {{ item.node_name || item.node_id }}
+            </Badge>
+          </template>
+          <div v-else-if="item.node_name || item.node_id || item.container_name || item.container_id" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
             <span v-if="item.node_name || item.node_id || item.container_name" class="font-mono break-all">
               {{ [item.node_name || item.node_id, item.container_name].filter(Boolean).join(' / ') }}
             </span>
@@ -169,7 +200,7 @@ onUnmounted(cancelPreparation)
           <p v-if="item.error_message" class="text-destructive break-words text-[11px]">
             {{ item.error_message }}
           </p>
-          <div v-if="item.container_id || item.container_name" class="flex flex-wrap gap-2 pt-1">
+          <div v-if="!isHostOrNodeAlert(item.event_type) && (item.container_id || item.container_name)" class="flex flex-wrap gap-2 pt-1">
             <Button v-for="action in (['locate', 'logs'] as const)" :key="action" variant="outline" size="sm" as-child>
               <RouterLink :to="containerLocation(item.node_id || '', item.container_id, item.container_name, action)">
                 {{ t(action === 'locate' ? 'notify.locateContainer' : 'notify.viewContainerLogs') }}

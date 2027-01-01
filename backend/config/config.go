@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/docker/docker/client"
 	"github.com/gin-gonic/gin"
@@ -16,12 +17,14 @@ import (
 	"rabbit-panel/config/https"
 	"rabbit-panel/exec"
 	"rabbit-panel/middleware"
+	nodemodel "rabbit-panel/model/node"
 	cacherepo "rabbit-panel/repository/cache"
 	dockerrepo "rabbit-panel/repository/docker"
 	filerepo "rabbit-panel/repository/file"
 	"rabbit-panel/repository/sqlite"
 	"rabbit-panel/service"
 	"rabbit-panel/service/agent"
+	authsvc "rabbit-panel/service/auth"
 	"rabbit-panel/service/compose"
 	"rabbit-panel/service/container"
 	"rabbit-panel/service/docker"
@@ -71,6 +74,7 @@ type App struct {
 	RegistryService     *docker.RegistryService
 	DockerConfigService *docker.DockerConfigService
 	AgentService        *agent.Service
+	TOTPService         *authsvc.TOTPService
 	WeChatService       *wechat.Service
 	NotifyService       *notify.Service
 	EventWatcher        *notify.ContainerEventWatcher
@@ -88,9 +92,10 @@ type App struct {
 	Engine *gin.Engine
 
 	// Lifecycle
-	rootCtx    context.Context
-	rootCancel context.CancelFunc
-	closeOnce  sync.Once
+	rootCtx     context.Context
+	rootCancel  context.CancelFunc
+	closeOnce   sync.Once
+	nodeWatcher sync.WaitGroup
 }
 
 // NewApp 创建并初始化 App 实例
@@ -165,6 +170,13 @@ func NewApp(buildInfo update.BuildInfo) (*App, error) {
 	}
 	app.SQLiteRepo = sqliteRepo
 	app.AuditRepo = sqliteRepo
+	app.TOTPService, err = authsvc.NewTOTPService(sqliteRepo, "./data", time.Now)
+	if err != nil {
+		_ = sqliteRepo.Close()
+		_ = cli.Close()
+		rootCancel()
+		return nil, err
+	}
 
 	// 首次启动引导：创建初始管理员（随机密码，日志可见 + secrets.env 备份）。
 	// Worker 只暴露节点内部 API，面板登录在 Master 上，不建本地用户，
@@ -252,11 +264,21 @@ func (app *App) initServices() {
 
 	// Host metrics history collector runs on both Master and Worker nodes.
 	app.MetricsRepo = app.SQLiteRepo
-	app.MetricsService = systemsvc.NewMetricsService(app.MetricsRepo)
+	var metricsOptions []systemsvc.MetricsOption
+	if app.Mode != nodemodel.ModeWorker {
+		metricsOptions = append(metricsOptions, systemsvc.WithMetricsOnSample(func(sample systemsvc.MetricSample) {
+			app.NotifyService.HandleHostMetricsAsync(notify.HostMetricSnapshot{
+				NodeID: app.NodeID, NodeName: node.LocalMasterName(),
+				CPU: sample.CPU, Memory: sample.Memory, Disk: sample.Disk, Timestamp: time.Now(),
+			})
+		}))
+	}
+	app.MetricsService = systemsvc.NewMetricsService(app.MetricsRepo, metricsOptions...)
 	app.MetricsService.Start(app.Context())
 
 	// Master-only services
 	if app.Mode == "master" {
+		app.nodeWatcher.Go(func() { app.watchWorkerStatus(app.Context()) })
 		app.Scheduler = node.NewScheduler(app.NodeService, app.DockerRepo, app.NodeSecret, app.RegistryService)
 	}
 	if app.Mode == "worker" {
@@ -271,6 +293,27 @@ func (app *App) initServices() {
 
 	// Terminal service
 	app.TerminalService = exec.NewTerminalService(app.DockerRepo)
+}
+
+func (app *App) watchWorkerStatus(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	observe := func(worker nodemodel.NodeInfo) {
+		online := worker.Status == nodemodel.NodeStatusOnline
+		app.NotifyService.HandleNodeStatusAsync(worker.ID, worker.Name, online, worker.LastSeen)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			for _, worker := range app.NodeService.GetRegisteredNodes() {
+				if worker.Mode == nodemodel.ModeWorker {
+					app.NodeService.ObserveWorker(worker.ID, observe)
+				}
+			}
+		}
+	}
 }
 
 // Context 返回应用生命周期根上下文，服务优雅关闭时取消。
@@ -293,6 +336,10 @@ func (app *App) Close(ctx context.Context) {
 		if app.EventWatcher != nil {
 			app.EventWatcher.Stop(ctx)
 		}
+		app.nodeWatcher.Wait()
+		if app.MetricsService != nil {
+			app.MetricsService.Close(ctx)
+		}
 		if app.NotifyService != nil {
 			app.NotifyService.Close(ctx)
 		}
@@ -304,9 +351,6 @@ func (app *App) Close(ctx context.Context) {
 		}
 		if app.ComposeService != nil {
 			app.ComposeService.Close(ctx)
-		}
-		if app.MetricsService != nil {
-			app.MetricsService.Close(ctx)
 		}
 		if app.ContainerService != nil {
 			// Every recreation phase already has its own finite timeout, so drain

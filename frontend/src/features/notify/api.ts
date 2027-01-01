@@ -11,7 +11,19 @@ export interface WebhookConfig {
   allow_private: boolean
 }
 
+export interface HostAlertRules {
+  cpu_enabled: boolean
+  cpu_threshold: number
+  memory_enabled: boolean
+  memory_threshold: number
+  disk_enabled: boolean
+  disk_threshold: number
+  sustain_minutes: number
+  node_offline: boolean
+}
+
 export interface NotifySettings {
+  host_rules?: HostAlertRules
   webhook?: WebhookConfig
   enabled: boolean
   token?: string

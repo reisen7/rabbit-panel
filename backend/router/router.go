@@ -37,13 +37,15 @@ func (r *Router) Register() {
 	if app.Mode == "master" {
 		engine.Use(node.Proxy(app))
 	}
-	auth.RegisterPublic(engine, app)
+	if app.Mode != "worker" {
+		auth.RegisterPublic(engine, app)
+	}
 	system.RegisterPublic(engine, app)
 
-	userAuth := middleware.AuthMiddleware(app.JWTSecret, "/api/auth/login", "/api/health")
+	userAuth := middleware.AuthMiddleware(app.JWTSecret)
 	resourceAuth := userAuth
 	if app.Mode == "worker" {
-		resourceAuth = middleware.AuthOrNodeMiddleware(app.JWTSecret, app.NodeSecret, "/api/auth/login", "/api/health")
+		resourceAuth = middleware.AuthOrNodeMiddleware(app.JWTSecret, app.NodeSecret)
 	}
 
 	// 两个资源组平级，避免重复鉴权消耗同一个节点请求的单次 nonce。
@@ -63,7 +65,9 @@ func (r *Router) Register() {
 	// 面板设置和凭证在所有部署模式下都只允许用户访问。
 	apiAuth := engine.Group("/api", userAuth, audit.Recorder(app))
 	docker.RegisterDaemon(apiAuth, app)
-	auth.RegisterAccount(apiAuth, app)
+	if app.Mode != "worker" {
+		auth.RegisterAccount(apiAuth, app)
+	}
 	audit.Register(apiAuth, app)
 	ssh.Register(apiAuth, app)
 	image.RegisterFavorites(apiAuth, app)

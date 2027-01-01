@@ -22,6 +22,7 @@ import {
   Network,
   Search,
   Settings,
+  ShieldCheck,
   Sun,
   User,
 } from 'lucide-vue-next'
@@ -41,6 +42,7 @@ import { useConfirm } from '@/composables/useConfirm'
 import { useUpdateStore } from '@/features/update/store'
 import SystemMonitor from '@/features/dashboard/components/SystemMonitor.vue'
 import ChangePasswordDialog from '@/features/auth/components/ChangePasswordDialog.vue'
+import TwoFactorDialog from '@/features/auth/components/TwoFactorDialog.vue'
 import SettingsDialog from '@/layouts/components/SettingsDialog.vue'
 import CommandPalette from '@/layouts/components/CommandPalette.vue'
 import { isCommandPaletteShortcut, type CommandItem } from '@/layouts/components/commandPalette'
@@ -101,6 +103,7 @@ const isMobile = computed(() => windowWidth.value < 768)
 const isCollapse = ref(false)
 const drawerVisible = ref(false)
 const showPasswordDialog = ref(false)
+const showTwoFactorDialog = ref(false)
 const showSettingsDialog = ref(false)
 const showAuditDialog = ref(false)
 const showCommandPalette = ref(false)
@@ -286,6 +289,13 @@ const commandItems = computed<CommandItem[]>(() => {
       subtitle: language.value === 'zh-CN' ? 'English' : '简体中文',
       keywords: ['language', 'locale', 'i18n'],
       run: () => setLanguage(language.value === 'zh-CN' ? 'en-US' : 'zh-CN'),
+    },
+    {
+      id: 'action:portMap',
+      group: 'actions',
+      title: t('commandPalette.actions.portMap'),
+      keywords: ['port', 'ports', 'mapping', 'port map'],
+      run: () => { void router.push('/containers?ports=1') },
     },
     {
       id: 'action:audit',
@@ -527,6 +537,10 @@ onUnmounted(() => {
                 <KeyRound />
                 {{ t('header.changePassword') }}
               </Button>
+              <Button variant="ghost" size="sm" class="justify-start" @click="drawerVisible = false; showTwoFactorDialog = true">
+                <ShieldCheck />
+                {{ t('auth.totp.title') }}
+              </Button>
               <Button
                 variant="ghost"
                 size="sm"
@@ -683,6 +697,10 @@ onUnmounted(() => {
                   <KeyRound />
                   {{ t('header.changePassword') }}
                 </DropdownMenuItem>
+                <DropdownMenuItem @click="showTwoFactorDialog = true">
+                  <ShieldCheck />
+                  {{ t('auth.totp.title') }}
+                </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem class="text-destructive focus:text-destructive" @click="handleLogout">
                   <LogOut />
@@ -702,6 +720,7 @@ onUnmounted(() => {
 
   <CommandPalette v-model:open="showCommandPalette" :items="commandItems" />
   <ChangePasswordDialog v-model="showPasswordDialog" />
+  <TwoFactorDialog v-model="showTwoFactorDialog" />
   <SettingsDialog v-model="showSettingsDialog" />
   <AuditLogDialog v-model="showAuditDialog" />
   <UpdateDialog v-model="updateStore.dialogOpen" />

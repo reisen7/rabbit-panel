@@ -2,7 +2,7 @@ import { defineStore, getActivePinia } from 'pinia'
 import { ref, computed } from 'vue'
 import { cancelAllConfirms } from '@/composables/useConfirm'
 import { authApi } from './api'
-import type { LoginRequest } from './types'
+import type { LoginRequest, UserInfo } from './types'
 import { useUpdateStore } from '@/features/update/store'
 
 type LogoutResult = { ok: true } | { ok: false; error: unknown }
@@ -28,14 +28,27 @@ export const useAuthStore = defineStore('auth', () => {
 
   // Actions
 
-  async function login(credentials: LoginRequest): Promise<void> {
+  async function login(credentials: LoginRequest) {
     const response = await authApi.login(credentials)
+    if (response.totp_required && response.challenge_token) {
+      return { totpRequired: true as const, challengeToken: response.challenge_token, username: response.username }
+    }
+    acceptSession(response)
+    return { totpRequired: false as const }
+  }
 
+  async function verifyTotpLogin(challengeToken: string, code: string) {
+    const response = await authApi.verifyTotpLogin({ challenge_token: challengeToken, code })
+    acceptSession(response)
+    return response
+  }
+
+  function acceptSession(response: UserInfo) {
     // 后端已通过 Set-Cookie 写入 httpOnly 会话，这里只记录状态
     authenticated.value = true
     authChecked.value = true
     username.value = response.username
-    needChangePassword.value = response.need_change_password
+    needChangePassword.value = response.need_change_password ?? false
   }
 
   /**
@@ -98,10 +111,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function checkAuth(): Promise<boolean> {
     try {
       const userInfo = await authApi.getCurrentUser()
-      username.value = userInfo.username
-      needChangePassword.value = userInfo.need_change_password ?? false
-      authenticated.value = true
-      authChecked.value = true
+      acceptSession(userInfo)
       return true
     } catch {
       // Session invalid or absent
@@ -121,6 +131,7 @@ export const useAuthStore = defineStore('auth', () => {
     isAuthenticated,
     // Actions
     login,
+    verifyTotpLogin,
     logout,
     clearSession,
     clearAuth: clearSession,

@@ -40,6 +40,25 @@ export interface ContainerOverview {
   nodes: ContainerNodeMetadata[]
 }
 
+export interface PortMapping {
+  node_id: string
+  node_name: string
+  container_id: string
+  container_name: string
+  container_state: string
+  image: string
+  host_ip: string
+  host_port: number
+  container_port: number
+  protocol: string
+  public: boolean
+}
+
+export interface PortMapResponse {
+  ports: PortMapping[]
+  nodes?: ContainerNodeMetadata[]
+}
+
 /** Additive inspect data for exporting a container; mirrors backend/model/container/export.go. */
 export interface ContainerExportDetails {
   devices: Array<{ hostPath: string; containerPath: string; permissions: string }>

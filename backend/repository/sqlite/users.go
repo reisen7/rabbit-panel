@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -16,7 +17,11 @@ import (
 type UserRecord struct {
 	ID                 int
 	Username           string
-	PasswordHash       string
+	PasswordHash       string `json:"-"`
+	TOTPEnabled        bool
+	TOTPSecretEnc      string   `json:"-"`
+	TOTPRecoveryHashes []string `json:"-"`
+	TOTPLastStep       int64    `json:"-"`
 	NeedChangePassword bool
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
@@ -48,22 +53,30 @@ func (r *Store) CreateUserWithFlags(username, passwordHash string, needChangePas
 	return err
 }
 
-// GetUser 获取用户
-func (r *Store) GetUser(username string) (*UserRecord, error) {
+const selectUser = `SELECT id, username, password_hash, need_change_password, created_at, updated_at,
+	totp_enabled, totp_secret_enc, totp_recovery_hashes, totp_last_step FROM users`
+
+func scanUser(row interface{ Scan(...any) error }) (*UserRecord, error) {
 	var user UserRecord
-	var needChangePassword int
-	err := r.db.QueryRow(
-		"SELECT id, username, password_hash, need_change_password, created_at, updated_at FROM users WHERE username = ?",
-		username,
-	).Scan(&user.ID, &user.Username, &user.PasswordHash, &needChangePassword, &user.CreatedAt, &user.UpdatedAt)
+	var hashes string
+	err := row.Scan(&user.ID, &user.Username, &user.PasswordHash, &user.NeedChangePassword,
+		&user.CreatedAt, &user.UpdatedAt, &user.TOTPEnabled, &user.TOTPSecretEnc, &hashes, &user.TOTPLastStep)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	user.NeedChangePassword = needChangePassword == 1
+	if hashes != "" {
+		if err := json.Unmarshal([]byte(hashes), &user.TOTPRecoveryHashes); err != nil {
+			return nil, fmt.Errorf("读取恢复码哈希失败: %w", err)
+		}
+	}
 	return &user, nil
+}
+
+func (r *Store) GetUser(username string) (*UserRecord, error) {
+	return scanUser(r.db.QueryRow(selectUser+" WHERE username = ?", username))
 }
 
 // UpdatePassword 更新密码
@@ -197,27 +210,12 @@ func (r *Store) ChangePassword(username, oldPassword, newPassword string) error 
 	return r.UpdatePassword(username, string(newHash))
 }
 
-// GetUserByID 根据ID获取用户
 func (r *Store) GetUserByID(id int) (*UserRecord, error) {
-	var user UserRecord
-	var needChangePassword int
-	err := r.db.QueryRow(
-		"SELECT id, username, password_hash, need_change_password, created_at, updated_at FROM users WHERE id = ?",
-		id,
-	).Scan(&user.ID, &user.Username, &user.PasswordHash, &needChangePassword, &user.CreatedAt, &user.UpdatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	user.NeedChangePassword = needChangePassword == 1
-	return &user, nil
+	return scanUser(r.db.QueryRow(selectUser+" WHERE id = ?", id))
 }
 
-// GetAllUsers 获取所有用户
 func (r *Store) GetAllUsers() ([]*UserRecord, error) {
-	rows, err := r.db.Query("SELECT id, username, password_hash, need_change_password, created_at, updated_at FROM users")
+	rows, err := r.db.Query(selectUser)
 	if err != nil {
 		return nil, err
 	}
@@ -225,16 +223,96 @@ func (r *Store) GetAllUsers() ([]*UserRecord, error) {
 
 	var users []*UserRecord
 	for rows.Next() {
-		var user UserRecord
-		var needChangePassword int
-		if err := rows.Scan(&user.ID, &user.Username, &user.PasswordHash, &needChangePassword, &user.CreatedAt, &user.UpdatedAt); err != nil {
+		user, err := scanUser(rows)
+		if err != nil {
 			return nil, err
 		}
-		user.NeedChangePassword = needChangePassword == 1
-		users = append(users, &user)
+		users = append(users, user)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	return users, rows.Err()
+}
+
+func (r *Store) SaveTOTPConfig(userID int, secretEnc string, hashes []string, step int64) error {
+	raw, err := json.Marshal(hashes)
+	if err != nil {
+		return err
 	}
-	return users, nil
+	return requireTOTPUpdate(r.db.Exec(`UPDATE users SET totp_enabled = 1, totp_secret_enc = ?,
+		totp_recovery_hashes = ?, totp_last_step = ? WHERE id = ? AND totp_enabled = 0`,
+		secretEnc, string(raw), step, userID))
+}
+
+func (r *Store) DisableTOTP(userID int) error {
+	return requireTOTPUpdate(r.db.Exec(`UPDATE users SET totp_enabled = 0, totp_secret_enc = '',
+		totp_recovery_hashes = '', totp_last_step = 0 WHERE id = ? AND totp_enabled = 1`, userID))
+}
+
+func (r *Store) ReplaceRecoveryCodeHashes(userID int, hashes []string) error {
+	raw, err := json.Marshal(hashes)
+	if err != nil {
+		return err
+	}
+	return requireTOTPUpdate(r.db.Exec(`UPDATE users SET totp_recovery_hashes = ?
+		WHERE id = ? AND totp_enabled = 1`, string(raw), userID))
+}
+
+func requireTOTPUpdate(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n != 1 {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
+func (r *Store) ConsumeTOTPStep(userID int, step int64) (bool, error) {
+	result, err := r.db.Exec(`UPDATE users SET totp_last_step = ?
+		WHERE id = ? AND totp_enabled = 1 AND totp_last_step < ?`, step, userID, step)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+func (r *Store) ConsumeRecoveryCode(userID int, normalizedCode string) (bool, int, error) {
+	// Don't hold the only SQLite connection during bcrypt. CAS also protects
+	// against concurrent regeneration, disable, and writers in another process.
+	r.recoveryMutex.Lock()
+	defer r.recoveryMutex.Unlock()
+	var raw string
+	err := r.db.QueryRow("SELECT totp_recovery_hashes FROM users WHERE id = ? AND totp_enabled = 1", userID).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return false, 0, nil
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	var hashes []string
+	if err := json.Unmarshal([]byte(raw), &hashes); err != nil {
+		return false, 0, err
+	}
+	for i, hash := range hashes {
+		if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(normalizedCode)); err != nil {
+			if err != bcrypt.ErrMismatchedHashAndPassword {
+				return false, 0, err
+			}
+			continue
+		}
+		hashes = append(hashes[:i], hashes[i+1:]...)
+		next, err := json.Marshal(hashes)
+		if err != nil {
+			return false, 0, err
+		}
+		result, err := r.db.Exec(`UPDATE users SET totp_recovery_hashes = ?
+			WHERE id = ? AND totp_enabled = 1 AND totp_recovery_hashes = ?`, string(next), userID, raw)
+		if err != nil {
+			return false, 0, err
+		}
+		n, err := result.RowsAffected()
+		return n == 1, len(hashes), err
+	}
+	return false, len(hashes), nil
 }

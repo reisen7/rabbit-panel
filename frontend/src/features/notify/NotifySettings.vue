@@ -16,6 +16,7 @@ import {
   Plus,
   RefreshCw,
   Send,
+  Server,
   X,
 } from 'lucide-vue-next'
 import { isAxiosError } from 'axios'
@@ -30,6 +31,7 @@ import {
   saveNotifySettings,
   testNotify,
   testWebhook,
+  type HostAlertRules,
   type WebhookConfig,
   type NotifySettings,
 } from './api'
@@ -60,7 +62,14 @@ const showGuide = ref(false)
 const showToken = ref(false)
 const customContainerInput = ref('')
 const containerNames = ref<string[]>([])
-type NotifyForm = NotifySettings & { webhook: WebhookConfig }
+
+const hostMetrics = [
+  { enabled: 'cpu_enabled', threshold: 'cpu_threshold', label: 'notify.hostCpu' },
+  { enabled: 'memory_enabled', threshold: 'memory_threshold', label: 'notify.hostMemory' },
+  { enabled: 'disk_enabled', threshold: 'disk_threshold', label: 'notify.hostDisk' },
+] as const
+
+type NotifyForm = NotifySettings & { webhook: WebhookConfig; host_rules: HostAlertRules }
 const saved = ref<NotifyForm>(emptySettings())
 const form = ref<NotifyForm>(emptySettings())
 
@@ -76,9 +85,23 @@ const containerOptions = computed(() => {
   return names
 })
 
+function defaultHostRules(): HostAlertRules {
+  return {
+    cpu_enabled: false,
+    cpu_threshold: 90,
+    memory_enabled: false,
+    memory_threshold: 90,
+    disk_enabled: false,
+    disk_threshold: 85,
+    sustain_minutes: 2,
+    node_offline: false,
+  }
+}
+
 function emptySettings(): NotifyForm {
   return {
     webhook: emptyWebhook(),
+    host_rules: defaultHostRules(),
     enabled: false,
     token: '',
     token_mask: '',
@@ -121,8 +144,21 @@ async function loadContainers() {
 }
 
 function applySettings(data: NotifySettings) {
-  saved.value = { ...emptySettings(), ...data, webhook: { ...emptyWebhook(), ...data.webhook }, token: '', containers: data.containers ?? [] }
-  form.value = { ...saved.value, webhook: { ...saved.value.webhook }, containers: [...saved.value.containers] }
+  const defaults = emptySettings()
+  saved.value = {
+    ...defaults,
+    ...data,
+    webhook: { ...defaults.webhook, ...data.webhook },
+    host_rules: { ...defaults.host_rules, ...data.host_rules },
+    token: '',
+    containers: data.containers ?? [],
+  }
+  form.value = {
+    ...saved.value,
+    webhook: { ...saved.value.webhook },
+    host_rules: { ...saved.value.host_rules },
+    containers: [...saved.value.containers],
+  }
 }
 
 async function loadSettings() {
@@ -150,10 +186,25 @@ function notifyFallbackError(error: unknown, fallback: string) {
   toast.error(errorText(error, fallback))
 }
 
+function validateHostRules(rules: HostAlertRules) {
+  for (const metric of hostMetrics) {
+    const threshold = rules[metric.threshold]
+    if (!Number.isFinite(threshold) || threshold < 1 || threshold > 100) {
+      return t('notify.invalidHostThreshold', { metric: t(metric.label) })
+    }
+  }
+  const minutes = rules.sustain_minutes
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) {
+    return t('notify.invalidHostSustain')
+  }
+}
+
 async function handleSave() {
   if (loading.value || loadFailed.value || saving.value) return
   const invalid = validateWebhook(form.value.webhook)
   if (invalid) return toast.error(t(invalid))
+  const hostError = validateHostRules(form.value.host_rules)
+  if (hostError) return toast.error(hostError)
   saving.value = true
   try {
     const { data } = await saveNotifySettings({ ...form.value, containers: form.value.containers || [] })
@@ -408,6 +459,53 @@ onMounted(() => {
                       <Checkbox v-model="form.recovery" />
                       <span class="text-sm">{{ t('notify.ruleRecovery') }}</span>
                     </label>
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card class="gap-3 py-4 shadow-none">
+                <CardHeader>
+                  <div class="flex items-center gap-3">
+                    <div class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted">
+                      <Server class="size-4 text-muted-foreground" />
+                    </div>
+                    <CardTitle class="text-sm">{{ t('notify.hostAlerts') }}</CardTitle>
+                  </div>
+                </CardHeader>
+                <CardContent class="space-y-4">
+                  <div class="grid gap-2 sm:grid-cols-3">
+                    <div v-for="metric in hostMetrics" :key="metric.enabled"
+                      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 sm:flex-col sm:items-start">
+                      <div class="flex items-center gap-2">
+                        <Switch :id="metric.enabled" v-model="form.host_rules[metric.enabled]" />
+                        <Label :for="metric.enabled">{{ t(metric.label) }}</Label>
+                      </div>
+                      <div class="flex items-center gap-2 text-sm text-muted-foreground">
+                        <Input :id="metric.threshold" v-model.number="form.host_rules[metric.threshold]"
+                          type="number" min="1" max="100" step="any" :disabled="!form.host_rules[metric.enabled]"
+                          :aria-label="t('notify.hostThreshold', { metric: t(metric.label) })"
+                          class="h-8 w-24 text-foreground tabular-nums" />
+                        %
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="min-w-0 space-y-1 sm:flex-1">
+                      <Label for="sustain_minutes">{{ t('notify.hostSustain') }}</Label>
+                      <p class="text-xs text-muted-foreground">{{ t('notify.hostSustainTip') }}</p>
+                    </div>
+                    <div class="flex items-center gap-2">
+                      <Input id="sustain_minutes" v-model.number="form.host_rules.sustain_minutes"
+                        type="number" min="1" max="60" step="1" class="h-8 w-20 tabular-nums" />
+                      <span class="text-xs text-muted-foreground">{{ t('notify.hostSustainRange') }}</span>
+                    </div>
+                  </div>
+                  <div class="flex items-center justify-between gap-3 border-t pt-3">
+                    <div class="space-y-1">
+                      <Label for="node_offline">{{ t('notify.workerOffline') }}</Label>
+                      <p class="text-xs text-muted-foreground">{{ t('notify.workerOfflineTip') }}</p>
+                    </div>
+                    <Switch id="node_offline" v-model="form.host_rules.node_offline" />
                   </div>
                 </CardContent>
               </Card>

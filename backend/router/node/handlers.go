@@ -62,6 +62,9 @@ func (r *handlers) handleNodeDelete(c *gin.Context) {
 		return
 	}
 	r.app.NodeService.RemoveNode(id)
+	if r.app.Mode != model.ModeWorker && r.app.NotifyService != nil {
+		r.app.NotifyService.ForgetNode(id)
+	}
 	c.JSON(http.StatusOK, gin.H{"message": "已删除"})
 }
 
@@ -113,6 +116,17 @@ func (r *handlers) handleNodeHeartbeat(c *gin.Context) {
 	if !r.app.NodeService.UpdateHeartbeatWithHealth(reqBody) {
 		respond.Error(c, http.StatusNotFound, "节点未注册，请重新注册")
 		return
+	}
+	if r.app.Mode != model.ModeWorker && r.app.NotifyService != nil {
+		r.app.NodeService.ObserveWorker(reqBody.NodeID, func(worker model.NodeInfo) {
+			r.app.NotifyService.HandleNodeStatusAsync(worker.ID, worker.Name, true, worker.LastSeen)
+			if worker.IsDockerHealthy() {
+				r.app.NotifyService.HandleHostMetricsAsync(notify.HostMetricSnapshot{
+					NodeID: worker.ID, NodeName: worker.Name, Timestamp: worker.LastSeen,
+					CPU: worker.CPU, Memory: worker.Memory, Disk: worker.Disk,
+				})
+			}
+		})
 	}
 	respond.OK(c)
 }

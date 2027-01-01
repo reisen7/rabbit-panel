@@ -37,14 +37,73 @@ type ChangePasswordRequest struct {
 
 // LoginResponse 登录响应
 type LoginResponse struct {
-	Username           string `json:"username"`
-	Token              string `json:"token"`
-	NeedChangePassword bool   `json:"need_change_password"`
-	Message            string `json:"message"`
+	Username               string `json:"username"`
+	Token                  string `json:"token,omitempty"`
+	NeedChangePassword     bool   `json:"need_change_password"`
+	TOTPRequired           bool   `json:"totp_required,omitempty"`
+	ChallengeToken         string `json:"challenge_token,omitempty"`
+	RecoveryCodeUsed       *bool  `json:"recovery_code_used,omitempty"`
+	RecoveryCodesRemaining *int   `json:"recovery_codes_remaining,omitempty"`
+	Message                string `json:"message"`
 }
 
 // CurrentUserResponse 当前用户信息响应
 type CurrentUserResponse struct {
 	Username           string `json:"username"`
 	NeedChangePassword bool   `json:"need_change_password"`
+}
+
+// The challenge response deliberately has no session or password-change fields.
+type LoginChallengeResponse struct {
+	Username       string `json:"username"`
+	TOTPRequired   bool   `json:"totp_required"`
+	ChallengeToken string `json:"challenge_token"`
+	Message        string `json:"message"`
+}
+
+type TOTPVerifyLoginRequest struct {
+	ChallengeToken string `json:"challenge_token"`
+	Code           string `json:"code"`
+}
+
+type TOTPVerifyLoginError struct {
+	Error            string `json:"error"`
+	ChallengeExpired bool   `json:"challenge_expired"`
+}
+
+type TOTPStatusResponse struct {
+	Enabled                bool `json:"enabled"`
+	RecoveryCodesRemaining int  `json:"recovery_codes_remaining"`
+}
+
+type TOTPSetupResponse struct {
+	SetupToken string `json:"setup_token"`
+	Secret     string `json:"secret"`
+	OTPAuthURI string `json:"otpauth_uri"`
+	QRCode     string `json:"qr_code"`
+}
+
+type TOTPCredentials struct {
+	Password string `json:"password"`
+	Code     string `json:"code"`
+}
+
+type TOTPEnableRequest struct {
+	TOTPCredentials
+	SetupToken string `json:"setup_token"`
+}
+
+type RecoveryCodesResponse struct {
+	RecoveryCodes          []string `json:"recovery_codes"`
+	RecoveryCodesRemaining int      `json:"recovery_codes_remaining"`
+}
+
+type TOTPEnableResponse struct {
+	Enabled bool `json:"enabled"`
+	RecoveryCodesResponse
+}
+
+type TOTPDisableResponse struct {
+	Enabled bool   `json:"enabled"`
+	Message string `json:"message"`
 }

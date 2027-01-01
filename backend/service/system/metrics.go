@@ -108,6 +108,11 @@ func WithMetricsSampler(sampler func() MetricSample) MetricsOption {
 	}
 }
 
+// WithMetricsOnSample observes each reading independently of history persistence.
+func WithMetricsOnSample(fn func(MetricSample)) MetricsOption {
+	return func(s *MetricsService) { s.onSample = fn }
+}
+
 // WithMetricsNow overrides the clock used for sampling and history windows.
 func WithMetricsNow(now func() time.Time) MetricsOption {
 	return func(s *MetricsService) {
@@ -124,6 +129,7 @@ type MetricsService struct {
 	prune    time.Duration
 	interval time.Duration
 	sampler  func() MetricSample
+	onSample func(MetricSample)
 
 	mu      sync.Mutex
 	started bool
@@ -160,7 +166,9 @@ func NewMetricsService(repo sqlite.ISystemMetricsRepository, opts ...MetricsOpti
 }
 
 func defaultMetricsSampler() MetricSample {
-	var sample MetricSample
+	// A failed read is not a zero-percent recovery. The history table keeps
+	// its previous zero fallback, but observers need to distinguish the two.
+	sample := MetricSample{CPU: -1, Memory: -1, Disk: -1}
 	if cpu, err := tool.GetCPUUsage(); err == nil {
 		sample.CPU = cpu
 	}
@@ -209,18 +217,24 @@ func (s *MetricsService) run(ctx context.Context) {
 }
 
 func (s *MetricsService) collect() {
-	if s.repo == nil {
+	if s.repo == nil && s.onSample == nil {
 		return
 	}
 	sample := s.sampler()
+	if s.onSample != nil {
+		s.onSample(sample)
+	}
+	if s.repo == nil {
+		return
+	}
 	now := s.now()
 	record := sqlite.SystemMetricRecord{
 		SampledAt:   now.Unix(),
-		CPU:         sample.CPU,
-		Memory:      sample.Memory,
+		CPU:         max(0, sample.CPU),
+		Memory:      max(0, sample.Memory),
 		MemoryUsed:  sample.MemoryUsed,
 		MemoryTotal: sample.MemoryTotal,
-		Disk:        sample.Disk,
+		Disk:        max(0, sample.Disk),
 		DiskUsed:    sample.DiskUsed,
 		DiskTotal:   sample.DiskTotal,
 	}

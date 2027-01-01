@@ -23,6 +23,11 @@ type IAuthRepository interface {
 	VerifyPassword(userID int, password string) error
 	ChangePassword(username, oldPassword, newPassword string) error
 	UserExists() (bool, error)
+	SaveTOTPConfig(userID int, secretEnc string, hashes []string, step int64) error
+	DisableTOTP(userID int) error
+	ConsumeTOTPStep(userID int, step int64) (bool, error)
+	ReplaceRecoveryCodeHashes(userID int, hashes []string) error
+	ConsumeRecoveryCode(userID int, normalizedCode string) (bool, int, error)
 
 	// Session operations
 	GetSession(token string) (*SessionRecord, bool)
@@ -38,10 +43,11 @@ type IAuthRepository interface {
 
 // Store SQLite 数据库实现
 type Store struct {
-	db           *sql.DB
-	dataDir      string
-	sessions     map[string]*SessionRecord
-	sessionMutex sync.RWMutex
+	db            *sql.DB
+	dataDir       string
+	sessions      map[string]*SessionRecord
+	sessionMutex  sync.RWMutex
+	recoveryMutex sync.Mutex
 }
 
 // New 创建 SQLite 仓库实例
@@ -105,6 +111,10 @@ func (r *Store) initTables() error {
 		)`)
 	if err != nil {
 		return fmt.Errorf("创建用户表失败: %w", err)
+	}
+
+	if err := r.migrateUserTOTP(); err != nil {
+		return fmt.Errorf("迁移用户两步验证字段失败: %w", err)
 	}
 
 	// Chat history table
@@ -213,4 +223,41 @@ func (r *Store) DB() *sql.DB {
 // 主要供测试释放文件句柄（Windows 上句柄未关时临时目录无法清理）。
 func (r *Store) Close() error {
 	return r.db.Close()
+}
+
+func (r *Store) migrateUserTOTP() error {
+	rows, err := r.db.Query("PRAGMA table_info(users)")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var name string
+		var discard any
+		if err := rows.Scan(&discard, &name, &discard, &discard, &discard, &discard); err != nil {
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// Release the only connection before issuing ALTER TABLE.
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, column := range []struct{ name, definition string }{
+		{"totp_enabled", "INTEGER NOT NULL DEFAULT 0"},
+		{"totp_secret_enc", "TEXT NOT NULL DEFAULT ''"},
+		{"totp_recovery_hashes", "TEXT NOT NULL DEFAULT ''"},
+		{"totp_last_step", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if !existing[column.name] {
+			if _, err := r.db.Exec("ALTER TABLE users ADD COLUMN " + column.name + " " + column.definition); err != nil {
+				return fmt.Errorf("%s: %w", column.name, err)
+			}
+		}
+	}
+	return nil
 }

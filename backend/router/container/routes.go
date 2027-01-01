@@ -14,6 +14,7 @@ type handlers struct {
 func RegisterRead(api *gin.RouterGroup, app *config.App) {
 	r := handlers{app: app}
 	api.GET("/containers", r.handleContainersList)
+	api.GET("/containers/ports", r.handlePortsList)
 	api.GET("/containers/updates", r.handleContainerUpdatesCheck)
 	api.GET("/containers/logs", r.handleContainerLogs)
 	api.GET("/containers/stats", r.handleContainerStats)

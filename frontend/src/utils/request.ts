@@ -78,7 +78,7 @@ request.interceptors.response.use(
     // Silent polling still expires the session. Auth flows handle their own 401s.
     if (status === 401) {
       const path = error.config?.url?.split(/[?#]/, 1)[0] ?? ''
-      if (!/^\/auth\/(?:login|status|logout|captcha)\/*$/.test(path)) handleUnauthorized()
+      if (!/^\/auth\/(?:login|totp\/verify-login|status|logout|captcha)\/*$/.test(path)) handleUnauthorized()
       return Promise.reject(error)
     }
 

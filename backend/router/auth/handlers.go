@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -10,9 +11,22 @@ import (
 	"rabbit-panel/middleware"
 	authmodel "rabbit-panel/model/auth"
 	"rabbit-panel/router/respond"
+	authsvc "rabbit-panel/service/auth"
 )
 
+// Workers share the cluster signing key but must never issue panel sessions.
+func (r *handlers) rejectWorker(c *gin.Context) bool {
+	if r.app == nil || r.app.Mode != "worker" {
+		return false
+	}
+	c.AbortWithStatusJSON(http.StatusForbidden, respond.ErrorBody{Error: "Worker 节点不提供面板登录或账户管理"})
+	return true
+}
+
 func (r *handlers) handleCaptcha(c *gin.Context) {
+	if r.rejectWorker(c) {
+		return
+	}
 	c.Header("Cache-Control", "no-store")
 	captchaID, imgBase64, err := middleware.GetCaptchaManager().Generate()
 	if err != nil {
@@ -26,6 +40,9 @@ func (r *handlers) handleCaptcha(c *gin.Context) {
 }
 
 func (r *handlers) handleLogin(c *gin.Context) {
+	if r.rejectWorker(c) {
+		return
+	}
 	var reqBody authmodel.LoginRequest
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
 		respond.Error(c, http.StatusBadRequest, "请求参数错误")
@@ -68,22 +85,47 @@ func (r *handlers) handleLogin(c *gin.Context) {
 		return
 	}
 
-	token, err := middleware.GenerateToken(user.Username, user.NeedChangePassword, r.app.JWTSecret)
-	if err != nil {
-		respond.Error(c, http.StatusInternalServerError, "创建登录会话失败")
+	if r.app.TOTPService != nil {
+		challenge, err := r.app.TOTPService.BeginLogin(user)
+		if err != nil {
+			respondTOTPError(c, err)
+			return
+		}
+		if challenge != "" {
+			client.failures = 0
+			c.Header("Cache-Control", "no-store")
+			c.JSON(http.StatusOK, authmodel.LoginChallengeResponse{
+				Username: user.Username, TOTPRequired: true, ChallengeToken: challenge, Message: "请输入两步验证码",
+			})
+			return
+		}
+	} else if user.TOTPEnabled {
+		respond.Error(c, http.StatusServiceUnavailable, "两步验证服务暂不可用")
 		return
 	}
-	client.failures = 0
+
+	if r.issueSession(c, authmodel.LoginResponse{Username: user.Username, NeedChangePassword: user.NeedChangePassword}) {
+		client.failures = 0
+	}
+}
+
+func (r *handlers) issueSession(c *gin.Context, response authmodel.LoginResponse) bool {
+	token, err := middleware.GenerateToken(response.Username, response.NeedChangePassword, r.app.JWTSecret)
+	if err != nil {
+		respond.Error(c, http.StatusInternalServerError, "创建登录会话失败")
+		return false
+	}
 	r.setAuthCookie(c, token, 86400)
-	c.JSON(http.StatusOK, authmodel.LoginResponse{
-		Username:           user.Username,
-		Token:              token,
-		NeedChangePassword: user.NeedChangePassword,
-		Message:            "登录成功",
-	})
+	response.Token = token
+	response.Message = "登录成功"
+	c.JSON(http.StatusOK, response)
+	return true
 }
 
 func (r *handlers) handleChangePassword(c *gin.Context) {
+	if r.rejectWorker(c) {
+		return
+	}
 	var reqBody struct {
 		OldPassword string `json:"old_password"`
 		NewPassword string `json:"new_password"`
@@ -100,7 +142,11 @@ func (r *handlers) handleChangePassword(c *gin.Context) {
 		return
 	}
 
-	err := r.app.SQLiteRepo.ChangePassword(usernameStr, reqBody.OldPassword, reqBody.NewPassword)
+	changePassword := r.app.SQLiteRepo.ChangePassword
+	if r.app.TOTPService != nil {
+		changePassword = r.app.TOTPService.ChangePassword
+	}
+	err := changePassword(usernameStr, reqBody.OldPassword, reqBody.NewPassword)
 	if err != nil {
 		respond.Error(c, http.StatusBadRequest, err.Error())
 		return
@@ -125,15 +171,138 @@ func (r *handlers) setAuthCookie(c *gin.Context, value string, maxAge int) {
 }
 
 func (r *handlers) handleLogout(c *gin.Context) {
+	if r.rejectWorker(c) {
+		return
+	}
 	r.setAuthCookie(c, "", -1)
 	c.JSON(http.StatusOK, gin.H{"message": "登出成功"})
 }
 
 func (r *handlers) handleGetCurrentUser(c *gin.Context) {
+	if r.rejectWorker(c) {
+		return
+	}
 	username, _ := c.Get("username")
 	needChangePassword, _ := c.Get("need_change_password")
 	c.JSON(http.StatusOK, gin.H{
 		"username":             username,
 		"need_change_password": needChangePassword == true,
 	})
+}
+
+func respondTOTPError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, authsvc.ErrAlreadyEnabled), errors.Is(err, authsvc.ErrNotEnabled):
+		respond.Error(c, http.StatusConflict, err.Error())
+	case errors.Is(err, authsvc.ErrInvalidCredentials):
+		respond.Error(c, http.StatusBadRequest, err.Error())
+	case errors.Is(err, authsvc.ErrStoreFull):
+		respond.Error(c, http.StatusTooManyRequests, err.Error())
+	default:
+		respond.Error(c, http.StatusInternalServerError, "两步验证服务暂不可用")
+	}
+}
+
+func (r *handlers) handleVerifyLogin(c *gin.Context) {
+	if r.rejectWorker(c) {
+		return
+	}
+	var req authmodel.TOTPVerifyLoginRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusUnauthorized, authmodel.TOTPVerifyLoginError{Error: authsvc.ErrInvalidChallenge.Error(), ChallengeExpired: true})
+		return
+	}
+	result, err := r.app.TOTPService.VerifyLogin(req.ChallengeToken, req.Code)
+	if errors.Is(err, authsvc.ErrInvalidChallenge) {
+		c.JSON(http.StatusUnauthorized, authmodel.TOTPVerifyLoginError{Error: err.Error(), ChallengeExpired: result.ChallengeExpired})
+		return
+	}
+	if err != nil {
+		respondTOTPError(c, err)
+		return
+	}
+	r.issueSession(c, authmodel.LoginResponse{
+		Username: result.Username, NeedChangePassword: result.NeedChangePassword,
+		RecoveryCodeUsed: &result.RecoveryCodeUsed, RecoveryCodesRemaining: &result.RecoveryCodesRemaining,
+	})
+}
+
+func (r *handlers) handleTOTPStatus(c *gin.Context) {
+	if r.rejectWorker(c) {
+		return
+	}
+	user, err := r.app.SQLiteRepo.GetUser(c.GetString("username"))
+	if err != nil {
+		respondTOTPError(c, err)
+		return
+	}
+	if user == nil {
+		respond.Error(c, http.StatusUnauthorized, "未授权")
+		return
+	}
+	c.JSON(http.StatusOK, authmodel.TOTPStatusResponse{Enabled: user.TOTPEnabled, RecoveryCodesRemaining: len(user.TOTPRecoveryHashes)})
+}
+
+func (r *handlers) handleTOTPSetup(c *gin.Context) {
+	if r.rejectWorker(c) {
+		return
+	}
+	setup, err := r.app.TOTPService.Setup(c.GetString("username"))
+	if err != nil {
+		respondTOTPError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, setup)
+}
+
+func (r *handlers) handleTOTPEnable(c *gin.Context) {
+	if r.rejectWorker(c) {
+		return
+	}
+	var req authmodel.TOTPEnableRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
+		return
+	}
+	codes, err := r.app.TOTPService.Enable(c.GetString("username"), req)
+	if err != nil {
+		respondTOTPError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, authmodel.TOTPEnableResponse{Enabled: true, RecoveryCodesResponse: authmodel.RecoveryCodesResponse{
+		RecoveryCodes: codes, RecoveryCodesRemaining: len(codes),
+	}})
+}
+
+func (r *handlers) handleTOTPDisable(c *gin.Context) {
+	if r.rejectWorker(c) {
+		return
+	}
+	var req authmodel.TOTPCredentials
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
+		return
+	}
+	if err := r.app.TOTPService.Disable(c.GetString("username"), req); err != nil {
+		respondTOTPError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, authmodel.TOTPDisableResponse{Enabled: false, Message: "已关闭两步验证"})
+}
+
+func (r *handlers) handleRecoveryCodes(c *gin.Context) {
+	if r.rejectWorker(c) {
+		return
+	}
+	var req authmodel.TOTPCredentials
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respond.Error(c, http.StatusBadRequest, "请求参数错误")
+		return
+	}
+	codes, err := r.app.TOTPService.RegenerateRecoveryCodes(c.GetString("username"), req)
+	if err != nil {
+		respondTOTPError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, authmodel.RecoveryCodesResponse{RecoveryCodes: codes, RecoveryCodesRemaining: len(codes)})
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,20 +24,54 @@ const showdocPushHost = "https://push.showdoc.com.cn/server/api/push/"
 
 var showdocTokenPattern = regexp.MustCompile(`^[A-Za-z0-9]{8,128}$`)
 
+type HostAlertRules struct {
+	CPUEnabled      bool    `json:"cpu_enabled"`
+	CPUThreshold    float64 `json:"cpu_threshold"`
+	MemoryEnabled   bool    `json:"memory_enabled"`
+	MemoryThreshold float64 `json:"memory_threshold"`
+	DiskEnabled     bool    `json:"disk_enabled"`
+	DiskThreshold   float64 `json:"disk_threshold"`
+	SustainMinutes  int     `json:"sustain_minutes"`
+	NodeOffline     bool    `json:"node_offline"`
+}
+
+func defaultHostAlertRules() *HostAlertRules {
+	return &HostAlertRules{CPUThreshold: 90, MemoryThreshold: 90, DiskThreshold: 85, SustainMinutes: 2}
+}
+
+func validThreshold(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 1 && value <= 100
+}
+
+func (rules HostAlertRules) validate() error {
+	switch {
+	case !validThreshold(rules.CPUThreshold):
+		return errors.New("CPU 告警阈值必须在 1% 到 100% 之间")
+	case !validThreshold(rules.MemoryThreshold):
+		return errors.New("内存告警阈值必须在 1% 到 100% 之间")
+	case !validThreshold(rules.DiskThreshold):
+		return errors.New("磁盘告警阈值必须在 1% 到 100% 之间")
+	case rules.SustainMinutes < 1 || rules.SustainMinutes > 60:
+		return errors.New("告警持续时间必须在 1 到 60 分钟之间")
+	}
+	return nil
+}
+
 // NotifyConfig stores channel settings and the shared alert rules. Enabled controls Showdoc.
 type NotifyConfig struct {
-	Webhook         *WebhookConfig `json:"webhook,omitempty"`
-	Enabled         bool           `json:"enabled"`
-	Token           string         `json:"token,omitempty"`
-	TokenMask       string         `json:"token_mask"`
-	HasToken        bool           `json:"has_token"`
-	AllContainers   bool           `json:"all_containers"`
-	Containers      []string       `json:"containers"`
-	ExitNonZero     bool           `json:"exit_nonzero"`
-	Unhealthy       bool           `json:"unhealthy"`
-	RestartStorm    bool           `json:"restart_storm"`
-	Recovery        bool           `json:"recovery"`
-	CooldownMinutes int            `json:"cooldown_minutes"`
+	HostRules       *HostAlertRules `json:"host_rules,omitempty"`
+	Webhook         *WebhookConfig  `json:"webhook,omitempty"`
+	Enabled         bool            `json:"enabled"`
+	Token           string          `json:"token,omitempty"`
+	TokenMask       string          `json:"token_mask"`
+	HasToken        bool            `json:"has_token"`
+	AllContainers   bool            `json:"all_containers"`
+	Containers      []string        `json:"containers"`
+	ExitNonZero     bool            `json:"exit_nonzero"`
+	Unhealthy       bool            `json:"unhealthy"`
+	RestartStorm    bool            `json:"restart_storm"`
+	Recovery        bool            `json:"recovery"`
+	CooldownMinutes int             `json:"cooldown_minutes"`
 }
 
 // Service stores notification settings, evaluates events, and delivers alerts.
@@ -57,15 +92,19 @@ type Service struct {
 	eventQueueClosed bool
 	deliveryPolicy   deliveryPolicy
 
-	stateMu          sync.Mutex
-	cooldowns        map[string]time.Time
-	dieHistory       map[string][]time.Time
-	lastDieAt        map[string]time.Time
-	recentOOM        map[string]time.Time
-	expectedStops    map[string]time.Time
-	activeAbnormal   map[string]map[string]bool
-	recoveryMinQuiet time.Duration
-	nowFunc          func() time.Time
+	stateMu            sync.Mutex
+	hostBreachSince    map[string]time.Time
+	hostActiveAbnormal map[string]bool
+	nodeKnown          map[string]bool
+	nodeOfflineAlerted map[string]bool
+	cooldowns          map[string]time.Time
+	dieHistory         map[string][]time.Time
+	lastDieAt          map[string]time.Time
+	recentOOM          map[string]time.Time
+	expectedStops      map[string]time.Time
+	activeAbnormal     map[string]map[string]bool
+	recoveryMinQuiet   time.Duration
+	nowFunc            func() time.Time
 }
 
 // New 从 data/notify.json 读取绑定。文件不存在时使用默认规则。
@@ -119,6 +158,7 @@ func (s *Service) ClearHistory() error {
 
 func defaultNotifyConfig() NotifyConfig {
 	return NotifyConfig{
+		HostRules:       defaultHostAlertRules(),
 		AllContainers:   true,
 		ExitNonZero:     true,
 		Unhealthy:       true,
@@ -143,6 +183,13 @@ func (s *Service) Save(input NotifyConfig) (NotifyConfig, error) {
 	defer s.mu.Unlock()
 
 	next := s.config
+	if input.HostRules != nil {
+		rules := *input.HostRules
+		if err := rules.validate(); err != nil {
+			return NotifyConfig{}, err
+		}
+		next.HostRules = &rules
+	}
 	if input.Webhook != nil {
 		webhook, err := normalizeWebhook(*input.Webhook, next.webhook())
 		if err != nil {
@@ -178,6 +225,7 @@ func (s *Service) Save(input NotifyConfig) (NotifyConfig, error) {
 	if err := s.persistLocked(next); err != nil {
 		return NotifyConfig{}, err
 	}
+	s.resetChangedHostRules(s.config, next)
 	s.config = next
 	return publicNotifyConfig(next), nil
 }
@@ -312,6 +360,7 @@ func (s *Service) load() error {
 	if cfg.CooldownMinutes <= 0 {
 		cfg.CooldownMinutes = 10
 	}
+	cfg.HostRules = cfg.hostRulesWithDefaults()
 	s.config = cfg
 	return nil
 }
@@ -334,7 +383,29 @@ func (cfg NotifyConfig) webhook() WebhookConfig {
 	return WebhookConfig{}
 }
 
+func (cfg NotifyConfig) hostRulesWithDefaults() *HostAlertRules {
+	defaults := defaultHostAlertRules()
+	if cfg.HostRules == nil {
+		return defaults
+	}
+	rules := *cfg.HostRules
+	if !validThreshold(rules.CPUThreshold) {
+		rules.CPUThreshold = defaults.CPUThreshold
+	}
+	if !validThreshold(rules.MemoryThreshold) {
+		rules.MemoryThreshold = defaults.MemoryThreshold
+	}
+	if !validThreshold(rules.DiskThreshold) {
+		rules.DiskThreshold = defaults.DiskThreshold
+	}
+	if rules.SustainMinutes < 1 || rules.SustainMinutes > 60 {
+		rules.SustainMinutes = defaults.SustainMinutes
+	}
+	return &rules
+}
+
 func publicNotifyConfig(cfg NotifyConfig) NotifyConfig {
+	cfg.HostRules = cfg.hostRulesWithDefaults()
 	webhook := cfg.webhook().withDefaults()
 	if len(webhook.Headers) != 0 {
 		webhook.Headers = make(map[string]string, len(webhook.Headers))

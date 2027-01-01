@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, reactive } from 'vue'
+import { computed, ref, reactive } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Box, Eye, EyeOff, Loader2, Lock } from 'lucide-vue-next'
 import { useAuthStore } from './store'
+import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { authApi } from './api'
 import type { AxiosError } from 'axios'
@@ -23,12 +24,19 @@ const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
 const toast = useToast()
+const { t } = useI18n()
 
 const loading = ref(false)
 const showPassword = ref(false)
 const captchaRequired = ref(false)
 const captchaLoading = ref(false)
 const challenge = ref<CaptchaResponse | null>(null)
+const totpChallengeToken = ref('')
+const code = ref('')
+const recoveryMode = ref(false)
+const validCode = computed(() => recoveryMode.value
+  ? /^[a-z0-9]{4}-?[a-z0-9]{4}$/i.test(code.value.trim())
+  : /^\d{6}$/.test(code.value))
 
 const form = reactive({
   password: '',
@@ -68,6 +76,55 @@ async function loadCaptcha() {
   }
 }
 
+function finishLogin() {
+  toast.success(t('auth.loginSuccess'))
+  const redirect = route.query.redirect
+  router.push(typeof redirect === 'string' && /^\/(?![\\/])/.test(redirect) ? redirect : '/')
+}
+
+function resetChallenge() {
+  totpChallengeToken.value = ''
+  code.value = ''
+  recoveryMode.value = false
+}
+
+function showRateLimit(response: NonNullable<AxiosError<LoginFailure>['response']>) {
+  const seconds = Math.ceil(response.data?.retry_after_seconds ?? Number(response.headers?.['retry-after']))
+  if (totpChallengeToken.value) {
+    toast.error(seconds > 0 ? t('auth.totp.retryAfter', { seconds }) : t('auth.totp.rateLimit'))
+    return
+  }
+  toast.error(seconds > 0
+    ? `请求过于频繁，请在 ${seconds} 秒后重试`
+    : (response.data?.error || '请求过于频繁，请稍后再试'))
+}
+
+async function handleVerify() {
+  if (loading.value || !totpChallengeToken.value || !validCode.value) return
+  loading.value = true
+  try {
+    const result = await authStore.verifyTotpLogin(totpChallengeToken.value, code.value.trim())
+    resetChallenge()
+    if (result.recovery_code_used) {
+      toast.warning(t('auth.totp.recoveryUsed', { count: result.recovery_codes_remaining ?? 0 }))
+    }
+    finishLogin()
+  } catch (e: unknown) {
+    const response = (e as AxiosError<LoginFailure>)?.response
+    if (response?.status === 401 && response.data?.challenge_expired) {
+      resetChallenge()
+      toast.error(t('auth.totp.expired'))
+    } else if (response?.status === 429) {
+      showRateLimit(response)
+    } else {
+      code.value = ''
+      toast.error(response?.data?.error || t('auth.totp.verifyFailed'))
+    }
+  } finally {
+    loading.value = false
+  }
+}
+
 async function handleLogin() {
   if (loading.value || captchaLoading.value || !validate()) return
   if (captchaRequired.value && !challenge.value) return
@@ -75,23 +132,25 @@ async function handleLogin() {
   loading.value = true
   try {
     const credentials = { password: form.password }
-    await authStore.login(
+    const result = await authStore.login(
       challenge.value
         ? { ...credentials, captcha: form.captcha, captcha_id: challenge.value.captcha_id }
         : credentials,
     )
-    toast.success('登录成功')
-    const redirect = route.query.redirect
-    router.push(typeof redirect === 'string' && redirect.startsWith('/') ? redirect : '/')
+    if (result.totpRequired) {
+      form.password = ''
+      showPassword.value = false
+      form.captcha = ''
+      captchaRequired.value = false
+      challenge.value = null
+      totpChallengeToken.value = result.challengeToken
+      return
+    }
+    finishLogin()
   } catch (e: unknown) {
     const response = (e as AxiosError<LoginFailure>)?.response
     if (response?.status === 429) {
-      const retryAfter = response.data?.retry_after_seconds ?? Number(response.headers?.['retry-after'])
-      toast.error(
-        retryAfter > 0
-          ? `请求过于频繁，请在 ${Math.ceil(retryAfter)} 秒后重试`
-          : (response.data?.error || '请求过于频繁，请稍后再试'),
-      )
+      showRateLimit(response)
       return
     }
     toast.error(response?.data?.error || '登录失败，请稍后重试')
@@ -229,7 +288,7 @@ async function handleLogin() {
 
         <div class="space-y-1">
           <CardTitle class="text-2xl font-bold tracking-tight text-zinc-50">Rabbit Panel</CardTitle>
-          <CardDescription class="text-zinc-400">Docker 容器运维面板</CardDescription>
+          <CardDescription class="text-zinc-400">{{ totpChallengeToken ? t('auth.totp.title') : 'Docker 容器运维面板' }}</CardDescription>
         </div>
 
         <!-- Live container-stack indicator pill -->
@@ -244,7 +303,42 @@ async function handleLogin() {
       </CardHeader>
 
       <CardContent>
-        <form class="space-y-4" @submit.prevent="handleLogin">
+        <form v-if="totpChallengeToken" class="space-y-4" @submit.prevent="handleVerify">
+          <div class="space-y-2">
+            <Label for="login-code" class="text-zinc-200">
+              {{ recoveryMode ? t('auth.totp.recoveryCode') : t('auth.totp.authenticatorCode') }}
+            </Label>
+            <Input
+              id="login-code"
+              v-model="code"
+              :disabled="loading"
+              :inputmode="recoveryMode ? 'text' : 'numeric'"
+              :maxlength="recoveryMode ? 9 : 6"
+              :placeholder="recoveryMode ? 'XXXX-XXXX' : '000000'"
+              autocomplete="one-time-code"
+              autofocus
+              spellcheck="false"
+              class="h-12 bg-zinc-950/60 border-zinc-800 text-center font-mono tracking-[0.25em] text-zinc-100 placeholder:text-zinc-500 md:text-lg"
+            />
+            <Button
+              type="button" variant="link" size="sm" class="px-0 text-sky-400"
+              :disabled="loading" @click="code = ''; recoveryMode = !recoveryMode"
+            >
+              {{ recoveryMode ? t('auth.totp.useAuthenticator') : t('auth.totp.useRecovery') }}
+            </Button>
+          </div>
+          <div class="flex gap-3">
+            <Button type="button" variant="outline" size="lg" :disabled="loading" @click="resetChallenge">
+              {{ t('auth.totp.back') }}
+            </Button>
+            <Button type="submit" class="flex-1" size="lg" :disabled="loading || !validCode">
+              <Loader2 v-if="loading" class="animate-spin" />
+              {{ t('auth.totp.verify') }}
+            </Button>
+          </div>
+        </form>
+
+        <form v-else class="space-y-4" @submit.prevent="handleLogin">
           <div class="space-y-1.5">
             <Label for="login-password" class="text-zinc-200">密码</Label>
             <div class="relative">
