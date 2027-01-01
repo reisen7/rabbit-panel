@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.3.16 (2027-01-01)
+
+### New Features
+
+- **Host Resource & Worker Offline Alerts**: Extended real-time alert rules in Notification Settings with opt-in host CPU, memory, and disk usage thresholds (`1–100%`), configurable sustain duration (`1–60` minutes) to filter transient spikes, `5%` recovery hysteresis, per-(node, metric) cooldown isolation, and periodic Worker offline/online notifications. Reuses Showdoc and Webhook async delivery channels with downstream queue-admission tracking and SQLite alert history badges (preserving legacy name-only container alert diagnosis while hiding container-only actions for host/node alerts).
+- **TOTP Two-Factor Authentication (2FA)**: Added standards-compliant RFC 6238 TOTP authentication with local QR code enrollment, AES-256-GCM secret encryption at rest (fail-safe `.totp_secret_key`), atomic `totp_last_step` replay protection, 8 one-time bcrypt-hashed recovery codes with copy/download and regeneration, single-use opaque server-side login challenges (5-minute TTL, 5-failure lockout, invalidated on password change or 2FA disable), Worker-node authentication route isolation (HTTP 403 defense-in-depth), a two-step login UI with recovery-code support, and an account **Two-Factor Auth** dialog in the user menu and mobile drawer.
+- **Cross-Node Port Map**: Added `GET /api/containers/ports` (proxied to Workers) and `GET /api/containers/all/ports` (concurrent Master aggregation with authoritative node stamping and offline/older-Worker graceful degradation), paired with a **Port Map** dialog accessible from `/containers` and `Ctrl+K` featuring Current/All-Nodes switching, public-exposure (`0.0.0.0` / `::`) and port-conflict highlights, click-to-locate container navigation, and a **Find Next Free Port** helper with one-click copy.
+
 ## v2.3.15 (2027-01-01)
 
 ### New Features
